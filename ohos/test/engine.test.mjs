@@ -781,11 +781,32 @@ for (const snapshot of [1, 2]) {
   });
 }
 
-test('failed VPN destruction remains unconfirmed and cannot pass', async () => {
-  const system = simulatedVpn({ async destroy() { throw new Error('service unavailable'); } });
+test('failed VPN destruction stays owned and retries after rejection or synchronous throw', async () => {
+  const system = simulatedVpn();
+  const destroy = system.destroy;
+  let attempts = 0;
+  system.destroy = function (...args) {
+    ++attempts;
+    if (attempts === 1) return Promise.reject(new Error('service unavailable'));
+    if (attempts === 2) throw new Error('service unavailable');
+    return destroy.apply(this, args);
+  };
   const x = setup({ system });
   await assert.rejects(x.run());
+  assert.equal(attempts, 1);
   assert(x.tunnel.owned);
+  assert(system.connected);
   assert(!x.stages.includes('extension.vpn_restored'));
+  const first = x.tunnel.destroy();
+  assert.equal(x.tunnel.destroy(), first);
+  await assert.rejects(first, /Cannot confirm VPN removal/);
+  assert.equal(attempts, 2);
+  assert(x.tunnel.owned);
+  assert(system.connected);
+  await x.tunnel.destroy();
+  assert.equal(attempts, 3);
+  assert(!x.tunnel.owned);
+  assert(!system.connected);
+  assert.equal(system.destroyCalls, 1);
   x.closed();
 });

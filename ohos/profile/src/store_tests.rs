@@ -1,0 +1,242 @@
+use super::*;
+use std::ffi::CString;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+
+const A: &[u8] = b"proxies: [{name: n1, type: ss}, {name: n2, type: ss}]\nproxy-groups: [{name: g, type: select}]\nrules: [a, b]\n";
+const B: &[u8] = b"proxies: [{name: other, type: ss}]\n";
+
+struct Sandbox(PathBuf);
+
+impl Sandbox {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let base =
+            std::env::temp_dir().join(format!("flclash-profile-{}-{id}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let files = base.join("files");
+        fs::create_dir(&files).unwrap();
+        Self(files)
+    }
+
+    fn draft(&self) -> PathBuf {
+        self.0.join("profiles/draft")
+    }
+
+    fn call(&self, operation: &str, expected: u32, input: &[u8]) -> String {
+        crate::response(transact(&self.0, operation, expected, input))
+    }
+
+    fn ffi(&self, operation: &str, expected: u32, input: &[u8], capacity: usize) -> String {
+        let root = CString::new(self.0.to_str().unwrap()).unwrap();
+        let op = CString::new(operation).unwrap();
+        let mut output = vec![0xaa; capacity];
+        let length = unsafe {
+            crate::flclash_profile(
+                root.as_ptr(),
+                op.as_ptr(),
+                expected,
+                input.as_ptr(),
+                input.len(),
+                output.as_mut_ptr(),
+                capacity,
+            )
+        };
+        assert!(output[length..].iter().all(|&b| b == 0xaa));
+        String::from_utf8(output[..length].to_vec()).unwrap()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+#[test]
+fn replacement_retains_one_draft_and_restore_consumes_it() {
+    let s = Sandbox::new();
+    assert_eq!(s.call("read", 0, &[]), "0:0:0:0:0");
+    assert_eq!(s.call("import", 0, A), "1:2:1:2:0");
+    assert_eq!(s.call("import", 1, B), "2:1:0:0:1");
+    let saved = fs::read(s.draft()).unwrap();
+    assert_eq!(s.call("import", 2, B), "2:1:0:0:1");
+    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    assert_eq!(s.call("read", 0, &[]), "2:1:0:0:1");
+    assert_eq!(s.call("restore", 2, &[]), "3:2:1:2:0");
+    assert_eq!(s.call("restore", 3, &[]), "stale");
+    let stored = Store::read(&s.draft()).unwrap();
+    assert_eq!(stored.current, A);
+    assert!(stored.previous.is_empty());
+}
+
+#[test]
+fn stale_writes_cannot_resurrect_a_deleted_draft() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    s.call("import", 1, B);
+    for (op, data) in [("import", A), ("restore", &[]), ("delete", &[])] {
+        assert_eq!(s.call(op, 1, data), "stale");
+    }
+    assert_eq!(s.call("delete", 2, &[]), "3:0:0:0:0");
+    assert_eq!(fs::read(s.draft()).unwrap().len(), HEADER + HASH);
+    for rev in [0, 1, 2] {
+        assert_eq!(s.call("import", rev, B), "stale");
+    }
+    assert_eq!(s.call("import", 3, A), "4:2:1:2:0");
+}
+
+#[test]
+fn concurrent_imports_at_one_revision_have_one_winner() {
+    let s = Sandbox::new();
+    let barrier = Barrier::new(2);
+    let mut results = thread::scope(|scope| {
+        let handles = [A, B].map(|bytes| {
+            scope.spawn(|| {
+                barrier.wait();
+                s.call("import", 0, bytes)
+            })
+        });
+        handles.map(|handle| handle.join().unwrap())
+    });
+    results.sort();
+    assert_eq!(results[1], "stale");
+    assert!(matches!(results[0].as_str(), "1:2:1:2:0" | "1:1:0:0:0"));
+    assert_eq!(s.call("read", 0, &[]), results[0]);
+}
+
+#[test]
+fn orphaned_temp_is_never_promoted() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    let temp = s.draft().with_file_name("draft.tmp");
+    for (op, input, reply) in [("read", &[][..], "1:2:1:2:0"), ("import", B, "2:1:0:0:1")] {
+        fs::write(&temp, b"interrupted write").unwrap();
+        assert_eq!(s.call(op, 1, input), reply);
+        assert!(!temp.exists());
+    }
+}
+
+#[test]
+fn corrupt_and_oversize_containers_are_not_overwritten() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    let saved = fs::read(s.draft()).unwrap();
+    let mut bad_hash = saved.clone();
+    bad_hash[HEADER] ^= 1;
+    for data in [bad_hash, saved[..HEADER].to_vec(), vec![0; MAX_FILE + 1]] {
+        fs::write(s.draft(), &data).unwrap();
+        assert_eq!(s.ffi("import", 1, B, 64), "corrupt");
+        assert_eq!(fs::read(s.draft()).unwrap(), data);
+    }
+}
+
+#[test]
+fn even_with_valid_checksum_check_header_and_both_documents() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    s.call("import", 1, B);
+    let saved = fs::read(s.draft()).unwrap();
+    for (offset, value) in [
+        (0, 0),
+        (4, 0),
+        (4, 1),
+        (8, 0),
+        (8, MAX_BYTES as u32 + 1),
+        (12, MAX_BYTES as u32 + 1),
+        (12, 1),
+        (HEADER, 0),
+        (HEADER + B.len(), 0),
+    ] {
+        let mut payload = saved[..saved.len() - HASH].to_vec();
+        payload[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        payload.extend_from_slice(&Sha256::digest(&payload));
+        fs::write(s.draft(), &payload).unwrap();
+        assert_eq!(s.call("read", 0, &[]), "corrupt");
+        assert_eq!(s.call("delete", 2, &[]), "corrupt");
+        assert_eq!(fs::read(s.draft()).unwrap(), payload);
+    }
+}
+
+#[test]
+fn invalid_paths_and_operations_fail_closed() {
+    let s = Sandbox::new();
+    for path in [
+        PathBuf::from("files"),
+        s.0.join("other"),
+        s.0.join("../files"),
+    ] {
+        assert_eq!(transact(&path, "read", 0, &[]), Err(Failure::Storage));
+    }
+    fs::write(s.0.join("profiles"), b"not a directory").unwrap();
+    assert_eq!(s.call("read", 0, &[]), "storage");
+    fs::remove_file(s.0.join("profiles")).unwrap();
+    s.call("import", 0, A);
+    for op in ["read", "restore", "delete", "unknown"] {
+        assert_eq!(s.call(op, 1, B), "storage");
+    }
+    assert_eq!(s.call("read", 0, &[]), "1:2:1:2:0");
+}
+
+#[test]
+fn ffi_errors_never_echo_input_or_rotate_versions() {
+    let s = Sandbox::new();
+    assert_eq!(s.ffi("import", 0, A, 45), "1:2:1:2:0");
+    assert_eq!(s.ffi("import", 1, B, 64), "2:1:0:0:1");
+    let saved = fs::read(s.draft()).unwrap();
+    let deep = format!("secret: {}0{}", "[".repeat(25), "]".repeat(25));
+    for (data, code) in [
+        (&[][..], "size"),
+        (b"secret: [", "syntax"),
+        (b"\xffsecret", "encoding"),
+        (b"value: !tag secret", "unsupported"),
+        (b"secret: 1\nsecret: 2", "duplicate"),
+        (deep.as_bytes(), "limit"),
+    ] {
+        assert_eq!(s.ffi("import", 2, data, 64), code);
+    }
+    assert_eq!(s.ffi("private", 2, &[], 64), "storage");
+    assert_eq!(s.ffi("import", 0, A, 64), "stale");
+    assert_eq!(s.call("import", 2, &vec![0; MAX_BYTES + 1]), "size");
+    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    assert_eq!(s.ffi("restore", 2, &[], 64), "3:2:1:2:0");
+}
+
+#[test]
+fn ffi_rejects_short_output_before_committing() {
+    let s = Sandbox::new();
+    assert_eq!(s.ffi("import", 0, A, 44), "");
+    assert!(!s.draft().exists());
+    assert_eq!(s.ffi("import", 0, A, 45), "1:2:1:2:0");
+    assert_eq!(s.ffi("delete", 1, &[], 0), "");
+    assert_eq!(s.ffi("read", 0, &[], 64), "1:2:1:2:0");
+}
+
+#[test]
+fn ffi_rejects_invalid_arguments_before_reading_or_writing() {
+    let s = Sandbox::new();
+    let root = CString::new(s.0.to_str().unwrap()).unwrap();
+    let (dir, op) = (root.as_ptr(), c"import".as_ptr());
+    let mut output = [0xaa; 64];
+    let out = output.as_mut_ptr();
+    let oversized = vec![0; MAX_BYTES + 1];
+    for (d, o, data, len, dst) in [
+        (null(), op, null(), 0, out),
+        (dir, null(), null(), 0, out),
+        (dir, op, null(), 1, out),
+        (dir, op, A.as_ptr(), A.len(), null_mut()),
+        (dir, op, oversized.as_ptr(), oversized.len(), out),
+        (dir, c"\xff".as_ptr(), null(), 0, out),
+    ] {
+        assert_eq!(
+            unsafe { crate::flclash_profile(d, o, 0, data, len, dst, 64) },
+            0
+        );
+    }
+    assert_eq!(output, [0xaa; 64]);
+    assert!(!s.draft().exists());
+}

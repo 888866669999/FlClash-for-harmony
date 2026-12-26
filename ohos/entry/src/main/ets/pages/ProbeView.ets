@@ -5,6 +5,7 @@ import { coreProbe, ProbeState } from '../diagnostic/CoreProbe';
 export struct ProbeView {
   @Param bundle: string = '';
   @Param filesDir: string = '';
+  @Event profiles: () => void = () => {};
   @Event review: () => void = () => {};
   @Local state: ProbeState = ProbeState.Idle;
   @Local checks: number = 0;
@@ -28,6 +29,11 @@ export struct ProbeView {
       this.state === ProbeState.ServiceConnect || this.state === ProbeState.ServicePrepare ||
       this.state === ProbeState.ServiceAttach || this.state === ProbeState.ServiceRun ||
       this.state === ProbeState.ServiceDrain || this.state === ProbeState.ServiceLost;
+  }
+
+  @Computed
+  get pending(): boolean {
+    return this.state === ProbeState.StopPending || this.state === ProbeState.LaunchPending;
   }
 
   @Computed
@@ -63,6 +69,8 @@ export struct ProbeView {
         return $r('app.string.probe_checking');
       case ProbeState.Stopping:
         return $r('app.string.probe_stopping');
+      case ProbeState.LaunchPending:
+        return $r('app.string.probe_launch_pending');
       case ProbeState.StopPending:
         return $r('app.string.probe_stop_pending');
       case ProbeState.Passed:
@@ -80,7 +88,7 @@ export struct ProbeView {
       case ProbeState.StopFailed:
         return $r('app.string.probe_stop_failed');
       default:
-        return $r('app.string.probe_warning');
+        return bridge.serviceLab ? $r('app.string.service_warning') : $r('app.string.probe_warning');
     }
   }
 
@@ -101,16 +109,10 @@ export struct ProbeView {
             .fontColor($r('app.color.secondary_text'))
         }
         .alignItems(HorizontalAlign.Start)
-        Text($r('app.string.probe_info'))
+        Text(bridge.serviceLab ? $r('app.string.service_info') : $r('app.string.probe_info'))
           .fontSize(17)
           .lineHeight(27)
           .fontColor($r('app.color.primary_text'))
-        if (bridge.serviceLab) {
-          Text($r('app.string.service_info'))
-            .fontSize(15)
-            .lineHeight(23)
-            .fontColor($r('app.color.secondary_text'))
-        }
         Row({ space: 12 }) {
           if (this.busy && this.state !== ProbeState.ServiceLost && this.state !== ProbeState.ServiceRun) {
             LoadingProgress().size({ width: 24, height: 24 }).color($r('app.color.accent'))
@@ -140,14 +142,14 @@ export struct ProbeView {
               .height(48)
               .backgroundColor($r('app.color.accent'))
               .fontColor($r('app.color.on_accent'))
-              .enabled(this.state !== ProbeState.StopPending)
+              .enabled(!this.pending)
               .onClick(() => coreProbe.start(this.bundle))
             Button($r('app.string.probe_tunnel_start'))
               .width('100%')
               .height(48)
               .buttonStyle(ButtonStyleMode.NORMAL)
               .fontColor($r('app.color.accent'))
-              .enabled(this.state !== ProbeState.StopPending)
+              .enabled(!this.pending)
               .onClick(() => coreProbe.start(this.bundle, true))
             if (bridge.serviceLab) {
               Button($r('app.string.service_start'))
@@ -155,10 +157,17 @@ export struct ProbeView {
                 .height(48)
                 .buttonStyle(ButtonStyleMode.NORMAL)
                 .fontColor($r('app.color.accent'))
-                .enabled(this.state !== ProbeState.StopPending)
+                .enabled(!this.pending)
                 .onClick(() => coreProbe.start(this.bundle, false, true))
             }
           }
+          Button($r('app.string.profile_title'))
+            .width('100%')
+            .height(48)
+            .buttonStyle(ButtonStyleMode.NORMAL)
+            .fontColor($r('app.color.primary_text'))
+            .enabled(!this.busy || this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost)
+            .onClick(() => this.profiles())
           Button($r('app.string.disclaimer'))
             .buttonStyle(ButtonStyleMode.TEXTUAL)
             .fontColor($r('app.color.accent'))

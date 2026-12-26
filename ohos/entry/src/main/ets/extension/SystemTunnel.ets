@@ -179,9 +179,12 @@ export class SystemTunnel {
     if (!this.owned || !this.connection) {
       return Promise.resolve();
     }
-    if (!this.closing) {
-      this.closing = this.release(this.connection, this.id);
+    if (this.closing) {
+      return this.closing;
     }
+    this.closing = this.release(this.connection, this.id).finally(() => {
+      this.closing = undefined;
+    });
     return this.closing;
   }
 

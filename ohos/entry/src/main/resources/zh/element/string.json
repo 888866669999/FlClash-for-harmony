@@ -94,7 +94,7 @@
     },
     {
       "name": "service_info",
-      "value": "仅限模拟器。限时测试每 5 秒检查一次本机隧道，最长运行 60 秒。离开此页不会停止测试。"
+      "value": "模拟器不支持系统 VPN。此实验包仅用于检查启动失败、取消和超时处理，不能验证隧道收发。"
     },
     {
       "name": "service_start",
@@ -135,6 +135,114 @@
     {
       "name": "service_failed",
       "value": "测试失败或超时，扩展已完成清理。"
+    },
+    {
+      "name": "probe_launch_pending",
+      "value": "系统尚未回应 VPN 启动请求。若没有出现授权窗口，请检查系统是否支持第三方 VPN。仍可使用本地配置。"
+    },
+    {
+      "name": "profile_title",
+      "value": "本地配置"
+    },
+    {
+      "name": "profile_hint",
+      "value": "请选择带内联节点的 UTF-8 YAML 文件，最大 2 MiB。仅检查结构并保存副本，不启用配置或连接 VPN。"
+    },
+    {
+      "name": "profile_empty",
+      "value": "尚未导入配置"
+    },
+    {
+      "name": "profile_import",
+      "value": "导入 YAML 文件"
+    },
+    {
+      "name": "profile_replace",
+      "value": "更换配置文件"
+    },
+    {
+      "name": "profile_pending",
+      "value": "版本 %1$s · 待核心验证"
+    },
+    {
+      "name": "profile_proxies",
+      "value": "内联节点"
+    },
+    {
+      "name": "profile_groups",
+      "value": "策略组"
+    },
+    {
+      "name": "profile_rules",
+      "value": "规则"
+    },
+    {
+      "name": "profile_retention",
+      "value": "更换后仅保留上一个版本。恢复时将丢弃当前版本，不影响原文件。"
+    },
+    {
+      "name": "profile_unchanged",
+      "value": "文件与当前版本相同，未做更改。"
+    },
+    {
+      "name": "profile_restore",
+      "value": "恢复上一版"
+    },
+    {
+      "name": "profile_delete",
+      "value": "删除本地副本"
+    },
+    {
+      "name": "profile_confirm",
+      "value": "确定删除应用内保存的所有版本吗？原文件不会被删除。"
+    },
+    {
+      "name": "profile_file",
+      "value": "无法读取文件。请选择本机的 .yaml 或 .yml 文件。"
+    },
+    {
+      "name": "profile_size",
+      "value": "文件不能为空或超过 2 MiB。"
+    },
+    {
+      "name": "profile_encoding",
+      "value": "请选择不含空字符的 UTF-8 文本文件。"
+    },
+    {
+      "name": "profile_syntax",
+      "value": "请检查 YAML 格式。文件应包含内联节点，每个节点都需有名称和类型。"
+    },
+    {
+      "name": "profile_unsupported",
+      "value": "仅支持单个 YAML 文档，不支持锚点、别名、标签、合并键或复合键。"
+    },
+    {
+      "name": "profile_duplicate",
+      "value": "存在重复的键、节点名或策略组名，请修改后重试。"
+    },
+    {
+      "name": "profile_limit",
+      "value": "文件超出预览限制。请减少嵌套层级、条目数或字段长度。"
+    },
+    {
+      "name": "profile_stale",
+      "value": "本地版本已变更，请重新读取后再操作。"
+    },
+    {
+      "name": "profile_storage",
+      "value": "无法确认本地存储状态，请检查可用空间后重试。"
+    },
+    {
+      "name": "profile_corrupt",
+      "value": "本地副本未通过完整性检查，未应用配置。"
+    },
+    {
+      "name": "service_warning",
+      "value": "启动请求可能没有回应。等待系统回应期间无法重试，仍可管理本地配置。"
+    },
+    {
+      "name": "profile_emulator",
+      "value": "模拟器不支持 VPN。可离线导入含内联节点的 UTF-8 YAML 文件（最大 2 MiB），仅检查结构并保存副本。"
     }
   ]
 }

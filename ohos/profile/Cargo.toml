@@ -1,0 +1,17 @@
+[package]
+name = "flclash-profile"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+granit-parser = { version = "=2.0.0", default-features = false, features = ["std", "error_messages"] }
+sha2 = "=0.11.1"
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1

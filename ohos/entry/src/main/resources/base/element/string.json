@@ -94,7 +94,7 @@
     },
     {
       "name": "service_info",
-      "value": "Emulator only. The timed test checks the local tunnel every 5 seconds for up to 60 seconds. Leaving this page does not stop it."
+      "value": "HarmonyOS emulators do not support VPNs. Use these developer checks to test failed starts, cancellation and timeouts, not tunnel traffic."
     },
     {
       "name": "service_start",
@@ -135,6 +135,114 @@
     {
       "name": "service_failed",
       "value": "Test failed or timed out. The extension has finished cleaning up."
+    },
+    {
+      "name": "probe_launch_pending",
+      "value": "HarmonyOS has not responded to the VPN start request. If no permission dialog appears, check whether the system supports third-party VPNs. Local profiles are still available."
+    },
+    {
+      "name": "profile_title",
+      "value": "Local profile"
+    },
+    {
+      "name": "profile_hint",
+      "value": "Choose a UTF-8 YAML file with inline proxies (up to 2 MiB). Import checks the structure and saves a private copy. It does not apply the profile or connect to a VPN."
+    },
+    {
+      "name": "profile_empty",
+      "value": "No profile saved"
+    },
+    {
+      "name": "profile_import",
+      "value": "Import YAML file"
+    },
+    {
+      "name": "profile_replace",
+      "value": "Replace from file"
+    },
+    {
+      "name": "profile_pending",
+      "value": "Revision %1$s · Not verified by the core"
+    },
+    {
+      "name": "profile_proxies",
+      "value": "Proxies"
+    },
+    {
+      "name": "profile_groups",
+      "value": "Groups"
+    },
+    {
+      "name": "profile_rules",
+      "value": "Rules"
+    },
+    {
+      "name": "profile_retention",
+      "value": "Replacing keeps one previous copy. Restoring discards the current copy. The original file stays unchanged."
+    },
+    {
+      "name": "profile_unchanged",
+      "value": "This file matches the saved copy. Nothing changed."
+    },
+    {
+      "name": "profile_restore",
+      "value": "Restore previous copy"
+    },
+    {
+      "name": "profile_delete",
+      "value": "Delete local copies"
+    },
+    {
+      "name": "profile_confirm",
+      "value": "Delete all copies in this app? The original file will not be deleted."
+    },
+    {
+      "name": "profile_file",
+      "value": "Could not read this file. Choose a local .yaml or .yml file."
+    },
+    {
+      "name": "profile_size",
+      "value": "The file must not be empty or larger than 2 MiB."
+    },
+    {
+      "name": "profile_encoding",
+      "value": "The file must be UTF-8 text without null characters."
+    },
+    {
+      "name": "profile_syntax",
+      "value": "Check the YAML structure. Each inline proxy must have a name and type."
+    },
+    {
+      "name": "profile_unsupported",
+      "value": "Use one YAML document without anchors, aliases, tags, merge keys or complex keys."
+    },
+    {
+      "name": "profile_duplicate",
+      "value": "Check for duplicate keys, proxy names or group names."
+    },
+    {
+      "name": "profile_limit",
+      "value": "This file is too complex to preview. Reduce nesting, entries or field lengths."
+    },
+    {
+      "name": "profile_stale",
+      "value": "The saved copy changed. Reload before trying again."
+    },
+    {
+      "name": "profile_storage",
+      "value": "Could not confirm local storage. Check free space and try again."
+    },
+    {
+      "name": "profile_corrupt",
+      "value": "The saved copies failed an integrity check. They have not been applied."
+    },
+    {
+      "name": "service_warning",
+      "value": "A request may remain unanswered. Retries stay disabled until the system responds. You can still manage local profiles."
+    },
+    {
+      "name": "profile_emulator",
+      "value": "VPN is unavailable on the emulator. You can import UTF-8 YAML files with inline proxies (up to 2 MiB). This only checks the structure and saves a local copy."
     }
   ]
 }

@@ -21,6 +21,10 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 
 ## 2. VPN 能力与限制清单
 
+**2026-12-27 补验**：华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)（工具链文档 `net-mgmt-overview.md`）明确「模拟器不支持VPN功能。」平板 API 26 镜像中，系统能力判断通过，实际启动时系统报告授权组件 `com.huawei.hmos.vpndialog` 不存在、`connectAbility failed 2097152`，启动 Promise 在观察期内未完成，未出现授权框或扩展进程。此错误是系统日志观察值，不是应用收到了相同错误码。普通 x86_64 包只开放离线配置。独立进程通信和核心回显可在应用沙箱验证，不能替代系统隧道验证。
+
+华为 [VPN 扩展开发指南](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-vpnextension)（`net-vpnextension.md`）将调用 `startVpnExtensionAbility` 的应用进程退出、VPN 服务进程销毁都列为系统停止条件。页面重新挂载与进程重启必须分开测试；私有通道重连不提供进程保活保证。
+
 下表 `vpnExt` 为 `@ohos.net.vpnExtension.d.ts`。当前[清单](../entry/src/main/module.json5)只声明 `ohos.permission.INTERNET`，导出入口 `EntryAbility`，VPN 扩展 `type: vpn`、`exported: false`。不要把内置 VPN 的 `@ohos.net.vpn`、系统级 `MANAGE_VPN` 与第三方扩展混用。
 
 | 声明依据 | 已核对的约束 | 对 FlClash 的影响 |

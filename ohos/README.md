@@ -3,20 +3,21 @@
 这是 HarmonyOS NEXT 原生 Stage 工程。界面和 VPN 扩展使用 ArkTS / ArkUI，扩展通过 C++ Node-API 桥调用上游 Rust Concord 核心。
 鸿蒙代码和上游客户端在同一仓库，沿用根目录的 [GPL-3.0](../LICENSE)。维护分支为 `harmony/next`。
 
-## R1 实验版与验证边界
+## 当前开发版：本地配置与诊断
 
-| 构建 | 可用入口 | 验证到哪一步 |
+| 构建 | 同意声明后的入口 | 本轮验证范围 |
 | --- | --- | --- |
-| 普通包 · ARM64 / x86_64 | 「检查核心」在进程内收发 ICMP；「检查系统隧道」建立一条仅本包可用的测试路由，通过本机 HTTP CONNECT 收发一次后拆除 | 两种架构均通过 API 26 构建。MatePad 的一次性检查是下文的历史记录，本轮没有操作实机。 |
-| `-ServiceLab` · 仅 x86_64 | 额外提供「测试本机隧道 60 秒」和「停止测试」 | 模拟器安装并显示声明页；独立测试包验证了控制通道和真核收发。尚未验证 VPN 扩展内的完整持有流程。 |
+| x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 平板模拟器实测文件选择、导入、恢复和删除。 |
+| ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | 已构建，未在设备上运行。下文的 MatePad 一次性检查是历史记录。 |
+| x86_64 `-ServiceLab` | 诊断及「测试本机隧道 60 秒」等实验入口 | 仅用于复现启动无回应、取消与超时。独立测试包另验控制通道和进程内核心收发。 |
 
-两种构建均为未签名开发包。本次 API 26 平板模拟器允许安装；真机需另行签名。测试无需个人配置、订阅或外部节点，**不提供日常代理服务**。启动扩展仍可能触发系统授权或中断其他 VPN。
+均为未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
 
 ## 四轮路线与调研
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 已实现扩展生命周期和限时本机测试，系统联调待验。R2 做离线配置和回退，R3 验证受限出站，R4 对齐原生客户端并演练上游同步。Flutter 迁移只作为独立对照方案。
+R1 已实现限时本机测试，系统联调待验。R2 已实现离线草稿与单步恢复，尚未生成或应用受限配置。R3 验证受限出站，R4 对齐原生客户端并演练上游同步。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -74,7 +75,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 | `x86_64 -ServiceLab` | `build/ohos/FlClash-Harmony-x86_64-service-lab-unsigned.hap` |
 
 1. [原生编译](build-native.mjs)读取 [Rust 版本](../concord/rust-toolchain.toml)和[客户端版本](../pubspec.yaml)，
-   用 Cargo `--locked` 构建 `concord-ohos`，再以 `-Wl,-z,defs` 链接 C++17 桥。默认 6 个 Cargo 作业，可设置 `CARGO_BUILD_JOBS`。
+   用 Cargo `--locked` 构建 `concord-ohos`，另按[独立锁文件](profile/Cargo.lock)构建离线解析静态库，链接到 C++17 桥内（`-Wl,-z,defs`）。默认 6 个 Cargo 作业，可设置 `CARGO_BUILD_JOBS`。
    只对本次 dev 构建的 `age` 和 `rust-embed` 禁用调试断言，让翻译随库嵌入，而不是运行时读取构建机文件。
 2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入。`build/ohos/<abi>/` 中的 `libconcord.so` 和
    `libflclash_bridge.so` 必须成对打包。Cargo 原始产物名为 `libconcord_ohos.so`，但 SONAME 是 `libconcord.so`。
@@ -87,7 +88,22 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 [上游构建计划](../concord/crates/tsnet/build_plan.rs)排除了 OHOS 目标的 Tailscale 库。当前也不提供按 UID 识别进程、
 桌面系统代理或特权服务。产品界面应按实际能力开放选项。
 
-## 普通包的两项一次性检查
+## R2 本地配置：只保存草稿
+
+1. [文件选择](entry/src/main/ets/profile/ProfileImport.ets)使用系统 `DocumentViewPicker`，一次一个 `.yaml` 或 `.yml`。拒绝可识别的远程 URI 和非常规文件，按实际读取的字节数限长，分块读取至多 2 MiB + 1 字节。关闭文件后不保存 URI，不新增存储权限，不改外部原件。
+2. [原生桥](native/profile_bridge.cpp)复制输入后使用 `napi_async_work`。独立 [Rust 预检](profile/src/inspect.rs)使用与当前 Concord 相同版本的 `granit-parser`，不启动引擎、扩展或下载任务。限单文档 UTF-8、2 MiB、24 层容器、10 万个解析事件、单标量 64 KiB。须有内联 `proxies`，节点和可选的 `proxy-groups` 元素须含非空 `name`、`type`，`rules` 元素须是非空标量。拒绝锚点、别名、显式标签、合并键、复合键、各层重复键及重名节点或组。按解码后的标量文本比较，不做隐式数值或布尔归并。
+3. [事务存储](profile/src/store.rs)在 `filesDir/profiles` 内加独占文件锁，校验期望修订号、长度、SHA-256 和两份文档。变更时写入同目录临时文件、同步、改名替换并同步目录；下次访问丢弃未提交的临时文件。相同字节不轮换，替换只保留上一版，恢复会丢弃当前版。确认删除后只留下不含正文的递增修订记录，旧操作不能覆盖后来的选择。
+4. [数据接口](entry/src/main/ets/profile/ProfileStore.ets)只接收固定错误码或修订号、节点/组/规则数及是否可恢复。[页面](entry/src/main/ets/pages/ProfileView.ets)始终标明「待核心验证」。预检不检查协议参数、规则含义或引用关系；其他字段即使通过结构检查也不会执行。**不得将原文直接送入 `config.apply`。**
+
+仅用合成文件测试。容器保存原文，摘要用于检测损坏，不是加密或防篡改机制。损坏时拒绝覆盖；尚无独立重置入口。导入真实凭据前还需验证系统安全存储、备份边界和故障恢复。此处的「上一版」不是核心上次成功运行的配置。
+
+### 模拟器复测（API 26 平板，2026-12-27）
+
+- 按正常流程阅读声明、复述并确认，普通包重启进入本地配置；查看声明后返回配置页。系统选择器取消不写入。
+- 导入两份合成文件，当前页统计从 `1/0/0` 更新为 `2/1/2`。重复键、坏 YAML、超限文件均不改变当前版；相同文件不丢失上一版。恰好 2 MiB 的文件导入成功。
+- 覆盖安装同一构建并重新启动后仍可恢复，恢复后统计即时更新为 `2/1/2`，不再提供二次恢复。取消删除保留草稿，确认删除回到空态；外部文件仍在。测试结束后另行移除了合成夹具。
+
+## ARM64 普通包与实验包的一次性检查
 
 1. [首次启动](entry/src/main/ets/pages/Index.ets)沿用[原版声明](../lib/views/disclaimer.dart)的十节内容和复述要求。
    [同意记录](entry/src/main/ets/pages/Consent.ets)按版本保存，输入法预编辑时不能确认，去除首尾空白后须与原文完全一致。
@@ -126,8 +142,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 9. 依次 `tun.stop`、`engine.stop`，复查引擎回到 `configured` 且无故障。传输异常时可另开会话握手后只做回收。
    系统模式还须以 `destroy(vpnId)` 释放本次隧道，复查普通套接字已恢复原路由。`onDestroy` 只作兜底。
 10. 等待启动限 60 秒，检查限 10 秒，扩展独立看门狗为 15 秒。启动中取消先等启动返回。系统检查中取消或超时，
-   先发同挑战的取消信号，最多等 5 秒确认清理再停止扩展，清理未确认时单独警告。停止超过 5 秒禁用重试，
-   直到收到最终结果。检查与停止都成功才显示通过。
+   先发同挑战的取消信号，最多等 5 秒确认清理再停止扩展，清理未确认时单独警告。开始收尾 5 秒后，区分启动尚未返回（`LaunchPending`）与停止尚未返回（`StopPending`）。两种状态均禁用重复启动，本地配置仍可访问。若启动迟到，先完成一次停止请求；不能把超时、进程重启或未见授权弹窗视为停止成功。
 
 ## R1 限时本机隧道
 
@@ -149,24 +164,25 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
    [引擎](entry/src/main/ets/extension/EngineCheck.ets)依次回收 TUN、引擎和系统 VPN，并核对原路由。5 秒内清理未确认则标记 `cleanupUnknown`，禁止自动重启。
 5. **页面重建**：[ServiceLink](entry/src/main/ets/service/ServiceLink.ets)每秒取快照，脱离页面不等于停止。重连先 `Attach`，不重放 `Start`。
    终态保留约 4 秒。已运行的服务须先确认 `idle`、再确认端点消失；单独失联不算停止成功。
+6. **未确认释放**：实验服务在引擎启动前向持锁的 `control.lock` 写入标记并同步，只有协调器结束且回到 `idle` 才清除。未确认时即便端点消失，非空锁也阻止重新绑定和判定服务不存在。实验版没有自动解锁路径，不能因此推断系统仍在转发。系统 `destroy` 失败则保留 VPN ID，允许所有者重试；并发释放共享同一次进行中的请求。
 
 ### R1 验证记录（2026-12-27）
 
 | 环境 | 结果与限制 |
 | --- | --- |
-| Windows 主机 | 仓库内 205/205 项通过，含 100 组快速意图交错、10 轮服务装配、两次页面重建、超时和异常清理。另用 Node-API 替身验证回调、迟到、背压、GC 和资源释放。Flutter 3.50.3 锁定依赖解析和静态分析通过。 |
+| Windows 主机 | Node 233/233、离线 Rust 28/28 项通过，含 100 组快速意图交错、10 轮服务装配、两次页面重建、超时和异常清理。此前另用 Node-API 替身验证回调、迟到、背压、GC 和资源释放。Flutter 3.50.3 锁定依赖解析和静态分析通过。 |
 | API 26 构建 | ARM64、x86_64 普通包和 x86_64 实验包均通过 Hvigor、CodeLinter、清单和库哈希检查。 |
-| x86_64 平板模拟器 · 实验包 | 冷启动到中文声明页，未接受声明，未请求系统 VPN。 |
-| 同一模拟器 · 独立临时测试包 | 仅声明 `INTERNET`，没有 VPN 扩展；使用与实验包相同的两份原生库。同进程监听、重复锁拒绝和关闭重绑 10/10，超时约 1502 ms；同 UID 的 Ark 父子进程交换 10/10。Concord 进程内 ICMP 回显和状态监控各 10/10，其中主动取消 5 次、停止引擎触发异常 5 次。 |
+| x86_64 平板模拟器 · 实验包 | 请求启动后没有授权窗口，未观察到扩展、TUN 或测试路由。主动取消后进入 `LaunchPending`，三个启动按钮均禁用，进出本地配置不解锁。 |
+| 同一模拟器 · 独立临时测试包 | 仅声明 `INTERNET`，没有 VPN 扩展；使用与实验包相同的两份原生库。同进程监听、重复锁拒绝和关闭重绑 10/10，超时约 1.5 秒；同 UID 的 Ark 父子进程交换 10/10。Concord 进程内 ICMP 回显和状态监控各 10/10，取消或故障回收 10/10；未确认清理的端点关闭后，重新绑定及判定不存在均被拒绝。 |
 
 模拟器 shell 中独立程序的本地监听和套接字对发送曾返回 `EACCES`，应用沙箱没有复现。独立测试包不是仓库构建目标；
 它证明了该沙箱内的通信和引擎行为，**不证明 UI 与 VPN 扩展共享路径、UID 或可持续运行**。本轮没有使用真机、订阅或外网代理。
 
-### 下一步：系统 VPN 模拟器验收（未测）
+### 系统 VPN：模拟器不支持，设备未测
 
-由使用者自行阅读并确认应用声明，在支持 VPN 的模拟器上处理系统授权。先确认 UI 与扩展能通过私有端点往返，
-再做 10 轮实际启停、持有期间至少 3 次复验、2 次页面重建、一次满 60 秒自动回收和中途手动停止。
-每轮对照系统路由、扩展和资源残留；拒绝、撤权、进程退出与复用分别记录。若模拟器不支持，保留未测，不改用真机或放宽限制。
+API 26 的 `canIUse` 返回真，但系统连接 `com.huawei.hmos.vpndialog` 失败（`2097152`），启动 Promise 在观察期内没有完成。详见[系统限制](research/network-and-references.md)。不能用普通应用沙箱、切换模拟器镜像或构建成功代替 VPN 验收。
+
+仅在允许使用且具备相应能力的设备和专门审核过的构建上，再核实授权、UI 与扩展通信、10 轮启停、持有期间至少 3 次复验、2 次页面重建、满 60 秒自动回收及中途停止。实验包目前只为 x86_64 构建。每轮核对系统路由、进程、资源残留；拒绝、撤权、调用进程退出、服务进程退出与复用分别记录。
 
 ## R1 之前的一次性诊断记录
 
@@ -199,17 +215,18 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 | 3 | 585 | 59 | 220 | 17 |
 | 4 | 702 | 70 | 301 | 27 |
 
-## 在主机重跑事件与生命周期回归
+## 在主机重跑回归
 
-从仓库根目录运行，沿用上文的 `$cli`。无需签名、设备、联网或安装 npm 依赖。
+从仓库根目录运行，沿用上文的 `$cli`。无需签名、设备或安装 npm 依赖。Rust 首次构建需拉取锁定依赖，缓存齐全后可追加 `--offline`。
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。以下命令对应 R1 的 205 项，不含独立沙箱与原生替身实验。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、YAML 边界、并发和损坏恢复保护。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell
 $env:HARMONY_CLI_HOME = $cli
 & "$cli/tool/node/node.exe" --test ohos/test/*.test.mjs
+cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-dir build/ohos/profile
 ~~~
 
 ## 后续实现顺序与验收条件
@@ -229,6 +246,8 @@ $env:HARMONY_CLI_HOME = $cli
    若系统复用进程，须先解决重新监听与鉴权更新，不靠强杀进程。结束 UI 会话不等于停止 VPN。
 
 ### 2. 打通一份本地 YAML 的完整连接与停止
+
+先从离线草稿按[受限字段规则](research/roadmap.md)生成不可变候选，拒绝未支持的安全选项或副作用；只对同一候选执行后续核心校验与应用。已验证版本、运行中版本与可回退草稿分别管理。
 
 1. 扩展内持久会话先 `core.hello`，再 `core.init({home})`。使用私有目录，按需复制 [GEOIP 与 GEOSITE](../assets/data/)。
    配置和核心保存的已接受配置都可能含凭据，不输出原文，不放公共目录。

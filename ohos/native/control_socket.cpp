@@ -148,7 +148,7 @@ bool AcquireLock(const std::string& path, UniqueFd& result, dev_t& device, ino_t
     if (fd.Get() < 0) return false;
     struct stat info{};
     if (fstat(fd.Get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid()) return false;
-    if (flock(fd.Get(), LOCK_EX | LOCK_NB) != 0) return false;
+    if (flock(fd.Get(), LOCK_EX | LOCK_NB) != 0 || fstat(fd.Get(), &info) != 0 || info.st_size != 0) return false;
     if (fchmod(fd.Get(), kPrivateMode) != 0) {
         UnlinkIfSame(path, info.st_dev, info.st_ino, S_IFREG);
         return false;
@@ -323,7 +323,7 @@ bool LockIsHeld(const std::string& path, bool& held) {
         struct stat current{};
         if (lstat(path.c_str(), &current) != 0) return errno == ENOENT;
         return S_ISREG(current.st_mode) && current.st_uid == geteuid() &&
-               current.st_dev == opened.st_dev && current.st_ino == opened.st_ino &&
+               current.st_size == 0 && current.st_dev == opened.st_dev && current.st_ino == opened.st_ino &&
                (current.st_mode & kModeMask) == kPrivateMode;
     }
     if (errno == EWOULDBLOCK || errno == EAGAIN) {
@@ -463,6 +463,14 @@ bool ControlSocket::Reply(const std::string& data) {
     return sentAll;
 }
 
+bool ControlSocket::MarkPending() {
+    return lock_ >= 0 && pwrite(lock_, "1", 1, 0) == 1 && fsync(lock_) == 0;
+}
+
+bool ControlSocket::ConfirmCleanup() {
+    return lock_ >= 0 && ftruncate(lock_, 0) == 0;
+}
+
 void ControlSocket::Close() {
     DropPeer();
     if (listener_ >= 0) {
@@ -474,8 +482,11 @@ void ControlSocket::Close() {
         hasSocketIdentity_ = false;
     }
     if (hasLockIdentity_) {
-        // Keep the lock until the path is unlinked; Listen revalidates the inode after flock.
-        UnlinkIfSame(lockPath_, lockDev_, lockIno_, S_IFREG);
+        // An unconfirmed owner leaves a nonempty lock even when its process exits.
+        struct stat info{};
+        if (fstat(lock_, &info) == 0 && info.st_size == 0) {
+            UnlinkIfSame(lockPath_, lockDev_, lockIno_, S_IFREG);
+        }
         hasLockIdentity_ = false;
     }
     if (lock_ >= 0) {

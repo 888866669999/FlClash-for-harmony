@@ -13,6 +13,8 @@ public:
     bool Listen(const std::string& filesDir);
     std::string Read();
     bool Reply(const std::string& data);
+    bool MarkPending();
+    bool ConfirmCleanup();
     void Close();
 
     static std::string Exchange(const std::string& filesDir, const std::string& data);

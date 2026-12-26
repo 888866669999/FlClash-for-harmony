@@ -25,6 +25,10 @@ export class LocalService {
   constructor(context: vpnExtension.VpnExtensionContext, instance: string, ticket: string, done: () => void) {
     this.done = done;
     this.coordinator = new TunnelCoordinator(instance, (lease: Lease): Promise<void> => {
+      if (!this.socket.markPending()) {
+        lease.uncertain();
+        return Promise.reject(new Error('Cannot mark service ownership'));
+      }
       const tunnel = new SystemTunnel(context, lease.active);
       return new EngineCheck(lease.active, lease).run(context.filesDir, tunnel);
     }, now);
@@ -72,7 +76,13 @@ export class LocalService {
       this.closed = true;
       clearTimeout(this.timer);
       this.coordinator.stop();
-      this.socket.close();
+      try {
+        if (this.coordinator.settled && this.coordinator.snapshot().phase === Phase.Idle && !this.socket.confirmCleanup()) {
+          hilog.warn(0, 'CoreProbe', 'service.lock_pending');
+        }
+      } finally {
+        this.socket.close();
+      }
     }
   }
 }

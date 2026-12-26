@@ -61,6 +61,14 @@ napi_value Reply(napi_env env, napi_callback_info info) try {
     return Fail(env);
 }
 
+template<bool (ControlSocket::*Action)()>
+napi_value UpdateLock(napi_env env, napi_callback_info info) {
+    auto* socket = Receiver(env, info);
+    napi_value value;
+    if (!socket || napi_get_boolean(env, (socket->*Action)(), &value) != napi_ok) return Fail(env);
+    return value;
+}
+
 napi_value Close(napi_env env, napi_callback_info info) {
     auto* socket = Receiver(env, info);
     if (!socket) return Fail(env);
@@ -111,13 +119,15 @@ napi_value ListenControl(napi_env env, napi_callback_info info) try {
     const napi_property_descriptor methods[] = {
         {"read", nullptr, Read, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"reply", nullptr, Reply, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"markPending", nullptr, UpdateLock<&ControlSocket::MarkPending>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"confirmCleanup", nullptr, UpdateLock<&ControlSocket::ConfirmCleanup>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     auto socket = std::make_unique<ControlSocket>();
     if (napi_get_cb_info(env, info, &count, &argument, nullptr, nullptr) != napi_ok || count != 1 ||
         !String(env, argument, path) || !Prepare(path) || !socket->Listen(path) ||
         napi_create_object(env, &object) != napi_ok || napi_type_tag_object(env, object, &kControlTag) != napi_ok ||
-        napi_define_properties(env, object, 3, methods) != napi_ok ||
+        napi_define_properties(env, object, sizeof(methods) / sizeof(methods[0]), methods) != napi_ok ||
         napi_wrap(env, object, socket.get(), Finalize, nullptr, nullptr) != napi_ok) return Fail(env);
     socket.release();
     return object;

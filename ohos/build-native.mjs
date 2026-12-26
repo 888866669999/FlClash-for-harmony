@@ -126,6 +126,10 @@ function build() {
     'build', '--locked', '--target', target,
     '--target-dir', targetDir, '-p', 'concord-ohos'], { cwd: core, env, stdio: 'inherit' });
 
+  const profileDir = join(root, 'build', 'ohos', 'profile');
+  execFileSync('cargo.exe', ['+' + rust, 'build', '--release', '--locked', '--target', target,
+    '--target-dir', profileDir], { cwd: join(root, 'ohos/profile'), env, stdio: 'inherit' });
+  const profile = join(profileDir, target, 'release', 'libflclash_profile.a');
   const raw = join(targetDir, target, 'debug', 'libconcord_ohos.so');
   mkdirSync(out, { recursive: true });
   const staged = join(out, library + '.' + process.pid);
@@ -138,6 +142,7 @@ function build() {
       '-fPIC', '-shared', '-Wl,-z,defs', '-Wl,-soname,' + bridge, '-Wl,--strip-all',
       'ohos/native/session.cpp', 'ohos/native/packet_probe.cpp', 'ohos/native/tunnel_probe.cpp',
       'ohos/native/proxy_probe.cpp', 'ohos/native/socket_guard.cpp',
+      'ohos/native/profile_bridge.cpp', profile, '-Wl,--exclude-libs,ALL', '-Wl,--gc-sections',
       staged, '-lace_napi.z', '-lc++_static', '-lc++abi', '-o', linked],
     { cwd: root, env, stdio: 'inherit' });
     checkElf(readelf, linked, bridge, [library, 'libace_napi.z.so'], {

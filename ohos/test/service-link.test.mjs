@@ -10,14 +10,17 @@ function setup(options = {}) {
   const listeners = new Map(), queue = [], frames = [], changes = [], stats = {
     starts: 0, stops: 0, opens: 0, closes: 0, observers: 0, runs: 0, releases: 0, checks: 0,
   };
-  let extension, socket, current;
+  let extension, socket, current, pending = false;
   const bridge = {
     serviceLab: options.lab ?? true,
     listenControl(directory) {
       assert.equal(directory, filesDir);
       assert.equal(socket, undefined);
+      assert.equal(pending, false);
       stats.opens++;
       socket = {
+        markPending() { pending = true; return !options.markFailure; },
+        confirmCleanup() { pending = !!options.clearFailure; return !pending; },
         read() { current = queue.shift(); return current?.raw ?? ''; },
         reply(value) {
           const { raw, resolve } = current;
@@ -37,7 +40,7 @@ function setup(options = {}) {
       assert.equal(directory, filesDir);
       const message = JSON.parse(raw);
       frames.push(message);
-      if (options.missing || !socket) return 'absent';
+      if (options.missing || !socket) return pending ? '' : 'absent';
       if (options.offline) return '';
       return new Promise(resolve => queue.push({ raw, resolve }));
     },
@@ -70,6 +73,7 @@ function setup(options = {}) {
     async run(home, system) {
       assert.equal(home, filesDir);
       assert.equal(system.context.filesDir, home);
+      assert(pending);
       stats.runs++;
       try {
         this.lease.attaching();
@@ -120,7 +124,7 @@ function setup(options = {}) {
   }
   const ui = page();
   return {
-    ...x, ui, page, open, stats, frames, changes, listeners,
+    ...x, ui, page, open, stats, frames, changes, listeners, destroy: () => extension.onDestroy(),
     state: () => changes.at(-1)[0], ops: () => frames.map(frame => frame.op),
     async start(ms = 150) {
       await x.advance(0);
@@ -248,6 +252,24 @@ test('an unconfirmed release blocks the next start, even after the endpoint vani
   assert.equal(x.state(), 'ServiceLost');
   assert.equal(x.timers.size, 0);
 });
+
+for (const failure of ['unknown', 'markFailure', 'clearFailure', 'destroy', 'none']) {
+  test(`a new controller only sees absence after confirmed cleanup: ${failure}`, async () => {
+    const x = setup({ [failure]: true });
+    await x.start();
+    x.ui.hide();
+    if (failure === 'destroy') x.destroy(); else x.ui.stop();
+    await x.advance(11000);
+    assert.equal(x.stats.closes, 1);
+    assert.equal(x.stats.runs, failure === 'markFailure' ? 0 : 1);
+    const next = x.page();
+    await x.advance(3000);
+    assert.equal(x.state(), failure === 'none' ? 'Idle' : 'ServiceLost');
+    next.start();
+    await x.advance(150);
+    assert.equal(x.stats.starts, failure === 'none' ? 2 : 1);
+  });
+}
 
 test('startup failure becomes a confirmed failure only after the extension has drained', async () => {
   const x = setup({ startupFailure: true });

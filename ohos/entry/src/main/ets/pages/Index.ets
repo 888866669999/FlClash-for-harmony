@@ -1,7 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import bridge from 'libflclash_bridge.so';
 import { coreProbe } from '../diagnostic/CoreProbe';
 import { compareStatement, hasConsent, Match, saveConsent } from './Consent';
+import { ProfileView } from './ProfileView';
 import { ProbeView } from './ProbeView';
 import { terms } from './Terms';
 
@@ -10,9 +12,12 @@ enum Page {
   Terms,
   Restate,
   Probe,
+  Profiles,
   Review,
   Error
 }
+
+const home = bridge.emulatorBuild && !bridge.serviceLab ? Page.Profiles : Page.Probe;
 
 @Entry
 @ComponentV2
@@ -30,7 +35,7 @@ struct Index {
   private async load(): Promise<void> {
     this.page = Page.Loading;
     try {
-      this.page = await hasConsent(this.context) ? Page.Probe : Page.Terms;
+      this.page = await hasConsent(this.context) ? home : Page.Terms;
     } catch {
       this.page = Page.Error;
     }
@@ -53,7 +58,7 @@ struct Index {
     this.saving = true;
     try {
       await saveConsent(this.context);
-      this.page = Page.Probe;
+      this.page = home;
     } catch {
       this.page = Page.Error;
     } finally {
@@ -80,8 +85,8 @@ struct Index {
       this.page = Page.Terms;
       return true;
     }
-    if (this.page === Page.Review) {
-      this.page = Page.Probe;
+    if (this.page === Page.Review || (this.page === Page.Profiles && home !== Page.Profiles)) {
+      this.page = home;
       return true;
     }
     if (this.page === Page.Probe) {
@@ -175,7 +180,17 @@ struct Index {
       } else if (this.page === Page.Probe) {
         ProbeView({
           bundle: this.context.applicationInfo.name, filesDir: this.context.filesDir,
-          review: () => { this.page = Page.Review; }
+          review: () => { this.page = Page.Review; },
+          profiles: () => { this.page = Page.Profiles; }
+        })
+          .constraintSize({ maxWidth: 520 })
+          .width('100%')
+          .padding({ left: 24, right: 24 })
+      } else if (this.page === Page.Profiles) {
+        ProfileView({
+          standalone: home === Page.Profiles,
+          navigate: () => { this.page = home === Page.Profiles ? Page.Review : home; },
+          pending: (busy: boolean) => { this.saving = busy; }
         })
           .constraintSize({ maxWidth: 520 })
           .width('100%')

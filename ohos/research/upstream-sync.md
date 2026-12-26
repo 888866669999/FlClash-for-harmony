@@ -131,6 +131,7 @@ git submodule status --recursive
 | 上游变化 | 对应鸿蒙位置 | 必查项 |
 | --- | --- | --- |
 | `concord`、`schema/api.json`、`bins/ohos`、`crates/{ffi,api,engine,config,tun}` | [build-native.mjs](../build-native.mjs)、[桥](../native/)、[扩展](../entry/src/main/ets/extension/) | 固定 Rust/lock、C 导出、回调签名/线程与 FD 所有权、协议版本/字段/错误/流策略、`core.hello` 实际能力、配置行为与回退金样。 |
+| `concord/Cargo.lock`、`crates/config/src/yaml.rs` | [离线库及独立锁](../profile/)、[桥回复校验](../entry/src/main/ets/profile/ProfileStore.ets) | 核对 `granit-parser` 版本、标量键语义、重复键与结构限制；合成文档分开断言预检与核心校验结果。变更容器前先验证旧草稿和上一版能否读取。 |
 | `lib/core`、`lib/providers/actions`、`lib/common/recipe.dart`、配置数据库 | 受限导入、版本指针、服务快照、代理选择 | 比较相同输入的有效配置，选择恢复、DNS、测速值与取消、意图交错、旧版数据迁移；不只看返回码。 |
 | `android` 的 ServiceState、设置变更分派 | 鸿蒙仲裁器与 UI 能力表 | 原版哪些设置即时、重配或重启；按鸿蒙系统实际能力处理，不复制 JNI、进程杀停或权限模型。 |
 | `pubspec.yaml`、`lib/common/constant.dart`、`arb`、`assets/images` | [AppScope](../AppScope/app.json5)、[prepare.mjs](../prepare.mjs)、声明和图标 | `versionName+versionCode`、`disclaimerVersion`、中英十节与动作键、图标来源。只改输入和转换器，不手改生成物。 |
@@ -148,6 +149,8 @@ git submodule status --recursive
 $cli = $env:HARMONY_CLI_HOME
 & "$cli/tool/node/node.exe" --test ohos/test/*.test.mjs
 if ($LASTEXITCODE) { throw 'host checks failed' }
+cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-dir build/ohos/profile
+if ($LASTEXITCODE) { throw 'offline profile checks failed' }
 & ./ohos/build-hap.ps1 -Tools $cli -Abi arm64-v8a
 if ($LASTEXITCODE) { throw 'arm64 build failed' }
 & ./ohos/build-hap.ps1 -Tools $cli -Abi x86_64

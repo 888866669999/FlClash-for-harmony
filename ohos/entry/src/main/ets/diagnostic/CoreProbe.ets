@@ -1,4 +1,5 @@
 import { Want } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -30,7 +31,8 @@ export enum ProbeState {
   ServiceDrain,
   ServiceComplete,
   ServiceLost,
-  ServiceFailed
+  ServiceFailed,
+  LaunchPending
 }
 
 class Attempt {
@@ -44,6 +46,7 @@ class Attempt {
   launch?: Promise<void>;
   started: boolean = false;
   requested: boolean = false;
+  inFlight: boolean = false;
   challenge: string = '';
   timer: number = -1;
 
@@ -143,11 +146,16 @@ class CoreProbe {
       return;
     }
     attempt.requested = true;
+    hilog.info(0, 'CoreProbe', 'probe.launching');
+    attempt.inFlight = true;
     try {
       await vpnExtension.startVpnExtensionAbility(attempt.want);
-    } catch {
+    } catch (error) {
+      hilog.warn(0, 'CoreProbe', 'probe.launch_failed %{public}d', (error as BusinessError)?.code ?? -1);
       this.finish(attempt, ProbeState.StartFailed);
       return;
+    } finally {
+      attempt.inFlight = false;
     }
     attempt.started = true;
     hilog.info(0, 'CoreProbe', 'probe.started');
@@ -204,7 +212,8 @@ class CoreProbe {
   }
 
   private finish(attempt: Attempt, result: ProbeState): void {
-    if (this.active !== attempt || this.state === ProbeState.Stopping || this.state === ProbeState.StopPending) {
+    if (this.active !== attempt || this.state === ProbeState.Stopping || this.state === ProbeState.StopPending ||
+      this.state === ProbeState.LaunchPending) {
       return;
     }
     if (this.state === ProbeState.TunnelChecking) {
@@ -281,7 +290,7 @@ class CoreProbe {
     const failure = result === ProbeState.Denied || result === ProbeState.TunnelStopFailed ? result : ProbeState.StopFailed;
     attempt.timer = setTimeout(() => {
       if (this.active === attempt) {
-        this.update(ProbeState.StopPending);
+        this.update(attempt.inFlight ? ProbeState.LaunchPending : ProbeState.StopPending);
       }
     }, 5000);
     this.stop(attempt, result, failure);
@@ -292,6 +301,9 @@ class CoreProbe {
       // Stop targets the ability, not a request. Drain an in-flight launch before allowing another check.
       if (!attempt.started) {
         await attempt.launch;
+      }
+      if (this.active === attempt && this.state === ProbeState.LaunchPending) {
+        this.update(ProbeState.StopPending);
       }
       await vpnExtension.stopVpnExtensionAbility(attempt.want);
       const late = this.state === ProbeState.StopPending && result !== ProbeState.TunnelStopFailed;

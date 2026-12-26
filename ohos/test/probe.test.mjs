@@ -10,10 +10,11 @@ const event = `${bundle}.CORE_PROBE`;
 const channel = compile('diagnostic/ProbeChannel');
 const controller = compile('diagnostic/CoreProbe');
 
-function setup({ launch, stop } = {}) {
+function setup({ launch, stop, register, startError } = {}) {
   const starts = [], stops = [], sent = [], timers = new Map();
   const challenge = randomUUID();
-  let state, listener, subscription;
+  let state, listener, subscription, authorization;
+  let unregistered = 0;
   const events = {
     createSubscriberSync(options) { return options; },
     async subscribeToEvent(sub, callback) { subscription = sub; listener = callback; },
@@ -21,9 +22,19 @@ function setup({ launch, stop } = {}) {
     publish(name, options, done) { sent.push({ event: name, ...options }); done(); },
   };
   const vpn = {
-    createVpnObserver: () => ({ onAuthorizationResult() {}, offAuthorizationResult() {} }),
-    async startVpnExtensionAbility(want) { starts.push(want); await launch; },
-    async stopVpnExtensionAbility(want) { stops.push(want); await stop?.(); },
+    createVpnObserver: () => ({
+      onAuthorizationResult(callback) {
+        authorization = callback;
+        register?.(callback);
+      },
+      offAuthorizationResult() { unregistered++; },
+    }),
+    startVpnExtensionAbility(want) {
+      starts.push(want);
+      if (startError) throw startError;
+      return Promise.resolve(launch);
+    },
+    stopVpnExtensionAbility(want) { stops.push(want); return Promise.resolve(stop?.()); },
   };
   const modules = {
     '@kit.ArkTS': { util: { generateRandomUUID: () => randomUUID() } },
@@ -48,13 +59,16 @@ function setup({ launch, stop } = {}) {
     get subscription() { return subscription; },
     get request() { return starts.at(-1).parameters.request; },
     async start(name = bundle, system = false) { probe.start(name, system); await flush(); },
+    deny() { authorization(false); },
+    get unregistered() { return unregistered; },
     send(code, overrides = {}) {
       listener({ event, data: this.request, code, parameters: { challenge }, ...overrides });
     },
     expire(ms) {
-      const [fn] = [...timers].find(([, delay]) => delay === ms);
-      timers.delete(fn);
-      fn();
+      const entry = [...timers].find(([, delay]) => delay === ms);
+      assert(entry, `No ${ms} ms timer`);
+      timers.delete(entry[0]);
+      entry[0]();
     },
     checkClosed() {
       assert.equal(listener, undefined);
@@ -186,6 +200,64 @@ for (const [action, response, result] of [
     if (response) x.send(x[response]); else x.expire(5000);
     await flush();
     assert.equal(x.state, result);
+    x.checkClosed();
+  });
+}
+
+for (const [expected, register] of [
+  ['Denied', callback => callback(false)],
+  ['StartFailed', () => { throw new Error('observer failed'); }],
+]) {
+  test(`synchronous observer result ${expected} never launches or stops`, async () => {
+    const x = setup({ register });
+    await x.start();
+    assert.equal(x.state, expected);
+    assert.equal(x.starts.length, 0);
+    if (expected === 'Denied') assert.equal(x.unregistered, 1);
+    x.checkClosed();
+  });
+}
+
+for (const [action, expected] of [['cancel', 'TimedOut'], ['timeout', 'StopFailed']]) {
+  test(`${action} during a hung launch blocks retries and drains exactly once: ${expected}`, async () => {
+    const launch = Promise.withResolvers(), stop = Promise.withResolvers();
+    const x = setup({ launch: launch.promise, stop: () => stop.promise });
+    await x.start();
+    if (action === 'cancel') x.probe.cancel(); else x.expire(60000);
+    assert.equal(x.unregistered, 1);
+    const checkLocked = (state, calls) => {
+      x.deny();
+      x.probe.start(bundle);
+      x.probe.cancel();
+      assert.equal(x.state, state);
+      assert.equal(x.starts.length, 1);
+      assert.equal(x.stops.length, calls);
+    };
+    checkLocked('Stopping', 0);
+    x.expire(5000);
+    checkLocked('LaunchPending', 0);
+    if (action === 'cancel') launch.resolve(); else launch.reject(new Error('late launch failure'));
+    await flush();
+    checkLocked('StopPending', 1);
+    if (action === 'cancel') stop.resolve(); else stop.reject(new Error('late stop failure'));
+    await flush();
+    x.deny();
+    assert.equal(x.state, expected);
+    x.checkClosed();
+  });
+}
+
+for (const [expected, options] of [
+  ['StartFailed', { startError: new Error('start threw') }],
+  ['StopFailed', { stop: () => { throw new Error('stop threw'); } }],
+]) {
+  test(`synchronous ${expected} attempts cleanup once`, async () => {
+    const x = setup(options);
+    await x.start();
+    if (expected === 'StopFailed') x.probe.cancel();
+    await flush();
+    assert.equal(x.state, expected);
+    assert.equal(x.starts.length, 1);
     x.checkClosed();
   });
 }

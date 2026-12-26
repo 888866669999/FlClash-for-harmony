@@ -1,6 +1,7 @@
 #include "control_bridge.h"
 #include "service_stream.h"
 #include "packet_probe.h"
+#include "profile_bridge.h"
 #include "proxy_probe.h"
 #include "socket_guard.h"
 #include "tunnel_probe.h"
@@ -355,6 +356,7 @@ napi_value Open(napi_env env, napi_callback_info) try {
 
 napi_value Init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
+        {"profile", nullptr, Profile, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"open", nullptr, Open, nullptr, nullptr, nullptr, napi_default, nullptr},
 #if FLCLASH_SERVICE_LAB
         {"openServiceStream", nullptr, OpenServiceStream, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -362,8 +364,15 @@ napi_value Init(napi_env env, napi_value exports) {
         {"exchangeControl", nullptr, ExchangeControl, nullptr, nullptr, nullptr, napi_default, nullptr},
 #endif
     };
-    napi_value version, lab;
+#if defined(__x86_64__)
+    constexpr bool emulatorBuild = true;
+#else
+    constexpr bool emulatorBuild = false;
+#endif
+    napi_value version, lab, emulator;
     if (napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods) != napi_ok ||
+        napi_get_boolean(env, emulatorBuild, &emulator) != napi_ok ||
+        napi_set_named_property(env, exports, "emulatorBuild", emulator) != napi_ok ||
         napi_get_boolean(env, FLCLASH_SERVICE_LAB != 0, &lab) != napi_ok ||
         napi_set_named_property(env, exports, "serviceLab", lab) != napi_ok ||
         napi_create_string_utf8(env, FLCLASH_VERSION, NAPI_AUTO_LENGTH, &version) != napi_ok ||

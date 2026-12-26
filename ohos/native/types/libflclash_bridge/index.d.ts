@@ -17,13 +17,17 @@ export interface ServiceStream {
 }
 
 export interface LocalControl {
+  markPending(): boolean;
+  confirmCleanup(): boolean;
   read(): string;
   reply(frame: string): boolean;
   close(): void;
 }
 
 interface FlClashBridge {
+  readonly emulatorBuild: boolean;
   readonly serviceLab: boolean;
+  profile(filesDir: string, operation: string, expected: number, input: ArrayBuffer): Promise<string>;
   openServiceStream(receive: (frame: string) => void): ServiceStream;
   listenControl(filesDir: string): LocalControl;
   exchangeControl(filesDir: string, frame: string): Promise<string>;
