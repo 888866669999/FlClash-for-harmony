@@ -1,0 +1,140 @@
+{
+  "string": [
+    {
+      "name": "probe_title",
+      "value": "连接诊断"
+    },
+    {
+      "name": "probe_info",
+      "value": "检查核心只在进程内收发测试包。检查系统隧道会短暂建立仅供本应用使用的 VPN，通过本机代理收发测试数据后断开。两项检查都不访问外网或读取个人配置。"
+    },
+    {
+      "name": "probe_warning",
+      "value": "系统可能会请求 VPN 授权。为避免中断，请先断开正在使用的其他 VPN。"
+    },
+    {
+      "name": "probe_start",
+      "value": "检查核心"
+    },
+    {
+      "name": "probe_repeat",
+      "value": "重新检查核心"
+    },
+    {
+      "name": "probe_waiting",
+      "value": "正在等待 VPN 扩展启动。如出现授权弹窗，请选择是否允许。"
+    },
+    {
+      "name": "probe_checking",
+      "value": "正在检查测试配置、引擎启停和进程内收发…"
+    },
+    {
+      "name": "probe_stopping",
+      "value": "正在停止 VPN 扩展…"
+    },
+    {
+      "name": "probe_stop_pending",
+      "value": "系统尚未确认 VPN 扩展已停止。请检查系统 VPN 设置，收到系统回应后才能重试。"
+    },
+    {
+      "name": "probe_passed",
+      "value": "检查通过。核心已收到并回复测试包，引擎已停止。未建立系统 VPN 隧道。"
+    },
+    {
+      "name": "probe_failed",
+      "value": "检查未通过。请重试，或查看诊断日志中的失败步骤。"
+    },
+    {
+      "name": "probe_denied",
+      "value": "未授予 VPN 权限，检查未完成。"
+    },
+    {
+      "name": "probe_timeout",
+      "value": "等待扩展回应超时，请检查系统权限后重试。"
+    },
+    {
+      "name": "probe_unsupported",
+      "value": "此设备不支持 VPN 扩展，无法进行核心检查。"
+    },
+    {
+      "name": "probe_start_failed",
+      "value": "无法启动检查，请确认设备支持 VPN 扩展。"
+    },
+    {
+      "name": "probe_stop_failed",
+      "value": "无法确认扩展已停止。重试前请检查系统 VPN 设置。"
+    },
+    {
+      "name": "consent_error",
+      "value": "无法读取或保存同意记录。请检查设备存储空间后重试。"
+    },
+    {
+      "name": "probe_details",
+      "value": "HarmonyOS · API 26 · 开发版"
+    },
+    {
+      "name": "probe_tunnel_start",
+      "value": "检查系统隧道"
+    },
+    {
+      "name": "probe_tunnel_checking",
+      "value": "正在检查系统隧道、套接字保护和本机代理收发…"
+    },
+    {
+      "name": "probe_tunnel_passed",
+      "value": "系统隧道检查通过。已验证套接字保护和本机代理双向收发，隧道已关闭，原路由已恢复。"
+    },
+    {
+      "name": "probe_tunnel_failed",
+      "value": "系统隧道检查未通过。请确认网络已连接、其他 VPN 已断开，再重试。"
+    },
+    {
+      "name": "probe_tunnel_stop_failed",
+      "value": "未能确认测试隧道已关闭。请先在系统 VPN 设置中检查连接状态。"
+    },
+    {
+      "name": "service_info",
+      "value": "仅限模拟器。限时测试每 5 秒检查一次本机隧道，最长运行 60 秒。离开此页不会停止测试。"
+    },
+    {
+      "name": "service_start",
+      "value": "测试本机隧道 60 秒"
+    },
+    {
+      "name": "service_stop",
+      "value": "停止测试"
+    },
+    {
+      "name": "service_connect",
+      "value": "正在核对扩展状态…"
+    },
+    {
+      "name": "service_prepare",
+      "value": "正在准备独立的测试配置…"
+    },
+    {
+      "name": "service_attach",
+      "value": "正在验证路由和本机收发…"
+    },
+    {
+      "name": "service_run",
+      "value": "本机隧道运行中，已通过 %1$d 次收发检查。"
+    },
+    {
+      "name": "service_drain",
+      "value": "正在等待扩展完成清理…"
+    },
+    {
+      "name": "service_lost",
+      "value": "无法确认隧道状态，请检查系统 VPN 设置。暂时无法再次启动测试。"
+    },
+    {
+      "name": "service_complete",
+      "value": "测试已结束，收发检查通过 %1$d 次。"
+    },
+    {
+      "name": "service_failed",
+      "value": "测试失败或超时，扩展已完成清理。"
+    }
+  ]
+}

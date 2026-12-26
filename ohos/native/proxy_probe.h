@@ -1,0 +1,17 @@
+#pragma once
+
+class ProxyProbe {
+public:
+    ProxyProbe() = default;
+    ~ProxyProbe();
+    ProxyProbe(const ProxyProbe&) = delete;
+    ProxyProbe& operator=(const ProxyProbe&) = delete;
+
+    int Prepare();
+    const char* Check(const char* interfaceName) noexcept;
+    static int CopySocket(int fd);
+    static void ReleaseSocket(int fd);
+
+private:
+    int listener_ = -1;
+};

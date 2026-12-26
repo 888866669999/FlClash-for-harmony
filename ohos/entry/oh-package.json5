@@ -1,0 +1,7 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "dependencies": {
+    "libflclash_bridge.so": "file:../native/types/libflclash_bridge"
+  }
+}

@@ -1,0 +1,184 @@
+import { Fault, LOCAL_REVISION, Phase, TunnelSnapshot } from './TunnelSnapshot';
+
+export interface Lease {
+  active: () => boolean;
+  attaching: () => void;
+  hold: (check: () => Promise<void>) => Promise<void>;
+  releasing: () => void;
+  uncertain: () => void;
+  failed: () => void;
+}
+
+export class TunnelCoordinator {
+  private readonly instance: string;
+  private readonly run: (lease: Lease) => Promise<void>;
+  private readonly now: () => number;
+  private generation: number = 0;
+  private seq: number = 0;
+  private phase: Phase = Phase.Idle;
+  private fault: Fault = Fault.None;
+  private checks: number = 0;
+  private busy: boolean = false;
+  private wanted: boolean = false;
+  private timer: number = -1;
+  private wake?: () => void;
+  private deadline: number = 0;
+
+  constructor(instance: string, run: (lease: Lease) => Promise<void>, now: () => number) {
+    this.instance = instance;
+    this.run = run;
+    this.now = now;
+  }
+
+  get settled(): boolean {
+    return !this.busy;
+  }
+
+  snapshot(): TunnelSnapshot {
+    return {
+      instance: this.instance, generation: this.generation, seq: this.seq, phase: this.phase,
+      revision: LOCAL_REVISION, scope: 'app-local', errorCode: this.fault, checks: this.checks
+    };
+  }
+
+  start(): void {
+    if (this.phase === Phase.Unknown || this.wanted) {
+      return;
+    }
+    this.wanted = true;
+    if (this.phase === Phase.Idle) {
+      this.begin();
+    }
+  }
+
+  stop(): void {
+    this.wanted = false;
+    if (this.active(this.generation)) {
+      this.release(Fault.None);
+    }
+  }
+
+  private active(generation: number): boolean {
+    return generation === this.generation && (this.phase === Phase.Preparing || this.phase === Phase.Attaching ||
+      this.phase === Phase.Running);
+  }
+
+  private move(phase: Phase): void {
+    this.phase = phase;
+    this.seq++;
+  }
+
+  private begin(): void {
+    const generation = ++this.generation;
+    this.fault = Fault.None;
+    this.checks = 0;
+    this.move(Phase.Preparing);
+    this.limit(15000, Fault.Timeout);
+    const lease: Lease = {
+      active: (): boolean => this.live(generation),
+      attaching: (): void => {
+        if (this.live(generation) && this.phase === Phase.Preparing) {
+          this.move(Phase.Attaching);
+        }
+      },
+      hold: (check: () => Promise<void>): Promise<void> => this.hold(generation, check),
+      releasing: (): void => {
+        if (this.active(generation)) {
+          this.release(this.phase === Phase.Running ? Fault.Check : Fault.Startup);
+        }
+      },
+      uncertain: (): void => this.unknown(generation),
+      failed: (): void => {
+        if (this.active(generation)) {
+          this.release(Fault.Check);
+        }
+      }
+    };
+    this.busy = true;
+    this.execute(lease, generation);
+  }
+
+  private async execute(lease: Lease, generation: number): Promise<void> {
+    try {
+      await this.run(lease);
+    } catch {
+      // The lease records the stage and cleanup result, not the core's exception text.
+    }
+    this.busy = false;
+    lease.releasing();
+    if (generation === this.generation && this.phase === Phase.Stopping) {
+      clearTimeout(this.timer);
+      this.move(Phase.Idle);
+      if (this.wanted) {
+        this.begin();
+      }
+    }
+  }
+
+  private limit(duration: number, fault: Fault): void {
+    clearTimeout(this.timer);
+    const generation = this.generation;
+    const phase = this.phase;
+    this.deadline = this.now() + duration;
+    this.timer = setTimeout(() => {
+      if (this.active(generation) && (phase === Phase.Running) === (this.phase === Phase.Running)) {
+        this.release(fault);
+      }
+    }, duration);
+  }
+
+  private live(generation: number): boolean {
+    if (this.active(generation) && this.now() >= this.deadline) {
+      this.release(this.phase === Phase.Running ? Fault.None : Fault.Timeout);
+    }
+    return this.active(generation);
+  }
+
+  private release(fault: Fault): void {
+    const generation = this.generation;
+    this.wanted = false;
+    this.fault = fault;
+    this.move(Phase.Stopping);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.unknown(generation), 5000);
+    this.wake?.();
+  }
+
+  private unknown(generation: number): void {
+    if (generation !== this.generation || this.phase === Phase.Idle || this.phase === Phase.Unknown) {
+      return;
+    }
+    clearTimeout(this.timer);
+    this.wanted = false;
+    this.fault = Fault.Cleanup;
+    this.move(Phase.Unknown);
+    this.wake?.();
+  }
+
+  private async hold(generation: number, check: () => Promise<void>): Promise<void> {
+    if (!this.live(generation) || this.phase !== Phase.Attaching) {
+      throw new Error('Stale tunnel');
+    }
+    this.checks = 1;
+    this.move(Phase.Running);
+    this.limit(60000, Fault.None);
+    while (this.live(generation)) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 5000);
+        this.wake = (): void => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      this.wake = undefined;
+      if (!this.live(generation)) {
+        return;
+      }
+      await check();
+      if (this.live(generation)) {
+        this.checks++;
+        this.seq++;
+      }
+    }
+  }
+}

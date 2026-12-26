@@ -1,0 +1,313 @@
+import { Want } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { vpnExtension } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { LinkState, ServiceLink } from '../service/ServiceLink';
+import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
+import { EXTENSION, ProbeChannel, Signal } from './ProbeChannel';
+
+export enum ProbeState {
+  Idle,
+  Waiting,
+  Checking,
+  Stopping,
+  StopPending,
+  Passed,
+  Failed,
+  Denied,
+  TimedOut,
+  Unsupported,
+  StartFailed,
+  StopFailed,
+  TunnelChecking,
+  TunnelPassed,
+  TunnelFailed,
+  TunnelStopFailed,
+  ServiceConnect,
+  ServicePrepare,
+  ServiceAttach,
+  ServiceRun,
+  ServiceDrain,
+  ServiceComplete,
+  ServiceLost,
+  ServiceFailed
+}
+
+class Attempt {
+  readonly request: string = util.generateRandomUUID(false);
+  readonly channel: ProbeChannel;
+  readonly observer: vpnExtension.VpnObserver = vpnExtension.createVpnObserver();
+  readonly want: Want;
+  readonly system: boolean;
+  readonly service: boolean;
+  pending?: ProbeState;
+  launch?: Promise<void>;
+  started: boolean = false;
+  requested: boolean = false;
+  challenge: string = '';
+  timer: number = -1;
+
+  constructor(bundle: string, system: boolean, service: boolean) {
+    this.service = service;
+    this.system = system;
+    this.channel = new ProbeChannel(bundle, this.request);
+    this.want = { bundleName: bundle, abilityName: EXTENSION, parameters: { request: this.request } };
+  }
+}
+
+class CoreProbe {
+  private active?: Attempt;
+  private state: ProbeState = ProbeState.Idle;
+  private listener?: (state: ProbeState, checks: number) => void;
+  private directory: string = '';
+  private link?: ServiceLink;
+  private checks: number = 0;
+
+  attach(listener: (state: ProbeState, checks: number) => void, directory: string = ''): void {
+    this.listener = listener;
+    if (this.link) {
+      this.update(ProbeState.ServiceConnect);
+      this.link.observe(true);
+      return;
+    }
+    listener(this.state, this.checks);
+    if (directory && !this.active && !this.directory) {
+      this.directory = directory;
+      this.connect();
+    }
+  }
+
+  detach(listener: (state: ProbeState, checks: number) => void): void {
+    if (this.listener === listener) {
+      this.listener = undefined;
+      this.link?.observe(false);
+      this.cancelDiagnostic();
+    }
+  }
+
+  private update(state: ProbeState, checks: number = 0): void {
+    this.checks = checks;
+    hilog.info(0, 'CoreProbe', 'probe.state %{public}d', state);
+    this.state = state;
+    this.listener?.(state, checks);
+  }
+
+  start(bundle: string, system: boolean = false, service: boolean = false): void {
+    if (this.active || this.link || !this.listener || (service && (!this.directory || system))) {
+      return;
+    }
+    if (!canIUse('SystemCapability.Communication.NetManager.Vpn')) {
+      this.update(ProbeState.Unsupported);
+      return;
+    }
+    let attempt: Attempt;
+    try {
+      attempt = new Attempt(bundle, system, service);
+    } catch {
+      this.update(ProbeState.StartFailed);
+      return;
+    }
+    this.active = attempt;
+    this.update(ProbeState.Waiting);
+    attempt.timer = setTimeout(() => this.finish(attempt, ProbeState.TimedOut), 60000);
+    attempt.launch = this.launch(attempt).catch(() => this.finish(attempt, ProbeState.StartFailed));
+  }
+
+  cancelDiagnostic(): void {
+    if (this.active && !this.active.service) {
+      this.cancel();
+    }
+  }
+
+  cancel(): void {
+    if (this.link) {
+      this.link.stop();
+    } else if (this.active) {
+      this.finish(this.active, ProbeState.Idle);
+    }
+  }
+
+  private async launch(attempt: Attempt): Promise<void> {
+    await attempt.channel.listen((code, challenge) => this.receive(attempt, code, challenge));
+    if (this.active !== attempt || this.state !== ProbeState.Waiting) {
+      return;
+    }
+    attempt.observer.onAuthorizationResult((accepted: boolean) => {
+      hilog.info(0, 'CoreProbe', accepted ? 'probe.authorized' : 'probe.denied');
+      if (!accepted) {
+        this.finish(attempt, ProbeState.Denied);
+      }
+    });
+    if (this.active !== attempt) {
+      attempt.observer.offAuthorizationResult();
+      return;
+    }
+    attempt.requested = true;
+    try {
+      await vpnExtension.startVpnExtensionAbility(attempt.want);
+    } catch {
+      this.finish(attempt, ProbeState.StartFailed);
+      return;
+    }
+    attempt.started = true;
+    hilog.info(0, 'CoreProbe', 'probe.started');
+    this.tryRun(attempt);
+  }
+
+  private receive(attempt: Attempt, code: number, challenge: string): void {
+    if (this.active !== attempt) {
+      return;
+    }
+    if (code === Signal.Ready && this.state === ProbeState.Waiting) {
+      attempt.challenge = challenge;
+      this.tryRun(attempt);
+    } else if (challenge !== attempt.challenge || !attempt.challenge) {
+      return;
+    } else if (attempt.service && this.state === ProbeState.ServiceConnect) {
+      if (code === Signal.ServiceReady) {
+        this.unsubscribe(attempt);
+        this.active = undefined;
+        this.connect(challenge, attempt.request);
+      } else if (code === Signal.ServiceUnavailable) {
+        this.finish(attempt, ProbeState.StartFailed);
+      }
+    } else if (attempt.system && (this.state === ProbeState.TunnelChecking || attempt.pending !== undefined)) {
+      if (code === Signal.TunnelPassed || code === Signal.TunnelFailed || code === Signal.TunnelStopFailed) {
+        const result = code === Signal.TunnelPassed ? ProbeState.TunnelPassed : ProbeState.TunnelFailed;
+        const finalState = code === Signal.TunnelStopFailed ? ProbeState.TunnelStopFailed : (attempt.pending ?? result);
+        attempt.pending = undefined;
+        this.beginStop(attempt, finalState);
+      }
+    } else if (this.state === ProbeState.Checking) {
+      if (code === Signal.Passed || code === Signal.Failed) {
+        this.finish(attempt, code === Signal.Passed ? ProbeState.Passed : ProbeState.Failed);
+      }
+    }
+  }
+
+  private tryRun(attempt: Attempt): void {
+    // A previously authorized extension can start without an authorization dialog or callback.
+    if (this.active !== attempt || this.state !== ProbeState.Waiting || !attempt.started || !attempt.challenge) {
+      return;
+    }
+    clearTimeout(attempt.timer);
+    attempt.timer = setTimeout(() => this.finish(attempt, ProbeState.TimedOut), 10000);
+    if (attempt.service) {
+      this.update(ProbeState.ServiceConnect);
+      attempt.channel.send(Signal.PrepareService, attempt.challenge)
+        .catch(() => this.finish(attempt, ProbeState.StartFailed));
+      return;
+    }
+    this.update(attempt.system ? ProbeState.TunnelChecking : ProbeState.Checking);
+    attempt.channel.send(attempt.system ? Signal.RunTunnel : Signal.Run, attempt.challenge)
+      .catch(() => this.finish(attempt, ProbeState.Failed));
+  }
+
+  private finish(attempt: Attempt, result: ProbeState): void {
+    if (this.active !== attempt || this.state === ProbeState.Stopping || this.state === ProbeState.StopPending) {
+      return;
+    }
+    if (this.state === ProbeState.TunnelChecking) {
+      attempt.pending = result;
+      this.update(ProbeState.Stopping);
+      clearTimeout(attempt.timer);
+      attempt.timer = setTimeout(() => {
+        if (this.active === attempt && attempt.pending !== undefined) {
+          attempt.pending = undefined;
+          this.beginStop(attempt, ProbeState.TunnelStopFailed);
+        }
+      }, 5000);
+      attempt.channel.send(Signal.CancelTunnel, attempt.challenge)
+        .catch(() => hilog.warn(0, 'CoreProbe', 'probe.cancel_unconfirmed'));
+      return;
+    }
+    this.beginStop(attempt, result);
+  }
+
+  private unsubscribe(attempt: Attempt): void {
+    clearTimeout(attempt.timer);
+    attempt.channel.close();
+    if (attempt.requested) {
+      try {
+        attempt.observer.offAuthorizationResult();
+      } catch {
+        hilog.warn(0, 'CoreProbe', 'Could not remove the VPN observer');
+      }
+    }
+  }
+
+  private connect(instance: string = '', ticket: string = ''): void {
+    this.update(ProbeState.ServiceConnect);
+    const link = new ServiceLink(this.directory, (status, snapshot) => this.serviceChanged(status, snapshot),
+      instance, ticket);
+    this.link = link;
+    link.observe(true);
+    if (!this.listener) {
+      link.observe(false);
+    }
+  }
+
+  private serviceChanged(status: LinkState, snapshot?: TunnelSnapshot): void {
+    if (status === LinkState.Closed) {
+      this.link = undefined;
+      if (!snapshot || (snapshot.errorCode === Fault.None && !snapshot.checks)) {
+        this.update(ProbeState.Idle);
+      } else {
+        this.update(snapshot.errorCode === Fault.None ? ProbeState.ServiceComplete : ProbeState.ServiceFailed,
+          snapshot.checks);
+      }
+    } else if (status === LinkState.Lost || snapshot?.phase === Phase.Unknown) {
+      this.update(ProbeState.ServiceLost);
+    } else if (status === LinkState.Stopping || snapshot?.phase === Phase.Stopping || snapshot?.phase === Phase.Idle) {
+      this.update(ProbeState.ServiceDrain);
+    } else if (snapshot?.phase === Phase.Running) {
+      this.update(ProbeState.ServiceRun, snapshot.checks);
+    } else if (snapshot?.phase === Phase.Attaching) {
+      this.update(ProbeState.ServiceAttach);
+    } else {
+      this.update(ProbeState.ServicePrepare);
+    }
+  }
+
+  private beginStop(attempt: Attempt, result: ProbeState): void {
+    if (this.state !== ProbeState.Stopping) {
+      this.update(ProbeState.Stopping);
+    }
+    this.unsubscribe(attempt);
+    if (!attempt.requested) {
+      this.complete(attempt, result);
+      return;
+    }
+    const failure = result === ProbeState.Denied || result === ProbeState.TunnelStopFailed ? result : ProbeState.StopFailed;
+    attempt.timer = setTimeout(() => {
+      if (this.active === attempt) {
+        this.update(ProbeState.StopPending);
+      }
+    }, 5000);
+    this.stop(attempt, result, failure);
+  }
+
+  private async stop(attempt: Attempt, result: ProbeState, failure: ProbeState): Promise<void> {
+    try {
+      // Stop targets the ability, not a request. Drain an in-flight launch before allowing another check.
+      if (!attempt.started) {
+        await attempt.launch;
+      }
+      await vpnExtension.stopVpnExtensionAbility(attempt.want);
+      const late = this.state === ProbeState.StopPending && result !== ProbeState.TunnelStopFailed;
+      this.complete(attempt, late ? ProbeState.TimedOut : result);
+    } catch {
+      this.complete(attempt, failure);
+    }
+  }
+
+  private complete(attempt: Attempt, result: ProbeState): void {
+    if (this.active === attempt) {
+      clearTimeout(attempt.timer);
+      this.active = undefined;
+      this.update(result);
+    }
+  }
+}
+
+export const coreProbe = new CoreProbe();

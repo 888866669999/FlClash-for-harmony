@@ -1,0 +1,140 @@
+{
+  "string": [
+    {
+      "name": "probe_title",
+      "value": "Connection diagnostics"
+    },
+    {
+      "name": "probe_info",
+      "value": "The core check runs inside the extension. The tunnel check briefly creates an app-only VPN to exchange test data through a local proxy. Neither check contacts the internet or reads your profiles."
+    },
+    {
+      "name": "probe_warning",
+      "value": "HarmonyOS may ask for VPN permission. If you use another VPN, disconnect it first to avoid interruption."
+    },
+    {
+      "name": "probe_start",
+      "value": "Check core"
+    },
+    {
+      "name": "probe_repeat",
+      "value": "Check core again"
+    },
+    {
+      "name": "probe_waiting",
+      "value": "Waiting for the VPN extension. If a permission dialog appears, respond to it to continue."
+    },
+    {
+      "name": "probe_checking",
+      "value": "Checking the test profile, engine and local packet round trip…"
+    },
+    {
+      "name": "probe_stopping",
+      "value": "Stopping the VPN extension…"
+    },
+    {
+      "name": "probe_stop_pending",
+      "value": "HarmonyOS has not confirmed that the extension stopped. Check VPN settings. You can retry once the system responds."
+    },
+    {
+      "name": "probe_passed",
+      "value": "Check passed. Concord replied to the test packet and the engine stopped. No system VPN tunnel was created."
+    },
+    {
+      "name": "probe_failed",
+      "value": "Check failed. Try again or check the diagnostic log for the failed step."
+    },
+    {
+      "name": "probe_denied",
+      "value": "VPN permission was denied. The check did not complete."
+    },
+    {
+      "name": "probe_timeout",
+      "value": "The extension did not respond in time. Check system permissions before retrying."
+    },
+    {
+      "name": "probe_unsupported",
+      "value": "This device does not support VPN extensions. The core check cannot run."
+    },
+    {
+      "name": "probe_start_failed",
+      "value": "Could not start the check. Verify that this device supports VPN extensions."
+    },
+    {
+      "name": "probe_stop_failed",
+      "value": "Could not confirm that the extension stopped. Check VPN settings before retrying."
+    },
+    {
+      "name": "consent_error",
+      "value": "Could not read or save your acceptance. Check device storage and try again."
+    },
+    {
+      "name": "probe_details",
+      "value": "HarmonyOS · API 26 · Developer build"
+    },
+    {
+      "name": "probe_tunnel_start",
+      "value": "Check system tunnel"
+    },
+    {
+      "name": "probe_tunnel_checking",
+      "value": "Checking the system tunnel, socket protection and local proxy traffic…"
+    },
+    {
+      "name": "probe_tunnel_passed",
+      "value": "Tunnel check passed. Socket protection and two-way local proxy traffic worked. The tunnel closed and the original route was restored."
+    },
+    {
+      "name": "probe_tunnel_failed",
+      "value": "Tunnel check failed. Check your network connection and disconnect any other VPN before retrying."
+    },
+    {
+      "name": "probe_tunnel_stop_failed",
+      "value": "Could not confirm that the test tunnel closed. Check your connection in VPN settings before retrying."
+    },
+    {
+      "name": "service_info",
+      "value": "Emulator only. The timed test checks the local tunnel every 5 seconds for up to 60 seconds. Leaving this page does not stop it."
+    },
+    {
+      "name": "service_start",
+      "value": "Test local tunnel for 60 seconds"
+    },
+    {
+      "name": "service_stop",
+      "value": "Stop test"
+    },
+    {
+      "name": "service_connect",
+      "value": "Checking the extension status…"
+    },
+    {
+      "name": "service_prepare",
+      "value": "Preparing an isolated test profile…"
+    },
+    {
+      "name": "service_attach",
+      "value": "Checking the route and local traffic…"
+    },
+    {
+      "name": "service_run",
+      "value": "Local tunnel active. Successful checks: %1$d."
+    },
+    {
+      "name": "service_drain",
+      "value": "Waiting for the extension to finish cleaning up…"
+    },
+    {
+      "name": "service_lost",
+      "value": "Tunnel status unknown. Check system VPN settings. A second test is blocked."
+    },
+    {
+      "name": "service_complete",
+      "value": "Test ended. Successful checks: %1$d."
+    },
+    {
+      "name": "service_failed",
+      "value": "Test failed or timed out. The extension has finished cleaning up."
+    }
+  ]
+}

@@ -1,0 +1,377 @@
+#include "control_bridge.h"
+#include "service_stream.h"
+#include "packet_probe.h"
+#include "proxy_probe.h"
+#include "socket_guard.h"
+#include "tunnel_probe.h"
+
+#include <napi/native_api.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
+
+extern "C" {
+int32_t concord_start();
+uint64_t concord_open_callback(bool (*deliver)(void*, const uint8_t*, size_t), void* context,
+                               void (*release)(void*));
+int32_t concord_send(uint64_t session, const uint8_t* message, size_t length);
+void concord_close(uint64_t session);
+}
+
+namespace {
+constexpr napi_type_tag kSessionTag{0x964b155135d343a4, 0x8e03c4ac4c2f2f12};
+constexpr size_t kLimit = 64 * 1024;
+
+struct Inbox {
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool waiting = false;
+    bool closed = false;
+    std::string reply;
+
+    void Cancel() {
+        std::lock_guard lock(mutex);
+        closed = true;
+        ready.notify_one();
+    }
+};
+
+using Receiver = std::shared_ptr<Inbox>;
+
+bool Deliver(void* context, const uint8_t* bytes, size_t size) noexcept {
+    Inbox& inbox = **static_cast<Receiver*>(context);
+    std::lock_guard lock(inbox.mutex);
+    if (inbox.closed) return false;
+    if (inbox.waiting && bytes && size && size <= kLimit) {
+        try {
+            inbox.reply.assign(reinterpret_cast<const char*>(bytes), size);
+            inbox.waiting = false;
+            inbox.ready.notify_one();
+            return true;
+        } catch (...) {
+        }
+    }
+    inbox.closed = true;
+    inbox.ready.notify_one();
+    return false;
+}
+
+void Release(void* context) {
+    std::unique_ptr<Receiver> receiver(static_cast<Receiver*>(context));
+    (*receiver)->Cancel();
+}
+
+struct Session {
+    Receiver inbox = std::make_shared<Inbox>();
+    PacketProbe probe;
+    TunnelProbe tunnel;
+    ProxyProbe proxy;
+    SocketGuard guard;
+    uint64_t id = 0;
+    bool busy = false;
+
+    ~Session() {
+        if (id) concord_close(id);
+    }
+
+    bool Exchange(const std::string& message, std::string& response) {
+        if (!id) {
+            if (concord_start() != 0) return false;
+            // Concord releases its reference even on open failure, possibly after our last worker exits.
+            id = concord_open_callback(Deliver, new Receiver(inbox), Release);
+            if (!id) return false;
+        }
+        {
+            std::lock_guard lock(inbox->mutex);
+            if (inbox->closed) return false;
+            inbox->waiting = true;
+        }
+        if (concord_send(id, reinterpret_cast<const uint8_t*>(message.data()), message.size()) != 1) return false;
+        std::unique_lock lock(inbox->mutex);
+        if (!inbox->ready.wait_for(lock, std::chrono::seconds(5), [this] {
+                return inbox->closed || !inbox->waiting;
+            }) || inbox->closed) return false;
+        response.swap(inbox->reply);
+        return true;
+    }
+};
+
+using Handle = std::shared_ptr<Session>;
+
+enum class Action { Request, Loopback, Proxy };
+
+struct Work {
+    Handle session;
+    napi_async_work task = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string message;
+    std::string response;
+    Action action = Action::Request;
+    const char* failure = nullptr;
+    bool success = false;
+};
+
+void Execute(napi_env, void* data) noexcept {
+    auto& work = *static_cast<Work*>(data);
+    try {
+        auto& session = *work.session;
+        switch (work.action) {
+            case Action::Request:
+                work.success = session.Exchange(work.message, work.response);
+                break;
+            case Action::Loopback:
+                work.success = session.probe.Check();
+                break;
+            case Action::Proxy:
+                work.failure = session.guard.Check(session.proxy, session.tunnel.Interface());
+                work.success = !work.failure;
+                break;
+        }
+    } catch (...) {
+        work.success = false;
+    }
+}
+
+void Complete(napi_env env, napi_status status, void* data) {
+    std::unique_ptr<Work> work(static_cast<Work*>(data));
+    if (work->task) napi_delete_async_work(env, work->task);
+    work->session->busy = false;
+    if (work->action == Action::Proxy) work->session->guard.Cancel();
+    const bool request = work->action == Action::Request;
+    auto& inbox = *work->session->inbox;
+    {
+        std::lock_guard lock(inbox.mutex);
+        if (inbox.closed) work->success = false;
+    }
+    napi_value value;
+    if (status == napi_ok && work->success &&
+        (request ? napi_create_string_utf8(env, work->response.data(), work->response.size(), &value)
+                 : napi_get_undefined(env, &value)) == napi_ok) {
+        napi_resolve_deferred(env, work->deferred, value);
+        return;
+    }
+    if (request) inbox.Cancel();
+    napi_value message;
+    const char* reason = request ? "Concord exchange failed or timed out" : "Packet check failed or timed out";
+    if (work->failure) reason = work->failure;
+    if (napi_create_string_utf8(env, reason, NAPI_AUTO_LENGTH, &message) == napi_ok &&
+        napi_create_error(env, nullptr, message, &value) == napi_ok) {
+        napi_reject_deferred(env, work->deferred, value);
+    } else {
+        napi_throw_error(env, nullptr, reason);
+    }
+}
+
+napi_value Fail(napi_env env, const char* reason) {
+    napi_throw_error(env, nullptr, reason);
+    return nullptr;
+}
+
+Handle* Unwrap(napi_env env, napi_callback_info info, napi_value* argument = nullptr) {
+    napi_value self;
+    size_t count = argument ? 1 : 0;
+    bool valid = false;
+    void* data = nullptr;
+    if (napi_get_cb_info(env, info, &count, argument, &self, nullptr) != napi_ok ||
+        (argument && count != 1) || napi_check_object_type_tag(env, self, &kSessionTag, &valid) != napi_ok ||
+        !valid || napi_unwrap(env, self, &data) != napi_ok) return nullptr;
+    return static_cast<Handle*>(data);
+}
+
+Session* Connected(napi_env env, napi_callback_info info, napi_value* argument = nullptr) {
+    Handle* handle = Unwrap(env, info, argument);
+    if (!handle || !*handle || (*handle)->busy || !(*handle)->id) return nullptr;
+    return handle->get();
+}
+
+napi_value Token(napi_env env, uint64_t token) {
+    napi_value result;
+    if (!token || token > 9007199254740991ULL || napi_create_double(env, static_cast<double>(token), &result) != napi_ok) {
+        return Fail(env, "Could not prepare inherited TUN");
+    }
+    return result;
+}
+
+napi_value PrepareLoopback(napi_env env, napi_callback_info info) {
+    auto* session = Connected(env, info);
+    if (!session) return Fail(env, "Expected a connected session");
+    return Token(env, session->probe.Prepare());
+}
+
+napi_value AdoptTunnel(napi_env env, napi_callback_info info) {
+    napi_value argument;
+    auto* session = Connected(env, info, &argument);
+    double fd;
+    if (!session || napi_get_value_double(env, argument, &fd) != napi_ok ||
+        !(fd >= 3 && fd <= INT32_MAX) || static_cast<int32_t>(fd) != fd) {
+        return Fail(env, "Expected a system TUN descriptor");
+    }
+    return Token(env, session->tunnel.Adopt(static_cast<int>(fd)));
+}
+
+napi_value Route(napi_env env, napi_callback_info info) {
+    auto* session = Connected(env, info);
+    napi_value result;
+    if (!session || napi_create_string_utf8(env, session->tunnel.Route(), NAPI_AUTO_LENGTH, &result) != napi_ok) {
+        return Fail(env, "Could not check route");
+    }
+    return result;
+}
+
+napi_value OpenSocket(napi_env env, napi_callback_info info) {
+    auto* session = Connected(env, info);
+    const int fd = session ? session->tunnel.OpenSocket() : -1;
+    napi_value result;
+    if (fd <= 0 || napi_create_int32(env, fd, &result) != napi_ok) return Fail(env, "Could not open probe socket");
+    return result;
+}
+
+napi_value CheckProtection(napi_env env, napi_callback_info info) {
+    auto* session = Connected(env, info);
+    napi_value result;
+    if (!session || napi_get_boolean(env, session->tunnel.CheckProtection(), &result) != napi_ok) {
+        return Fail(env, "Could not check socket protection");
+    }
+    return result;
+}
+
+napi_value Queue(napi_env env, std::unique_ptr<Work> work) {
+    napi_value name;
+    napi_value promise;
+    const char* label = work->action == Action::Request ? "Concord.request" : "Concord.checkPacket";
+    if (napi_create_string_utf8(env, label, NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_promise(env, &work->deferred, &promise) != napi_ok) {
+        if (work->action == Action::Proxy) work->session->guard.Cancel();
+        return Fail(env, "Could not create Concord request");
+    }
+    work->session->busy = true;
+    if (napi_create_async_work(env, nullptr, name, Execute, Complete, work.get(), &work->task) != napi_ok ||
+        napi_queue_async_work(env, work->task) != napi_ok) {
+        Complete(env, napi_generic_failure, work.release());
+    } else {
+        work.release();
+    }
+    return promise;
+}
+
+napi_value Request(napi_env env, napi_callback_info info) try {
+    napi_value argument;
+    Handle* handle = Unwrap(env, info, &argument);
+    if (!handle || !*handle || (*handle)->busy) return Fail(env, "Expected an idle Concord session");
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, argument, nullptr, 0, &length) != napi_ok || !length || length > kLimit) {
+        return Fail(env, "Invalid Concord request");
+    }
+    auto work = std::make_unique<Work>();
+    work->session = *handle;
+    work->message.resize(length);
+    size_t copied = 0;
+    if (napi_get_value_string_utf8(env, argument, work->message.data(), length + 1, &copied) != napi_ok ||
+        copied != length) return Fail(env, "Could not read Concord request");
+    return Queue(env, std::move(work));
+} catch (...) {
+    return Fail(env, "Could not allocate Concord request");
+}
+
+napi_value CheckLoopback(napi_env env, napi_callback_info info) try {
+    Handle* handle = Unwrap(env, info);
+    if (!handle || !*handle || (*handle)->busy || !(*handle)->id) return Fail(env, "Expected a connected session");
+    auto work = std::make_unique<Work>();
+    work->session = *handle;
+    work->action = Action::Loopback;
+    return Queue(env, std::move(work));
+} catch (...) {
+    return Fail(env, "Could not allocate packet probe");
+}
+
+napi_value PrepareProxy(napi_env env, napi_callback_info info) {
+    auto* session = Connected(env, info);
+    const int port = session ? session->proxy.Prepare() : -1;
+    napi_value value;
+    if (port < 1024 || napi_create_int32(env, port, &value) != napi_ok) return Fail(env, "Cannot bind local proxy");
+    return value;
+}
+
+napi_value CheckProxy(napi_env env, napi_callback_info info) try {
+    napi_value callback;
+    Handle* handle = Unwrap(env, info, &callback);
+    if (!handle || !*handle || (*handle)->busy || !(*handle)->id) return Fail(env, "Expected a connected session");
+    auto work = std::make_unique<Work>();
+    work->session = *handle;
+    work->action = Action::Proxy;
+    if (!work->session->guard.Prepare(env, callback)) return Fail(env, "Expected a new protection callback");
+    return Queue(env, std::move(work));
+} catch (...) {
+    return Fail(env, "Could not allocate proxy check");
+}
+
+napi_value Close(napi_env env, napi_callback_info info) {
+    Handle* handle = Unwrap(env, info);
+    if (!handle) return Fail(env, "Invalid Concord session");
+    if (*handle) {
+        (*handle)->guard.Cancel();
+        (*handle)->inbox->Cancel();
+        handle->reset();
+    }
+    napi_value result = nullptr;
+    napi_get_undefined(env, &result);
+    return result;
+}
+
+void Finalize(napi_env, void* data, void*) {
+    delete static_cast<Handle*>(data);
+}
+
+napi_value Open(napi_env env, napi_callback_info) try {
+    napi_value object;
+    const napi_property_descriptor methods[] = {
+        {"request", nullptr, Request, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"prepareLoopback", nullptr, PrepareLoopback, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"checkLoopback", nullptr, CheckLoopback, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"prepareProxy", nullptr, PrepareProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"checkProxy", nullptr, CheckProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"adoptTunnel", nullptr, AdoptTunnel, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"route", nullptr, Route, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"openSocket", nullptr, OpenSocket, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"checkProtection", nullptr, CheckProtection, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
+    };
+    auto handle = std::make_unique<Handle>(std::make_shared<Session>());
+    if (napi_create_object(env, &object) != napi_ok || napi_type_tag_object(env, object, &kSessionTag) != napi_ok ||
+        napi_define_properties(env, object, sizeof(methods) / sizeof(methods[0]), methods) != napi_ok ||
+        napi_wrap(env, object, handle.get(), Finalize, nullptr, nullptr) != napi_ok) {
+        return Fail(env, "Could not create Concord session");
+    }
+    handle.release();
+    return object;
+} catch (...) {
+    return Fail(env, "Could not allocate Concord session");
+}
+
+napi_value Init(napi_env env, napi_value exports) {
+    const napi_property_descriptor methods[] = {
+        {"open", nullptr, Open, nullptr, nullptr, nullptr, napi_default, nullptr},
+#if FLCLASH_SERVICE_LAB
+        {"openServiceStream", nullptr, OpenServiceStream, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"listenControl", nullptr, ListenControl, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"exchangeControl", nullptr, ExchangeControl, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
+    };
+    napi_value version, lab;
+    if (napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods) != napi_ok ||
+        napi_get_boolean(env, FLCLASH_SERVICE_LAB != 0, &lab) != napi_ok ||
+        napi_set_named_property(env, exports, "serviceLab", lab) != napi_ok ||
+        napi_create_string_utf8(env, FLCLASH_VERSION, NAPI_AUTO_LENGTH, &version) != napi_ok ||
+        napi_set_named_property(env, exports, "version", version) != napi_ok) {
+        return Fail(env, "Could not register Concord bridge");
+    }
+    return exports;
+}
+}  // namespace
+
+NAPI_MODULE(flclash_bridge, Init)

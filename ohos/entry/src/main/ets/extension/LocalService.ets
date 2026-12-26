@@ -1,0 +1,78 @@
+import { systemDateTime } from '@kit.BasicServicesKit';
+import { vpnExtension } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import bridge, { LocalControl } from 'libflclash_bridge.so';
+import { ControlProtocol } from '../service/ControlProtocol';
+import { Lease, TunnelCoordinator } from '../service/TunnelCoordinator';
+import { Phase } from '../service/TunnelSnapshot';
+import { EngineCheck } from './EngineCheck';
+import { SystemTunnel } from './SystemTunnel';
+
+function now(): number {
+  return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+}
+
+export class LocalService {
+  private readonly coordinator: TunnelCoordinator;
+  private readonly protocol: ControlProtocol;
+  private readonly socket: LocalControl;
+  private readonly done: () => void;
+  private timer: number = -1;
+  private deadline: number = 0;
+  private closed: boolean = false;
+  private last: number = -1;
+
+  constructor(context: vpnExtension.VpnExtensionContext, instance: string, ticket: string, done: () => void) {
+    this.done = done;
+    this.coordinator = new TunnelCoordinator(instance, (lease: Lease): Promise<void> => {
+      const tunnel = new SystemTunnel(context, lease.active);
+      return new EngineCheck(lease.active, lease).run(context.filesDir, tunnel);
+    }, now);
+    this.protocol = new ControlProtocol(this.coordinator, ticket);
+    this.deadline = now() + 10000;
+    this.socket = bridge.listenControl(context.filesDir);
+    this.timer = setTimeout(() => this.poll(), 50);
+  }
+
+  private poll(): void {
+    if (this.closed) {
+      return;
+    }
+    try {
+      if (this.deadline && now() >= this.deadline && this.coordinator.settled) {
+        this.done();
+        return;
+      }
+      const frame = this.socket.read();
+      if (frame) {
+        this.socket.reply(this.protocol.handle(frame));
+      }
+      const state = this.coordinator.snapshot();
+      if (state.seq !== this.last) {
+        this.last = state.seq;
+        hilog.info(0, 'CoreProbe', 'service.%{public}s checks=%{public}d', state.phase, state.checks);
+      }
+      if (state.generation && !this.coordinator.settled) {
+        this.deadline = 0;
+      } else if ((state.phase === Phase.Idle || state.phase === Phase.Unknown) && state.generation && !this.deadline) {
+        this.deadline = now() + 4000;
+      }
+    } catch {
+      this.coordinator.stop();
+      if (this.coordinator.settled) {
+        this.done();
+        return;
+      }
+    }
+    this.timer = setTimeout(() => this.poll(), 50);
+  }
+
+  close(): void {
+    if (!this.closed) {
+      this.closed = true;
+      clearTimeout(this.timer);
+      this.coordinator.stop();
+      this.socket.close();
+    }
+  }
+}

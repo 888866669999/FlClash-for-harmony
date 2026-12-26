@@ -1,0 +1,32 @@
+{
+  "color": [
+    {
+      "name": "page_background",
+      "value": "#FDFCFC"
+    },
+    {
+      "name": "primary_text",
+      "value": "#211D1D"
+    },
+    {
+      "name": "secondary_text",
+      "value": "#665F60"
+    },
+    {
+      "name": "accent",
+      "value": "#AF3337"
+    },
+    {
+      "name": "on_accent",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "failure",
+      "value": "#B32029"
+    },
+    {
+      "name": "success",
+      "value": "#126A4F"
+    }
+  ]
+}

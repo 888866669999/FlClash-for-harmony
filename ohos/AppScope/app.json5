@@ -1,0 +1,9 @@
+{
+  "app": {
+    "bundleName": "org.flclash.harmony.dev",
+    "versionCode": 2026110401,
+    "versionName": "0.9.7",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

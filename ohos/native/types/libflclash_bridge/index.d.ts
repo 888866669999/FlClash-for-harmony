@@ -1,0 +1,35 @@
+export interface CoreSession {
+  request(message: string): Promise<string>;
+  prepareLoopback(): number;
+  checkLoopback(): Promise<void>;
+  prepareProxy(): number;
+  checkProxy(protect: (fd: number, done: (ok: boolean) => void) => void): Promise<void>;
+  adoptTunnel(fd: number): number;
+  route(): string;
+  openSocket(): number;
+  checkProtection(): boolean;
+  close(): void;
+}
+
+export interface ServiceStream {
+  send(frame: string): boolean;
+  close(): void;
+}
+
+export interface LocalControl {
+  read(): string;
+  reply(frame: string): boolean;
+  close(): void;
+}
+
+interface FlClashBridge {
+  readonly serviceLab: boolean;
+  openServiceStream(receive: (frame: string) => void): ServiceStream;
+  listenControl(filesDir: string): LocalControl;
+  exchangeControl(filesDir: string, frame: string): Promise<string>;
+  readonly version: string;
+  open(): CoreSession;
+}
+
+declare const bridge: FlClashBridge;
+export default bridge;

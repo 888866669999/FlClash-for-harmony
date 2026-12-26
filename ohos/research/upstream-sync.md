@@ -1,0 +1,180 @@
+# 以后怎样同步 FlClash 上游，而不重做鸿蒙端
+
+[四轮路线](roadmap.md) · [平台与开源对照](network-and-references.md) · [Flutter 迁移](flutter-migration.md) · [原生工程](../README.md)
+
+本文记录 2026-12-26 的上游基线和只读历史核查，不是已完成的合并演练。鸿蒙代码与客户端在[同一仓库](https://github.com/888866669999/FlClash-for-harmony/tree/harmony/next/ohos)，沿用[根 GPL-3.0](../../LICENSE)。日常维护 `harmony/next`，不直接改 `main` 或子模块的提交历史。
+
+## 1. 先保住鸿蒙工作，再谈同步
+
+| 对象 | 本次核对的版本 | 维护方式 |
+| --- | --- | --- |
+| 调研时 `harmony/next` 的起点、当时远端 `main` | [`3bd22c49e67c1ae805a6278d102bd317435ad844`](https://github.com/concord-net/FlClash/commit/3bd22c49e67c1ae805a6278d102bd317435ad844)，`0.9.7+2026110401` | 只读追踪 `upstream`，默认候选取 `main` 的明确 SHA，发布优先已核实的稳定标签；标签与 main 不混作一条基线。 |
+| 远端 `pre` | [`d488ab617865816df06690b39a98f5a14c9b7f46`](https://github.com/concord-net/FlClash/commit/d488ab617865816df06690b39a98f5a14c9b7f46) | 预警和兼容实验，不直接混入生产线。 |
+| `concord` gitlink | [`75f4014f32e149732979cf167485820199263400`](https://github.com/concord-net/concord/tree/75f4014f32e149732979cf167485820199263400) | 以选定 FlClash 提交的指针为准，不单独追核心 `main`。 |
+| `plugins/prism_ui` gitlink | [`c661c8040033daac613f12e8bedae0f4d061e69f`](https://github.com/chen08209/prism_ui/tree/c661c8040033daac613f12e8bedae0f4d061e69f) | 即使主线是 ArkUI，也要跟踪视觉、交互和 shader 变化，不能让整仓失去可构建性。 |
+| 工具链 | Flutter 3.50.3、[Rust 1.100.0](../../concord/rust-toolchain.toml)、CLI 26.0.1.450、ETS SDK 26.0.1.130 | 一次只变一类。根 Flutter、实验 CPF、鸿蒙 CLI 三套版本分别记录。 |
+
+调研开始时 `ohos/` 整体未跟踪，根仓库和两个子模块只有一层历史，子模块的 detached HEAD 与 gitlink 一致。未跟踪文件不在 `git diff` 或远端备份内，首次纳入或后续新增文件时都要显式检查。
+
+日常检出只跟踪维护分支，按需 `fetch --no-tags`。用 `git count-objects -vH` 分别检查根仓库和两个子模块。需要追溯时在独立集成克隆里按需 `--deepen`，合并前验证共同祖先。不要为节省本地空间改写共享历史、强推、手工删除对象或随意执行 `gc --prune=now`。
+
+提交前先检查未跟踪文件、忽略规则、许可证和敏感信息，只暂存已审查的源码和文档。同步前另验干净克隆能按[构建说明](../README.md)重建。不要无差别 `git add -A`，不要用 `clean`、强制切分支、硬重置或重装子模块处理冲突。根 `.gitignore` 的 `docs/` 会匹配子目录，本手册放在可追踪的 `ohos/research/`。生成的库、声明资源、构建缓存、签名材料、设备标识、真实订阅及运行配置一律不提交。
+
+### 分支与所有权建议
+
+- `upstream` 只读；维护仓库的可写远端单独配置，不能把本地分支默认推给上游。长期 `harmony/next` 保留合并历史；每次以 `sync/ohos-<短 SHA>` 集成，失败丢弃候选而不是改写共享历史。对外发布记录上游根 SHA、两个 gitlink、鸿蒙提交和独立构建号。
+- 上游文件原样保留，优先维护 `ohos/` 内的平台接入层、行为映射和验证。协议、行为、UI 按上游实现映射，不把整套 Dart 源复制一份。需共同修的 OHOS ABI 或 schema 问题先向其所属上游提最小改动；临时分叉必须记录基线、差异、撤销条件及测试，不能长期修改 detached 子模块工作区。
+- 只要根工程仍是原版 Flutter，**不在根生成 OHOS Flutter 模板**。若上游未来也新增 `ohos/`，立即停止自动合并，逐目录比较壳层、扩展、签名与包名、核心所有权和资源生成方式，决定合并还是独立适配目录，不能整目录选择一方。
+
+## 2. 历史样本：为什么不能只看 schema 或代码冲突
+
+在仓库外读取 40 个提交的树，按首次父链统计 [起点 `be88ed1d`](https://github.com/concord-net/FlClash/commit/be88ed1ddfaaba4667f00fdeedaab8576633e0ef) **之后**至 `3bd22c49`，包含终点，共 39 次，日期 2026-12-20 至 12-23。每列是该路径被触及的提交数，可重叠，不能求和或外推为固定更新频率。
+
+| 路径 | `concord` | `plugins/prism_ui` | `pubspec.yaml` | `arb` | `lib/providers/actions` | `lib/core` | `android` | `lib/views` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 触及提交 | 8 | 7 | 1 | 6 | 5 | 2 | 2 | 15 |
+
+复查命令（需足够历史；在临时只读克隆中运行）：
+
+```powershell
+$range = 'be88ed1ddfaaba4667f00fdeedaab8576633e0ef..3bd22c49e67c1ae805a6278d102bd317435ad844'
+git rev-list --first-parent --count $range
+foreach ($path in 'concord','plugins/prism_ui','pubspec.yaml','arb','lib/providers/actions','lib/core','android','lib/views') {
+  $count = git rev-list --first-parent --count $range -- $path
+  "${path}: $count"
+}
+git ls-tree '16ffb0a^' -- concord
+git ls-tree 16ffb0a -- concord
+```
+
+**实际对照**：[根提交 `16ffb0a3`](https://github.com/concord-net/FlClash/commit/16ffb0a3b707492f2a511ec75e94a6b1856feebf) 只更换了 `concord` gitlink，将源限制移到脚本之后。结构化比较[旧协议 `bcaa885a`](https://github.com/concord-net/concord/blob/bcaa885ac715afb86ddc4472ca64b7b6b8789904/schema/api.json) 与[新协议 `75f4014f`](https://github.com/concord-net/concord/blob/75f4014f32e149732979cf167485820199263400/schema/api.json)：版本都是 1、方法都是 80 个，方法和 limits 相同，唯一结构化差异是 `$defs.ComposeReport.properties.inbounds.description`。这一处即使被“忽略文档差异”的检查过滤掉，实际配置行为仍改变。因此 ABI、schema、编译和行为金样缺一不可。
+
+| 另一个真实变更 | 容易漏掉的影响 | 鸿蒙端应长期保留的回归样本 |
+| --- | --- | --- |
+| [应用失败时全部拒绝 `be1c0925`](https://github.com/concord-net/FlClash/commit/be1c0925373769c87e5358f9f9dbe3cb2104c194) | 旧代理可能已不在运行，RPC 返回错误并不等于状态没变 | 先应用良好版，再制造失败；读 `error.data.fellBack` 和 `config.general`，核实真实规则、恢复或安全停机。 |
+| [追加系统 DNS `f3cf8dc7`](https://github.com/concord-net/FlClash/commit/f3cf8dc7b9b32f6e27bdf010cd3dc21c244282c6) | 配方顺序变化不会造成 ArkTS 合并冲突 | 固定上游、追加 `system://`、空物理 DNS、切网、重配；比较生成配方和实际查询。 |
+| [液态玻璃缓冲 `56666e7c`](https://github.com/concord-net/FlClash/commit/56666e7c0a6add9fed4ca621e135e45449d47ce9) | Metal 修复不是 OHOS 缺陷证据，但会影响视觉参照与性能试验 | 记录影响的页面和渲染假设；ArkUI 比较外观和交互，Flutter 样例另验 shader 和帧时。 |
+| [0.9.7 发布 `2f471941`](https://github.com/concord-net/FlClash/commit/2f471941473daa931b2a5b677da8270824c83efa) | 应用版本和声明版本不是同一个东西 | 资源生成、声明文本十节、首次与升级同意状态、包内版本分别验证。 |
+
+本次核查是**历史路径统计 + 两版协议结构比较**，不是两版核心同时执行的结果。上述金样是待建测试，不把本次分析记为回归已过。
+
+## 3. 每次更新的可重复流程
+
+### A. 只读盘点，不动工作区
+
+```powershell
+git status --short --branch --untracked-files=all
+git ls-files --others --exclude-standard -- ohos
+git ls-files -- ohos
+git rev-parse HEAD
+git rev-parse --is-shallow-repository
+git remote -v
+git ls-tree HEAD -- concord plugins/prism_ui
+git submodule status --recursive
+git ls-remote upstream refs/heads/main refs/heads/pre
+```
+
+检查源、子模块内部是否有未提交工作。没有本地 `upstream/main` 时不能直接拿它 diff。未跟踪的 `ohos/` 尚未保护、目标来源不明、历史不足或工作树不干净，一律止步盘点。私有远端若嵌入令牌，远端信息只在本地查看，不复制进记录。
+
+### B. 独立候选，不在个人工作区试合并
+
+**前提**：鸿蒙已提交且能重建；另建无本地改动的集成克隆，包含维护分支、最后一次成功同步的完整根 SHA、只读 `upstream` 和足够祖先。以下示意在该克隆执行，`$base` 是记录的**最后成功同步上游提交**，不是随便取最新本地 HEAD；`$candidate` 在首次 fetch 后固定，后续不得悄悄漂移。
+
+```powershell
+$base = '3bd22c49e67c1ae805a6278d102bd317435ad844'  # 以后用上次通过的上游 SHA
+git fetch --no-tags upstream refs/heads/main:refs/remotes/upstream/main
+if ($LASTEXITCODE) { throw 'fetch failed' }
+$candidate = git rev-parse --verify 'refs/remotes/upstream/main^{commit}'
+if ($LASTEXITCODE) { throw 'unknown candidate' }
+$localTip = git rev-parse --verify 'harmony/next^{commit}'
+if ($LASTEXITCODE) { throw 'unknown maintenance branch' }
+git merge-base --is-ancestor $base $localTip
+if ($LASTEXITCODE) { throw 'missing local baseline or history' }
+git merge-base --is-ancestor $base $candidate
+if ($LASTEXITCODE) { throw 'missing upstream history or rewritten history' }
+git log --first-parent --oneline "$base..$candidate"
+git diff --stat $base $candidate
+git diff --submodule=short $base $candidate -- concord plugins/prism_ui
+git ls-tree $candidate -- concord plugins/prism_ui
+git diff --name-status $base $candidate -- ohos pubspec.yaml pubspec.lock arb assets lib android plugins tool .github
+git merge-tree --write-tree --messages $localTip $candidate
+if ($LASTEXITCODE) { throw 'resolve integration conflicts separately' }
+```
+
+浅克隆先按需补历史，必要时重新做完整集成克隆，直到两个祖先检查都通过。不能为了通过而跳过 merge-base 或用无共同历史方式合并。`merge-tree` 不切换工作树，但会写 Git 对象，只在集成克隆运行。候选等于 `$base` 时无需合并，可直接做历史回放测试。发现上游重写、标签所指变化、同名目录或无法解释的 gitlink，都转人工决策。
+
+### C. 候选分支、固定 gitlink 和冲突处理
+
+审核清单后，在**新建候选分支**从 `$localTip` 集成 `$candidate`，不直接改共享分支。采用保留拓扑的合并，先审 diff 和构建输入再运行新的脚本。下列是未来维护操作，不是本次执行结果。
+
+```powershell
+$topic = 'sync/ohos-' + $candidate.Substring(0,12)
+git switch -c $topic $localTip
+if ($LASTEXITCODE) { throw 'cannot create isolated candidate' }
+git merge --no-ff --no-commit $candidate
+if ($LASTEXITCODE) { throw 'review conflicts before updating submodules' }
+git diff --cached --submodule=short -- concord plugins/prism_ui .gitmodules
+git ls-files --stage -- concord plugins/prism_ui
+# 确认候选 .gitmodules 的地址可信、索引 gitlink 与选定根提交一致后再执行：
+git submodule sync --recursive
+git submodule update --init --recursive --checkout
+if ($LASTEXITCODE) { throw 'cannot obtain exact submodule commits' }
+git submodule status --recursive
+```
+
+[.gitmodules](../../.gitmodules) 使用 SSH、声明 `branch=main`，**不是**要求 `git submodule update --remote`。对照 `git ls-tree $candidate`、索引模式 160000、子模块实际 HEAD 三者。`-`、`+`、`U` 前缀分别排查未初始化、指针偏离和冲突。若只具备公开 HTTPS 访问，临时克隆用本地配置映射已审查的两个来源，不提交个人凭据或全局改写 Git 设置。无法取到精确提交就停，不换成最近能下载的分支。
+
+处理顺序：根版本与 gitlink → ABI/协议 → 配置与服务语义 → 资源和文案 → UI 对齐 → CI。不能用整仓 `ours` / `theirs`，也不能用更新后的 goldens 掩盖不明语义差异。上游用于 Android、桌面的修复须判断是否涉及共同契约；不是每个改动都值得移植。
+
+### D. 只把真正的依赖设为更新门槛
+
+| 上游变化 | 对应鸿蒙位置 | 必查项 |
+| --- | --- | --- |
+| `concord`、`schema/api.json`、`bins/ohos`、`crates/{ffi,api,engine,config,tun}` | [build-native.mjs](../build-native.mjs)、[桥](../native/)、[扩展](../entry/src/main/ets/extension/) | 固定 Rust/lock、C 导出、回调签名/线程与 FD 所有权、协议版本/字段/错误/流策略、`core.hello` 实际能力、配置行为与回退金样。 |
+| `lib/core`、`lib/providers/actions`、`lib/common/recipe.dart`、配置数据库 | 受限导入、版本指针、服务快照、代理选择 | 比较相同输入的有效配置，选择恢复、DNS、测速值与取消、意图交错、旧版数据迁移；不只看返回码。 |
+| `android` 的 ServiceState、设置变更分派 | 鸿蒙仲裁器与 UI 能力表 | 原版哪些设置即时、重配或重启；按鸿蒙系统实际能力处理，不复制 JNI、进程杀停或权限模型。 |
+| `pubspec.yaml`、`lib/common/constant.dart`、`arb`、`assets/images` | [AppScope](../AppScope/app.json5)、[prepare.mjs](../prepare.mjs)、声明和图标 | `versionName+versionCode`、`disclaimerVersion`、中英十节与动作键、图标来源。只改输入和转换器，不手改生成物。 |
+| `lib/views`、`lib/widgets`、`plugins/prism_ui` | 页面行为矩阵和 Flutter 旁路样例 | 识别新增入口和可用性条件；测试空态、横屏、深色、语义焦点和动效。平台专属补丁可记录“不适用”并说明原因。 |
+| `pubspec.lock`、Flutter pin、构建脚本、插件 | [Flutter 评估](flutter-migration.md)、鸿蒙独立 CI | 重扫 hook 目标、插件注册、AOT、两份库与新增 HAR，保持真实 Linux/Android 原构建行为。 |
+
+### E. 逐层验证，不能把命令清单写成已通过
+
+1. **根工程**：按[仓库指令](../../.agents/commands.md)和[测试范围](../../.agents/skills/test-scope/SKILL.md)先 `flutter pub get`、`flutter analyze --no-fatal-infos`。检查依赖锁变化是否预期。只改文档无需触发整套原生构建；更新 gitlink 不能只跑文档检查。
+2. **Concord 指针变动**：`make core-gate`、`dart run tool/generate_concord_tiers.dart`，检查生成结果，再 `flutter test test/features/clash_schema_test.dart test/core/sent_config_golden_test.dart`、`dart run tool/test.dart test/core/api test/models`。另遵循 [Concord 规则](../../concord/AGENTS.md)。修改插件/平台则按各自范围补测。缺所需 Rust、Go 或 C 工具链要标未运行，禁止把关闭 hook 的对照结果当完整门禁。
+3. **OHOS 主机**：SDK 自带 Node 跑真实 ArkTS 逻辑的系统替身。建议增加独立 ABI/协议断言、合成配置/失败恢复、延迟 callback 和资源计数测试。现有测试不替代模拟器和真机。
+4. **OHOS 无签名双 ABI**：按[构建说明](../README.md)在 Windows 上串行执行，或两套完全隔离的 checkout。`prepare.mjs` 切架构会移除另一架构的输入库，不能并行共用 `entry/libs` 或 Hvigor 输出。保留两套产物摘要和工具版本，不提交二进制。
+
+```powershell
+$cli = $env:HARMONY_CLI_HOME
+& "$cli/tool/node/node.exe" --test ohos/test/*.test.mjs
+if ($LASTEXITCODE) { throw 'host checks failed' }
+& ./ohos/build-hap.ps1 -Tools $cli -Abi arm64-v8a
+if ($LASTEXITCODE) { throw 'arm64 build failed' }
+& ./ohos/build-hap.ps1 -Tools $cli -Abi x86_64
+if ($LASTEXITCODE) { throw 'x86_64 build failed' }
+& ./ohos/build-hap.ps1 -Tools $cli -Abi x86_64 -ServiceLab
+if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
+```
+
+5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，和 `libflclash_bridge.so` 配对。现检 8 个导出：`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。[build-hap.ps1](../build-hap.ps1) 当前只接受 `INTERNET` 和规定库；需要 `GET_NETWORK_INFO` 或 Flutter HAR 时为产品/实验新增独立预期清单，不能取消检查。debug 去符号不等于正式 Release。
+6. **系统行为**：模拟器按[路线](roadmap.md)测试支持的项目，其余保留未测。真实授权、路由、物理网络、后台、帧率与功耗另经许可验证。`bash tool/check_changed.sh` 按实际范围运行；合入 `main` 前必须本地 `dart run tool/test.dart` 跑全套，记录未通过/未运行项。
+
+## 4. 回退与长期节奏
+
+- **候选未通过**：不移动维护分支，不替换已交付构建。在干净集成克隆内中止未完成合并或弃用候选，留下失败层次、两端版本、最小合成复例。若已经发布到共享分支，以新的常规回退提交处理，恢复根版本、两个 gitlink、转换器和对应测试；不要重写共享历史。
+- **应用数据**：发布前保留旧格式只读副本和上次已验证配置，迁移先复制后验证。旧版本若无法安全读取新格式，禁止直接用旧程序覆盖并继续运行；先停服务，按兼容策略恢复已确认版本，再校验实际规则。构建回退不等于配置回退。
+- **独立 CI 建议**：当前[上游工作流](../../.github/workflows/build.yaml)没有鸿蒙产物。后续另建手工起步的 OHOS 检查：差异摘要 → 契约/主机测试 → Windows 双 ABI 隔离构建 → 产物检查 → 可选模拟器。首次不自动合并、不签名、不接真实订阅；签名/分发单独受控。缓存键包含根与子模块 SHA、Rust、SDK、ABI、构建模式与锁文件指纹。
+- **节奏建议**：每次稳定发布、关键配置/安全修复或定期人工盘点时比较上次成功基线。`pre` 只跑预警。先小批量跟进核心和配置变化，纯视觉变动可按页面成组处理。每条差异标记 `直接继承 / 适配后继承 / 不适用 / 阻塞`，而不是追求零 diff。本次未创建定时任务。
+- **分发前**：逐项核对[根许可](../../LICENSE)、Concord、prism_ui、其他依赖、字体/图标、Flutter 引擎与第三方代码，准备对应源代码、构建脚本、修改说明和许可证通知；保留法务与商店审核环节。不能因为是开源示例就省略分发义务。
+
+### 每次演练建议留下的最小记录
+
+| 项目 | 填写内容 |
+| --- | --- |
+| 来源 | 上次通过根 SHA → 候选根 SHA；`concord`、`prism_ui` 对应旧/新 SHA；鸿蒙提交 |
+| 变更 | ABI、schema、脚本/配置、声明、依赖和界面差异；不适用事项及理由 |
+| 验证 | 每条命令的版本、结果与未测原因；两 ABI 校验；主机/模拟器/实机分别填写 |
+| 行为 | 有效配置、失败回退、DNS、选择恢复和停止语义金样，差异是否获认可 |
+| 回退 | 最后可用构建、兼容数据版本、是否完成实际演练、阻塞问题和下一步 |
+
+R4 推荐先回放 `16ffb0a3` 的前后版本。以“schema 表面近似仍能识别配置行为变更”为演练成功标准，再试一次当时最新的已审查上游候选。若两版实际行为未运行，只能记作差异分析，不能宣称同步流程已验收。

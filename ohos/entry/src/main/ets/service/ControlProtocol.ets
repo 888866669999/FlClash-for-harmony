@@ -1,0 +1,113 @@
+import { TunnelCoordinator } from './TunnelCoordinator';
+import { Fault, LOCAL_REVISION, Phase, TunnelSnapshot } from './TunnelSnapshot';
+
+export enum Operation {
+  Attach = 'Attach',
+  Snapshot = 'GetSnapshot',
+  Start = 'Start',
+  Stop = 'Stop'
+}
+
+interface Request {
+  v: number;
+  id: string;
+  op: Operation;
+  instance: string;
+  generation: number;
+  ticket: string;
+}
+
+interface Response {
+  v: number;
+  id: string;
+  state: TunnelSnapshot;
+}
+
+const phases = [Phase.Idle, Phase.Preparing, Phase.Attaching, Phase.Running, Phase.Stopping, Phase.Unknown];
+const faults = [Fault.None, Fault.Startup, Fault.Check, Fault.Timeout, Fault.Cleanup];
+
+function uuid(value: string): boolean {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function count(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+export function request(id: string, op: Operation, instance: string, generation: number, ticket: string): string {
+  const data: Request = { v: 1, id, op, instance, generation, ticket };
+  return JSON.stringify(data);
+}
+
+export function response(raw: string, id: string, instance: string, previous?: TunnelSnapshot): TunnelSnapshot {
+  if (!raw || raw.length > 1024) {
+    throw new Error('Missing snapshot');
+  }
+  const data = JSON.parse(raw) as Response;
+  const state = data.state;
+  if (data.v !== 1 || data.id !== id || Object.keys(data).length !== 3 || !state || Object.keys(state).length !== 8 ||
+    !uuid(state.instance) || (instance !== '' && state.instance !== instance) || state.revision !== LOCAL_REVISION ||
+    state.scope !== 'app-local' || !count(state.generation) || !count(state.seq) || !count(state.checks) ||
+    !phases.includes(state.phase) || !faults.includes(state.errorCode) ||
+    (state.phase === Phase.Running && (state.checks < 1 || state.errorCode !== Fault.None)) ||
+    (state.phase === Phase.Unknown) !== (state.errorCode === Fault.Cleanup) ||
+    (state.generation === 0 && (state.phase !== Phase.Idle || state.seq !== 0 || state.checks !== 0 ||
+    state.errorCode !== Fault.None)) || state.generation > 1 || state.seq < state.generation ||
+    (previous && (state.instance !== previous.instance || state.generation < previous.generation ||
+      state.checks < previous.checks || state.seq < previous.seq ||
+      (state.seq === previous.seq && JSON.stringify(previous) !== JSON.stringify(state))))) {
+    throw new Error('Invalid snapshot');
+  }
+  return state;
+}
+
+export class ControlProtocol {
+  private readonly coordinator: TunnelCoordinator;
+  private readonly seen: string[] = [];
+  private ticket: string;
+
+  constructor(coordinator: TunnelCoordinator, ticket: string) {
+    this.coordinator = coordinator;
+    this.ticket = ticket;
+  }
+
+  handle(raw: string): string {
+    if (!raw || raw.length > 1024) {
+      return 'invalid';
+    }
+    try {
+      const data = JSON.parse(raw) as Request;
+      if (!uuid(data.id) || this.seen.includes(data.id) ||
+        raw !== request(data.id, data.op, data.instance, data.generation, data.ticket)) {
+        return 'invalid';
+      }
+      const state = this.coordinator.snapshot();
+      if (data.op === Operation.Attach) {
+        if (data.instance !== '' || data.generation !== 0 || data.ticket !== '') {
+          return 'invalid';
+        }
+      } else if (data.instance !== state.instance || data.generation !== state.generation) {
+        return 'stale';
+      } else if (data.op === Operation.Start) {
+        if (!uuid(this.ticket) || data.ticket !== this.ticket || state.generation !== 0) {
+          return 'stale';
+        }
+        this.ticket = '';
+        this.coordinator.start();
+      } else if (data.ticket !== '' || (data.op !== Operation.Stop && data.op !== Operation.Snapshot)) {
+        return 'invalid';
+      } else if (data.op === Operation.Stop) {
+        this.ticket = '';
+        this.coordinator.stop();
+      }
+      if (this.seen.length === 256) {
+        this.seen.shift();
+      }
+      this.seen.push(data.id);
+      const reply: Response = { v: 1, id: data.id, state: this.coordinator.snapshot() };
+      return JSON.stringify(reply);
+    } catch {
+      return 'invalid';
+    }
+  }
+}
