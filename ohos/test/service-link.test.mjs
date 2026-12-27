@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { applicationContext, profileArea, protectedDir } from './profile-area-fixture.mjs';
 import { sandbox } from './service-fixture.mjs';
 
 const bundle = 'org.flclash.harmony.dev';
@@ -107,6 +108,7 @@ function setup(options = {}) {
     '@kit.NetworkKit': { vpnExtension, VpnExtensionAbility: class {} },
     '@kit.BasicServicesKit': { commonEventManager: events, systemDateTime: clock },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
+    '../profile/ProfileArea': profileArea,
     './ApplyTransaction': { ApplyTransaction: options.ApplyTransaction },
     './EngineCheck': { EngineCheck },
     './SystemTunnel': { SystemTunnel: class { constructor(context) { this.context = context; } } },
@@ -120,7 +122,7 @@ function setup(options = {}) {
   const Ability = x.load('extension/CoreVpnExtensionAbility').default;
   function open(want) {
     const ability = new Ability();
-    ability.context = { applicationInfo: { name: bundle }, filesDir };
+    ability.context = { ...applicationContext(filesDir), applicationInfo: { name: bundle } };
     ability.onCreate(want);
     return ability;
   }
@@ -133,7 +135,7 @@ function setup(options = {}) {
       show, hide: () => coreProbe.detach(changed), back: () => coreProbe.cancelDiagnostic(),
       start: () => coreProbe.start(bundle, ProbeKind.Service), stop: () => coreProbe.cancel(),
       diagnostic: () => coreProbe.start(bundle, ProbeKind.Tunnel),
-      trial: () => coreProbe.start(bundle, ProbeKind.Trial),
+      trial: () => coreProbe.start(bundle, ProbeKind.Trial, applicationContext(filesDir)),
     };
   }
   const ui = page();
@@ -168,9 +170,9 @@ test('same-bundle trial carries the prepared revision to the extension and verif
   const owner = calls[0][3];
   assert.equal(owner.length, 36);
   assert.deepEqual(calls, [
-    [filesDir, 'prepare', 0, owner, 0],
-    [filesDir, 'apply', 2147483649, owner, 0],
-    [filesDir, 'verify', 2147483649, owner, 1],
+    [protectedDir, 'prepare', 0, owner, 0],
+    [protectedDir, 'apply', 2147483649, owner, 0],
+    [protectedDir, 'verify', 2147483649, owner, 1],
   ]);
   assert.equal(x.stats.starts, 1);
   assert.equal(x.stats.observers + x.stats.opens + x.stats.runs + x.listeners.size + x.timers.size, 0);

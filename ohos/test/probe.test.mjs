@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
+import { applicationContext, profileArea, protectedDir } from './profile-area-fixture.mjs';
 import { compile } from './ets.mjs';
 
 const bundle = 'org.flclash.harmony.dev';
@@ -42,6 +43,7 @@ function setup({ launch, stop, register, startError, lab = true, prepare = () =>
     stopVpnExtensionAbility(want) { stops.push(want); return Promise.resolve(stop?.()); },
   };
   const modules = {
+    '../profile/ProfileArea': profileArea,
     '../service/ServiceLink': {
       LinkState: { Closed: 0 },
       ServiceLink: class {
@@ -79,7 +81,7 @@ function setup({ launch, stop, register, startError, lab = true, prepare = () =>
     get subscription() { return subscription; },
     get request() { return starts.at(-1).parameters.request; },
     async start(name = bundle, system = false) { probe.start(name, system ? ProbeKind.Tunnel : ProbeKind.Loopback); await flush(); },
-    async trial() { probe.start(bundle, ProbeKind.Trial); await flush(); },
+    async trial(context = applicationContext(filesDir)) { probe.start(bundle, ProbeKind.Trial, context); await flush(); },
     deny() { authorization(false); },
     get unregistered() { return unregistered; },
     send(code, overrides = {}) {
@@ -292,7 +294,7 @@ test('trial waits for a matching challenge and extension shutdown, not another p
   await x.trial();
   x.send(x.Ready);
   assert.equal(x.state, 'TrialChecking');
-  assert.deepEqual(x.handoff, [[directory, 'prepare', 0, x.request]]);
+  assert.deepEqual(x.handoff, [[protectedDir, 'prepare', 0, x.request]]);
   assert.deepEqual(x.starts[0].parameters, { request: x.request });
   assert.deepEqual(x.sent, [{ event, bundleName: bundle, data: x.request, code: x.RunTrial,
     parameters: { challenge: x.challenge, revision } }]);
@@ -312,7 +314,7 @@ test('trial waits for a matching challenge and extension shutdown, not another p
   stop.resolve();
   await flush();
   assert.equal(x.state, 'TrialPassed');
-  assert.deepEqual(x.handoff[1], [directory, 'verify', Number(revision), x.request]);
+  assert.deepEqual(x.handoff[1], [protectedDir, 'verify', Number(revision), x.request]);
   x.checkClosed();
 });
 
@@ -339,6 +341,24 @@ test('no extension launch when the handoff is disabled, unavailable or malformed
     assert.equal(x.state, 'TrialFailed');
     assert.equal(x.handoff.length, options.lab === false || options.filesDir === '' ? 0 : 1);
     assert.deepEqual([x.starts.length, x.sent.length, x.subscription], [0, 0, undefined]);
+    x.checkClosed();
+  }
+});
+
+test('unavailable, aliased or downgraded storage never prepares a handoff or starts the VPN extension', async () => {
+  for (const unavailable of [() => undefined, () => { throw new Error('locked'); },
+    () => ({ area: 2, filesDir: protectedDir }), () => ({ area: 3, filesDir: directory }),
+    () => ({ area: 3, filesDir: '' }), () => ({ area: 3, filesDir: 'relative/files' }),
+    () => ({ area: 3, filesDir: '/other/cache' }), function () { this.area = 3; return this; },
+    function () { this.filesDir = '/new/files'; return { area: 3, filesDir: protectedDir }; }]) {
+    const x = setup();
+    await x.trial({ ...applicationContext(directory), createAreaModeContext: unavailable });
+    assert.equal(x.state, 'TrialFailed');
+    assert.deepEqual([x.handoff.length, x.starts.length, x.sent.length, x.subscription], [0, 0, 0, undefined]);
+    await x.trial();
+    assert.equal(x.starts.length, 1);
+    x.probe.cancel();
+    await flush();
     x.checkClosed();
   }
 });

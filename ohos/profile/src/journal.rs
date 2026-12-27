@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
+#[path = "runtime.rs"]
+mod runtime;
+use runtime::RuntimeHome;
+
 fn derive(input: &[u8]) -> Result<String, Failure> {
     let (text, counts) = inspect::checked(input).map_err(Failure::Invalid)?;
     candidate::derive(text, &counts).map_err(Failure::Candidate)
@@ -177,7 +181,15 @@ impl Trial {
     }
 }
 
-static ACTIVE: Mutex<Option<Trial>> = Mutex::new(None);
+struct Engine {
+    active: Option<Trial>,
+    runtime: Option<RuntimeHome>,
+}
+
+static ENGINE: Mutex<Engine> = Mutex::new(Engine {
+    active: None,
+    runtime: None,
+});
 
 pub(crate) fn request(
     root: &Path,
@@ -205,19 +217,23 @@ pub(crate) fn request(
         trial.sample(1, false)?;
         return Ok("ok".into());
     }
-    let mut active = ACTIVE.lock().map_err(|_| Failure::Storage)?;
-    if op == "open" && digest.is_none() && active.is_none() {
+    let mut engine = ENGINE.lock().map_err(|_| Failure::Storage)?;
+    if op == "open" && digest.is_none() && engine.active.is_none() {
         let trial = Trial::open(root, owner, revision)?;
+        match &engine.runtime {
+            Some(runtime) => runtime.check(root)?,
+            None => engine.runtime = Some(RuntimeHome::acquire(root)?),
+        }
         let good = trial.record.good;
-        *active = Some(trial);
+        engine.active = Some(trial);
         return Ok(good.to_string());
     }
-    let trial = active.as_mut().ok_or(Failure::Stale)?;
+    let trial = engine.active.as_mut().ok_or(Failure::Stale)?;
     if trial.handoff.owner != owner || trial.directory.parent() != Some(root) {
         return Err(Failure::Stale);
     }
     if op == "close" && revision == 0 && digest.is_none() {
-        *active = None;
+        engine.active = None;
         return Ok("ok".into());
     }
     trial.advance(op, revision.try_into().map_err(|_| Failure::Stale)?, digest)

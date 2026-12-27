@@ -215,6 +215,13 @@ fn replace(directory: &Path, path: &Path, temp: &Path, data: &[u8]) -> io::Resul
     sync_dir(directory)
 }
 
+pub(crate) fn create_private_dir(directory: &Path) -> io::Result<()> {
+    let builder = &mut DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(directory)
+}
+
 pub(crate) fn open_directory(
     root: &Path,
     name: &str,
@@ -228,10 +235,7 @@ pub(crate) fn open_directory(
         return Err(Failure::Storage);
     }
     let directory = root.join(name);
-    let builder = &mut DirBuilder::new();
-    #[cfg(unix)]
-    builder.mode(0o700);
-    match builder.create(&directory) {
+    match create_private_dir(&directory) {
         Ok(()) => {
             sync_dir(root)?;
         }

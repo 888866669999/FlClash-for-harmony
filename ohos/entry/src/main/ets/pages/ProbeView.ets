@@ -224,7 +224,7 @@ export struct ProbeView {
           .buttonStyle(ButtonStyleMode.NORMAL)
           .fontColor($r('app.color.accent'))
           .enabled(!this.pending)
-          .onClick(() => coreProbe.start(this.bundle, ProbeKind.Trial))
+          .onClick(() => coreProbe.start(this.bundle, ProbeKind.Trial, this.getUIContext().getHostContext()))
         Text($r('app.string.trial_info'))
           .fontSize(13)
           .lineSpacing(LengthMetrics.vp(3))

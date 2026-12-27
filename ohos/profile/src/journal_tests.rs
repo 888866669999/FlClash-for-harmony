@@ -94,6 +94,7 @@ fn no_cross_process_or_stale_owner_access() {
     assert!(call("prepare", 0, format!("{OWNER}:extra").as_bytes()).is_err());
     assert!(call("open", 1, token).is_err());
     assert_eq!(call("prepare", 0, token).unwrap(), "1");
+    assert!(!root.0.join("profile-runtime").exists());
     assert!(call("open", 0, token).is_err());
     assert!(call("open", 1, OTHER.as_bytes()).is_err());
     assert!(call("open", 2, token).is_err());
@@ -110,7 +111,54 @@ fn no_cross_process_or_stale_owner_access() {
     );
     assert!(call("close", 0, token).is_ok());
     assert!(call("confirm", 1, token).is_err());
+    let home = root.0.join("profile-runtime/trial");
+    let marker = home.join("accepted.json");
+    fs::write(&marker, b"still in use").unwrap();
+    assert_eq!(call("verify", 1, token).unwrap(), "ok");
+    assert!(RuntimeHome::acquire(&root.0).is_err());
+    assert_eq!(call("open", 1, token).unwrap(), "1");
+    assert_eq!(fs::read(marker).unwrap(), b"still in use");
+    assert_eq!(call("close", 0, token).unwrap(), "ok");
     assert_eq!(root.trial().record.good, 1);
+}
+
+#[test]
+fn runtime_refuses_another_root_and_non_directory_without_modifying_it() {
+    let root = Sandbox::new();
+    let other = Sandbox::new();
+    let home = root.0.join("profile-runtime/trial");
+    let runtime = RuntimeHome::acquire(&root.0).unwrap();
+    assert_eq!(runtime.check(&other.0), Err(Failure::Stale));
+    assert!(!other.0.join("profile-runtime").exists());
+    fs::remove_dir(&home).unwrap();
+    assert_eq!(runtime.check(&root.0), Err(Failure::Storage));
+    fs::write(&home, b"keep").unwrap();
+    drop(runtime);
+    assert!(RuntimeHome::acquire(&root.0).is_err());
+    assert_eq!(fs::read(home).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn runtime_does_not_follow_a_redirect_or_reuse_a_replacement() {
+    use std::os::unix::fs::symlink;
+    let root = Sandbox::new();
+    let home = root.0.join("profile-runtime/trial");
+    let runtime = RuntimeHome::acquire(&root.0).unwrap();
+    fs::remove_dir(&home).unwrap();
+    fs::create_dir(&home).unwrap();
+    assert_eq!(runtime.check(&root.0), Err(Failure::Storage));
+    drop(runtime);
+    let marker = root.0.join("keep");
+    fs::write(&marker, b"keep").unwrap();
+    fs::remove_dir(&home).unwrap();
+    symlink(&root.0, &home).unwrap();
+    assert!(RuntimeHome::acquire(&root.0).is_err());
+    fs::remove_file(&home).unwrap();
+    fs::create_dir(&home).unwrap();
+    symlink(&root.0, home.join("accepted")).unwrap();
+    let _runtime = RuntimeHome::acquire(&root.0).unwrap();
+    assert_eq!(fs::read(marker).unwrap(), b"keep");
 }
 
 #[test]
@@ -177,8 +225,18 @@ fn process_handoff_releases_both_locks_on_exit_without_close() {
                 let (_, lock) = open_directory(&root, "profile-trial").unwrap();
                 assert!(lock.try_lock().is_err());
             }
+            "owned" => {
+                assert_eq!(call("open", 1), Err(Failure::Storage));
+                assert!(root.join("profile-runtime/trial/live").is_file());
+            }
             "lost" => {
                 assert_eq!(call("open", 1).unwrap(), "0");
+                let home = root.join("profile-runtime/trial");
+                assert!(!home.join("live").exists());
+                fs::create_dir(home.join("accepted")).unwrap();
+                fs::write(home.join("accepted/b.body"), b"unconfirmed").unwrap();
+                fs::write(home.join("accepted.json"), b"B").unwrap();
+                fs::write(home.join(".accepted.json.1.ab.tmp"), b"orphan").unwrap();
                 let a = call("stage", 1).unwrap();
                 request(&root, "confirm", 1, format!("{OWNER}:{a}").as_bytes()).unwrap();
                 assert_ne!(a, call("stage", 2).unwrap());
@@ -206,8 +264,16 @@ fn process_handoff_releases_both_locks_on_exit_without_close() {
     let t = root.trial();
     child("busy");
     drop(t);
+    let lease = RuntimeHome::acquire(&root.0).unwrap();
+    let home = root.0.join("profile-runtime/trial");
+    fs::write(home.join("live"), b"pinned").unwrap();
+    child("owned");
+    drop(lease);
     child("lost");
     assert!(request(&root.0, "verify", 1, token).is_err());
+    assert_eq!(fs::read(home.join("accepted.json")).unwrap(), b"B");
+    let _lease = RuntimeHome::acquire(&root.0).unwrap();
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
     let next = Uuid::parse_str(OTHER).unwrap();
     assert_eq!(handoff::prepare(&root.0, next).unwrap(), 2);
     let mut t = Trial::open(&root.0, next, 2).unwrap();

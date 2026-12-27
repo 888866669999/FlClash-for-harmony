@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
+import { applicationContext, profileArea, protectedDir } from './profile-area-fixture.mjs';
 import { compile } from './ets.mjs';
 
 const bundle = 'org.flclash.harmony.dev';
@@ -33,6 +34,7 @@ function setup(options = {}) {
   const log = (...args) => logs.push(args);
   const modules = {
     'libflclash_bridge.so': { default: { serviceLab: options.lab === true } },
+    '../profile/ProfileArea': profileArea,
     './ApplyTransaction': { ApplyTransaction: class {
       constructor(active, owner) { Object.assign(this, { active, owner }); }
       async run(root, revision) { await options.trial(root, this.active, this.owner, revision); }
@@ -61,7 +63,8 @@ function setup(options = {}) {
   modules['../diagnostic/ProbeChannel'] = channel;
   modules['./EngineCheck'] = { EngineCheck }; modules['./SystemTunnel'] = { SystemTunnel };
   loadExtension(extension, key => modules[key], () => true, setTimer, clearTimer);
-  const context = { applicationInfo: { name: bundle }, cacheDir: '/cache', filesDir: '/files' }, ability = new extension.default();
+  const context = { ...applicationContext('/app/files'), applicationInfo: { name: bundle }, cacheDir: '/cache' };
+  const ability = new extension.default();
   ability.context = context;
   const { Signal, EXTENSION } = channel;
   return {
@@ -203,7 +206,7 @@ test('watchdog closes the channel, survives destroy failure and ignores late eve
   assert.equal(x.stops.length, 1);
 });
 
-for (const mode of ['normal', 'run', 'failed', 'destroyed']) {
+for (const mode of ['normal', 'run', 'locked', 'failed', 'destroyed']) {
   test(`trial ${mode}: no tunnel, private directory only, one authenticated request`, async () => {
     const calls = [];
     const x = setup({ lab: mode !== 'normal', trial: async (root, active, owner, revision) => {
@@ -212,6 +215,7 @@ for (const mode of ['normal', 'run', 'failed', 'destroyed']) {
       if (mode === 'destroyed') { x.ability.onDestroy(); assert(!active()); }
     } });
     await x.open();
+    if (mode === 'locked') x.context.createAreaModeContext = () => { throw new Error('untrusted details'); };
     const parameters = { challenge: secret, revision: '4294967295' };
     x.emit(x.Signal.RunTrial, { ...parameters, challenge: wrong });
     for (const revision of [undefined, 1, '', '0', '01', '1.0', ' 1', '-1', '4294967296']) {
@@ -224,7 +228,7 @@ for (const mode of ['normal', 'run', 'failed', 'destroyed']) {
     x.emit(x.Signal.RunTrial, { ...parameters, revision: '1' });
     x.emit(x.Signal.RunTunnel);
     await flush();
-    assert.deepEqual(calls, mode === 'normal' ? [] : [[x.context.filesDir, true, request, 4294967295]]);
+    assert.deepEqual(calls, ['normal', 'locked'].includes(mode) ? [] : [[protectedDir, true, request, 4294967295]]);
     assert.deepEqual([x.tunnels.length, x.runs.length], [0, 0]);
     const expected = mode === 'run' ? x.Signal.TrialPassed : x.Signal.TrialFailed;
     assert.deepEqual(codes(x), mode === 'destroyed' ? [x.Signal.Ready] : [x.Signal.Ready, expected]);

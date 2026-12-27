@@ -134,7 +134,7 @@ export class ApplyTransaction {
       }
       hilog.info(0, 'CoreProbe', 'trial.handoff');
       this.enter('init');
-      await initialize(client, root + '/profile-trial');
+      await initialize(client, root + '/profile-runtime/trial');
       await this.exercise(client, root, good === '1');
     } catch {
       hilog.error(0, 'CoreProbe', 'trial.failed.%{public}s', this.stage);

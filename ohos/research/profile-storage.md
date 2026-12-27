@@ -36,13 +36,22 @@
 
 | 位置 | 谁使用、何时回收 |
 | --- | --- |
-| `filesDir/profiles` | 个人草稿只由原生事务读写，受限预览只在内存里派生。正常提交后只保留一个活动槽；删除后只保留锁和系统空记录。 |
-| `filesDir/profile-handoff` | [实验包交付](../profile/src/handoff.rs)仅用内置样例，页面和扩展先后独占该目录。明文 `FCP1` 加 SHA-256 只做一致性检查，下一次换稿替换；不与个人草稿共用锁或密钥。 |
-| `filesDir/profile-trial` | [扩展实验](../entry/src/main/ets/extension/ApplyTransaction.ets)的明文 `sample-1.yaml`、`sample-2.yaml`、[FCJ1 日志](../profile/src/journal.rs)及 Concord 工作目录，保留供重开复核。`good` 和 `pending` 指向合成候选，不是个人草稿的上一版。 |
+| EL2 `filesDir/profiles` | 个人草稿只由原生事务读写，受限预览只在内存里派生。正常提交后只保留一个活动槽；删除后只保留锁和系统空记录。 |
+| EL4 `filesDir/profile-handoff` | [实验包交付](../profile/src/handoff.rs)仅用内置样例，页面和扩展先后独占该目录。明文 `FCP1` 加 SHA-256 只做一致性检查，下一次换稿替换；不与个人草稿共用锁或密钥。 |
+| EL4 `filesDir/profile-trial` | [扩展实验](../entry/src/main/ets/extension/ApplyTransaction.ets)的明文 `sample-1.yaml`、`sample-2.yaml`、[FCJ1 日志](../profile/src/journal.rs)，保留供重开复核。`good` 和 `pending` 指向合成候选，不是个人草稿的上一版。 |
+| EL4 `filesDir/profile-runtime/trial` | [运行目录](../profile/src/runtime.rs)只给合成实验的 `core.init`。新进程首次取得独占锁时整体重建这个子目录，不触碰旁边的交付文件和确认记录。 |
 | `cacheDir/core-probe`、`cacheDir/local-service` | [本机诊断](../entry/src/main/ets/extension/EngineCheck.ets)专用，缓存可丢失，不存个人候选或可用版本指针。 |
-| Concord `home/accepted.json`、`home/accepted/<generation>.body` | [核心重放记录](../../concord/crates/engine/src/accepted.rs)可包含选择、配置补丁、控制器凭据、回退原因，以及配置、模块和资源。由核心管理，不能当作宿主确认的可用版本或导出备份。 |
+| Concord `home/accepted.json`、`home/accepted/<generation>.body` | [核心重放记录](../../concord/crates/engine/src/accepted.rs)的头文件可含选择、补丁、认证列表、控制器地址和 CORS、配方与回退原因。`host.secret`、`hostCredential`、`mitmTrustedCa` 不写入头文件，但正文仍可能有带密码的 YAML、模块和资源。由核心管理，不能当作宿主确认的可用版本或导出备份。 |
 
 核心[先写正文](../../concord/crates/engine/src/engine/setup.rs#L517)，再原子替换头文件，[确认头文件持久化后](../../concord/crates/engine/src/engine/update.rs#L594)才清理旧正文。[关闭引擎](../../concord/crates/engine/src/engine/lifecycle.rs#L112)不会清空磁盘。中断后还可能有孤立正文和[临时头文件](../../concord/crates/platform/src/home/mod.rs#L687) `.accepted.json.*.tmp`。宿主不能绕过核心删除仍在使用的正文、资源或临时文件，也不应把独立运行模式的 `config.yaml` 当成宿主备份。
+
+### 为什么不能在关会话时清理
+
+页面和扩展分别从默认 EL2 上下文[创建独立的 EL4 上下文](../entry/src/main/ets/profile/ProfileArea.ets)。按 API 26 SDK 的 `application/Context.d.ts` 和 `@ohos.app.ability.contextConstant.d.ts`，`createAreaModeContext` 从 API 18 提供，EL4 锁定期间限制创建和读写，包括已打开文件。区域或路径不符合预期、存储不可用时停止，不切换原上下文、不降级。旧开发包 EL2 下的实验样例不读取、不迁移也不删除。
+
+`concord_close` 只关会话。已应用的核心仍可持有正文引用，重发 `core.init` 也不等于已切换配置。因此先核对交付请求、取得交付锁和日志锁，再尝试独占 `profile-runtime/store.lock`。后者不在回收范围内，持有到进程退出。同进程重开只复核目录，Unix 还比对设备号和 inode。页面准备、事后验证都不回收核心数据。旧文件可能一直保留到下次成功取锁，目录重建不等于物理擦除。
+
+这个可丢弃的目录不能直接用于完整客户端。放开配置种类前，还要核对 Fake IP、GEO、代理与规则提供方缓存、订阅信息、证书和组网状态各自的持久化要求；本次样例未覆盖这些路径。
 
 ## 验证记录 · 2026-12-27
 
@@ -61,4 +70,16 @@
 
 在空态放入只含 `FCP1` 的旧开发文件 `draft`，再次覆盖安装。页面显示旧版提示和重试按钮，不提供导入，文件内容未变。移除该测试文件后点重试，页面恢复空态。以上均未操作真机。
 
-**交付个人配置前还要做**：用带锁屏密码的隔离设备实测锁定、解锁、重启及扩展进程访问；用同签不同版本测保留数据升级和提交中断、掉电；按[克隆验证流程](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/app-file-backup-dataclone)做双机对照，加入确实能迁移数据的对照包。先用合成数据验证独立受保护的服务目录、候选与可用版本指针，覆盖核心重放、失联和全部副本回收，再考虑开放个人稿应用。同步上游时重跑[存储兼容性检查](upstream-sync.md#离线解析库的独立锁)。
+### EL4 运行目录与丢回执
+
+**API 26 手机、平板模拟器**：另装无权限、无扩展的独立包，使用 x86_64 实验包的原生桥和 Concord，在同一 UIAbility 进程内执行交付、事务与复核。只用合成样例，无 VPN 或出站。两端均做以下检查：
+
+1. 核心成功应用 B 后，在交给事务前丢弃回执。事务和事后复核均失败。日志为 `good=1, pending=2`，而 `accepted.json` 指向的唯一正文已经是 B（8443）。在运行目录另放一个临时头标记。
+2. 保留数据覆盖安装无注入的包，新进程先见同一份 B 和未决记录。重新交付后先恢复 A，再完成 A → B → A。复核成功，日志为 `good=1, pending=0`，正文回到 A，旧标记消失。
+3. 在新目录放入标记，同一进程再次完成全程，标记仍在。两次重开都核对了日志与正文分目录，默认 EL2 没有实验目录。结束后卸载测试包。
+
+PC 模拟器此次未运行测试包：窗口服务没有就绪，冷启动重试报告 OpenGL 初始化失败（`00801013`）。以上不是断电、带密码锁屏或扩展跨进程实测。此前 MatePad 上的跨进程成功记录使用旧的 EL2 布局。
+
+Windows 主机回归：Rust 默认与全特性各 54/54、Clippy 无警告，Node 323/323，Flutter 静态分析和 9 项相关测试通过。Unix 专用的符号链接与目录替换测试未在 Windows 执行。两种架构的普通包与实验包均通过 HAP 构建和 ArkTS 检查，仅实验桥包含 `profileTrial` 和三个实验目录名。
+
+**交付个人配置前还要做**：用带锁屏密码的隔离设备实测锁定、解锁、重启及扩展进程访问；用同签不同版本测保留数据升级和提交中断、掉电；按[克隆验证流程](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/app-file-backup-dataclone)做双机对照，加入确实能迁移数据的对照包。先用合成数据验证 EL4 下真实扩展的跨进程恢复、锁屏后已打开文件的访问和退出清理，再决定个人配置的持久副本策略。同步上游时重跑[存储兼容性检查](upstream-sync.md#离线解析库的独立锁)。

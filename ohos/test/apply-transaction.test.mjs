@@ -4,12 +4,12 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { sandbox } from './service-fixture.mjs';
 
-const root = '/private/应用/files', home = `${root}/profile-trial`;
+const root = '/private/应用/files', home = `${root}/profile-runtime/trial`;
 const methods = JSON.parse(readFileSync(new URL('../../concord/schema/api.json', import.meta.url)))
   .methods.map(entry => entry.name);
 const A = 'a'.repeat(64), B = 'b'.repeat(64);
 const draftRevision = 987;
-const path = rev => `${home}/sample-${rev}.yaml`;
+const path = rev => `${root}/profile-trial/sample-${rev}.yaml`;
 const checks = ['config.validate', 'config.apply', 'config.general', 'rule.list', 'engine.state', 'proxy.groups'];
 
 function resultFor(method, pass) {

@@ -3,6 +3,7 @@ import { util } from '@kit.ArkTS';
 import { vpnExtension, VpnExtensionAbility } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { EXTENSION, ProbeChannel, Signal } from '../diagnostic/ProbeChannel';
+import { protectedProfileRoot } from '../profile/ProfileArea';
 import bridge from 'libflclash_bridge.so';
 import { ApplyTransaction } from './ApplyTransaction';
 import { LocalService } from './LocalService';
@@ -84,7 +85,8 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
     let result = Signal.TrialFailed;
     try {
       if (bridge.serviceLab) {
-        await new ApplyTransaction(active, request).run(this.context.filesDir, revision);
+        const root = protectedProfileRoot(this.context);
+        await new ApplyTransaction(active, request).run(root, revision);
         result = Signal.TrialPassed;
       }
     } catch {

@@ -9,8 +9,8 @@
 | --- | --- | --- |
 | x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
 | ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
-| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 10 轮限时隧道；另在页面和扩展间交付合成草稿，完成 A → B → A，不启动隧道。 |
-| x86_64 `-ServiceLab` | 同上 | 验证窗口布局、启动无回应、取消与超时。独立沙箱另验进程内核心收发和配置回执丢失后的恢复。 |
+| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 10 轮限时隧道；旧 EL2 布局下在页面和扩展间交付合成草稿，完成 A → B → A，不启动隧道。 |
+| x86_64 `-ServiceLab` | 同上 | 验证窗口布局、启动无回应、取消与超时。独立沙箱另验[EL4 下丢回执与重开恢复](research/profile-storage.md#el4-运行目录与丢回执)。 |
 
 构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
 
@@ -162,14 +162,18 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 
 在 `-ServiceLab` 的诊断页点「测试配置回退」。需要系统允许启动 VPN 扩展，但此项**不调用 `engine.start`、不创建系统隧道、不访问节点**。只测试[内置样例](profile/fixtures/sample.yaml)，不打开 `filesDir/profiles`，不改变个人草稿。普通包隐藏入口，扩展拒绝请求，原生桥不注册 `profileTrial`。
 
+页面和扩展各自[从 EL2 创建 EL4 上下文](entry/src/main/ets/profile/ProfileArea.ets)，下述 `filesDir` 均取自 EL4。若取不到独立目录则失败，不回退到普通目录。控制通道不切换存储区。
+
 1. [页面](entry/src/main/ets/diagnostic/CoreProbe.ets)在自己的 `filesDir/profile-handoff` 写入合成草稿 B（8443）。[交付模块](profile/src/handoff.rs)沿用 `FCP1` 明文加 SHA-256 的实验格式，只与加密草稿复用内部编码和文件替换逻辑，不共享密钥或文件。每次新请求在样例首行加入随机请求号注释，换一次修订；注释不进入派生配置。Want 只带请求号，[同包事件](entry/src/main/ets/diagnostic/ProbeChannel.ets)按请求和挑战值匹配，回退请求及结果另带非零 `u32` 十进制修订，不传路径或配置正文。
-2. [扩展事务](entry/src/main/ets/extension/ApplyTransaction.ets)与原有诊断共用引擎互斥，确认引擎空闲且支持 `proxy.groups`。从扩展自己的 `filesDir` 先锁 `profile-handoff`，核对修订和完整样例字节，再锁 [`profile-trial` 日志](profile/src/journal.rs)，持有到事务关闭。任何一把锁被占用都直接失败。A（443）从内置基线派生，B 从持锁草稿重新读取并派生，已有候选须逐字节一致。日志槽位 1、2 代表 A、B，不是草稿修订号。
+2. [扩展事务](entry/src/main/ets/extension/ApplyTransaction.ets)与原有诊断共用引擎互斥，确认引擎空闲且支持 `proxy.groups`。从扩展自己的 `filesDir` 先锁 `profile-handoff`，核对修订和完整样例字节，再锁 [`profile-trial` 日志](profile/src/journal.rs)，持有到事务关闭。任何一把锁被占用都直接失败。A（443）从内置基线派生，B 从持锁草稿重新读取并派生，已有候选须逐字节一致。日志槽位 1、2 代表 A、B，不是草稿修订号。`core.init` 另用 [`profile-runtime/trial`](profile/src/runtime.rs)，进程首次取得独占锁才清空并重建；关会话、复核或同进程再试都不清空。
 3. 新候选先记为 `pending`。对同一文件串行执行[验证和应用](entry/src/main/ets/extension/Configuration.ets)，要求 `issues`、`warnings` 为空，无 `compose`，且回执 `digest` 与预期一致。该摘要基于 Concord 的 [`host_text`](../concord/crates/engine/src/apply/profile.rs)，会解析默认值、移除宿主字段再序列化，并非直接散列文件。
 4. 核对 `config.general` 没有回退、监听、LAN、TUN、GEO 来源或已保存选择；核对两条规则、`configured` 无故障快照，以及 `GLOBAL` 只包含并选中 `TEST-NODE`、空组回退 `REJECT`。通过后才将 A 确认为 `good`。B 必须通过相同检查且摘要不同，再**故意拒绝提交 B**，重新应用并复验原 A。只有这条完整路径才算通过。
 5. 明确失败时，即使成功恢复 A 仍报失败。失联时不再并发下发配置；保留未确认记录，下次打开有 `good` 时先复验它。首次 A 未确认时只能重试 A。记录经校验和、临时文件、同步和改名落盘，不把核心的 `accepted.json` 当作可用版本。恢复失败不能报成功。
 6. 页面只有收到匹配本次请求、挑战和修订的成功回执，且停止扩展的系统调用完成，才重新取两把锁，复核草稿、`good=A`、`pending=空` 和 A 文件。复核限时 5 秒；超时、取消或换稿不能报成功。仅见旧的 `good=A` 不代表本次已执行，扩展销毁另行观察。
 
 ### 配置回退实测（API 26，2026-12-27）
+
+新布局的[EL4 实验记录](research/profile-storage.md#el4-运行目录与丢回执)单列。下表和随后的回归数据属于改用 EL4 之前的基线，不能代替新布局的真机验收。
 
 | 环境 | 观察结果 |
 | --- | --- |
@@ -342,7 +346,7 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
 
 ### 2. 打通一份本地 YAML 的完整连接与停止
 
-[合成草稿交付](#r2-实验包配置回退)已验证这台 MatePad 上两个进程能共读实验目录，不代表所有设备和存储区可共读。不能共读时拒绝应用，不经公共事件传配置。下一步按[存储边界](research/profile-storage.md)补测带锁屏密码的设备和备份恢复，隔离可用版本与核心自行保存的副本。只有这些副本都能受控写入、恢复和回收后，才允许扩展接收用户明确选择的本地配置。
+[合成草稿交付](#r2-实验包配置回退)已验证这台 MatePad 上两个进程能共读旧 EL2 实验目录，不代表所有设备和存储区可共读。不能共读时拒绝应用，不经公共事件传配置。下一步按[存储边界](research/profile-storage.md)补测 EL4 跨进程交付、带锁屏密码的设备和备份恢复。只有这些副本都能受控写入、恢复和回收后，才允许扩展接收用户明确选择的本地配置。
 
 1. 扩展内持久会话先 `core.hello`，再 `core.init({home})`。使用私有目录，按需复制 [GEOIP 与 GEOSITE](../assets/data/)。
    配置和核心保存的已接受配置都可能含凭据，不输出原文，不放公共目录。

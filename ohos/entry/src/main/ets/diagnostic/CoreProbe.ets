@@ -1,9 +1,10 @@
-import { Want } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
+import { protectedProfileRoot } from '../profile/ProfileArea';
 import { LinkState, ServiceLink } from '../service/ServiceLink';
 import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { EXTENSION, ProbeChannel, Signal, trialRevision } from './ProbeChannel';
@@ -59,6 +60,7 @@ class Attempt {
   inFlight: boolean = false;
   challenge: string = '';
   revision: number = 0;
+  trialRoot: string = '';
   cancelled: boolean = false;
   timer: number = -1;
 
@@ -106,7 +108,7 @@ class CoreProbe {
     this.listener?.(state, checks);
   }
 
-  start(bundle: string, kind: ProbeKind = ProbeKind.Loopback): void {
+  start(bundle: string, kind: ProbeKind = ProbeKind.Loopback, context?: common.Context): void {
     if (this.active || this.link || !this.listener || (kind === ProbeKind.Service && !this.directory)) {
       return;
     }
@@ -120,6 +122,14 @@ class CoreProbe {
     } catch {
       this.update(ProbeState.StartFailed);
       return;
+    }
+    if (kind === ProbeKind.Trial && bridge.serviceLab) {
+      try {
+        attempt.trialRoot = protectedProfileRoot(context);
+      } catch {
+        this.update(ProbeState.TrialFailed);
+        return;
+      }
     }
     this.active = attempt;
     this.update(ProbeState.Waiting);
@@ -143,11 +153,11 @@ class CoreProbe {
   }
 
   private async prepareTrial(attempt: Attempt): Promise<number> {
-    if (!bridge.serviceLab || !this.directory) {
+    if (!attempt.trialRoot) {
       return 0;
     }
     try {
-      const result: Promise<string> = bridge.profileTrial(this.directory, 'prepare', 0, attempt.request);
+      const result: Promise<string> = bridge.profileTrial(attempt.trialRoot, 'prepare', 0, attempt.request);
       return trialRevision(await result);
     } catch {
       return 0;
@@ -366,7 +376,7 @@ class CoreProbe {
     attempt.timer = setTimeout(() => this.complete(attempt, ProbeState.TimedOut), 5000);
     let result = ProbeState.TrialFailed;
     try {
-      const reply: Promise<string> = bridge.profileTrial(this.directory, 'verify', attempt.revision, attempt.request);
+      const reply: Promise<string> = bridge.profileTrial(attempt.trialRoot, 'verify', attempt.revision, attempt.request);
       if (await reply === 'ok') {
         result = ProbeState.TrialPassed;
       }
