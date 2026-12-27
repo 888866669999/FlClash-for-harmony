@@ -21,7 +21,7 @@ const revision = Number(read('lib/common/constant.dart').match(/^const disclaime
 if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('Missing disclaimer version');
 const sections = ['Software', 'Usage', 'Responsibility', 'ThirdParty', 'Warranty',
   'Liability', 'Privacy', 'License', 'Changes', 'Accept'];
-const actions = ['agree', 'exit', 'confirm', 'cancel', 'back', 'retry'];
+const actions = ['agree', 'exit', 'confirm', 'cancel', 'back', 'retry', 'rename', 'save'];
 const keys = ['disclaimer', 'disclaimerDesc', 'disclaimerNoServiceStatement',
   'disclaimerRestateTitle', 'disclaimerRestateTip', 'disclaimerRestateHint', 'disclaimerRestateMismatch',
   ...sections.flatMap(s => ['disclaimer' + s + 'Title', 'disclaimer' + s + 'Content']), ...actions];

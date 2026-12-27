@@ -13,6 +13,13 @@ mod collection;
 pub(super) const A: &[u8] = b"proxies: [{name: n1, type: ss}, {name: n2, type: ss}]\nproxy-groups: [{name: g, type: select}]\nrules: [a, b]\n";
 pub(super) const B: &[u8] = b"proxies: [{name: other, type: ss}]\n";
 
+pub(super) fn rename(id: u32, label: &str) -> Vec<u8> {
+    id.to_le_bytes()
+        .into_iter()
+        .chain(label.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect()
+}
+
 pub(super) struct Sandbox(PathBuf);
 
 impl Sandbox {

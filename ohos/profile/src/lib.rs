@@ -10,7 +10,7 @@ use std::ffi::{CStr, c_char};
 use std::path::Path;
 use store::{Failure, Summary};
 
-const PROFILE_RESPONSE: usize = 416;
+const PROFILE_RESPONSE: usize = 416 + 32 * (1 + 64 * 3);
 
 fn response(result: Result<Summary, Failure>) -> String {
     match result {
@@ -28,9 +28,16 @@ fn response(result: Result<Summary, Failure>) -> String {
             if let Some(selection) = summary.selection {
                 use std::fmt::Write;
                 write!(reply, ":{}", selection.selected).unwrap();
-                for (i, id) in selection.ids.iter().enumerate() {
+                for (i, (id, _)) in selection.profiles.iter().enumerate() {
                     let separator = if i == 0 { ':' } else { ',' };
                     write!(reply, "{separator}{id}").unwrap();
+                }
+                if selection.profiles.iter().any(|(_, name)| !name.is_empty()) {
+                    reply.reserve(PROFILE_RESPONSE - reply.len());
+                    for (_, name) in selection.profiles {
+                        reply.push('\n');
+                        reply.push_str(&name);
+                    }
                 }
             }
             return reply;
@@ -54,13 +61,14 @@ fn response(result: Result<Summary, Failure>) -> String {
         Err(Failure::Corrupt) => "corrupt",
         Err(Failure::Stale) => "stale",
         Err(Failure::Full) => "full",
+        Err(Failure::Name) => "name",
     }
     .to_owned()
 }
 
 /// # Safety
 /// The worker owns two terminated UTF-8 strings, `length` readable bytes (nullable when empty)
-/// and a disjoint `capacity`-byte output buffer (416 bytes including up to 32 profile IDs).
+/// and a disjoint `capacity`-byte output buffer (6592 bytes including up to 32 profile names).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn flclash_profile(
     root: *const c_char,
@@ -150,7 +158,7 @@ unsafe fn invoke(
         } else {
             unsafe { std::slice::from_raw_parts(input, length) }
         };
-        let result = run(Path::new(root), operation, expected, bytes);
+        let result = zeroize::Zeroizing::new(run(Path::new(root), operation, expected, bytes));
         if result.len() > capacity {
             return 0;
         }

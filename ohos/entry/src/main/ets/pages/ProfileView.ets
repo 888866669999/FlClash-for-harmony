@@ -2,12 +2,15 @@ import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { exportProfile } from '../profile/ProfileExport';
 import { pickProfile } from '../profile/ProfileImport';
-import { Action, Draft, isStorageError, maxProfiles, previewProfile, profile, selectionInput } from '../profile/ProfileStore';
+import {
+  Action, Draft, isStorageError, maxNameLength, maxProfiles, previewProfile, profile, renameInput, selectionInput, validName
+} from '../profile/ProfileStore';
 import { brand, Destination, Workspace } from './Workspace';
 
 export enum ProfilePrompt {
   None,
   Delete,
+  Rename,
   Export
 }
 
@@ -19,6 +22,8 @@ enum ExportResult {
 
 function failure(code: string): Resource {
   switch (code) {
+    case 'name':
+      return $r('app.string.profile_name_invalid');
     case 'size':
       return $r('app.string.profile_size');
     case 'encoding':
@@ -78,6 +83,87 @@ struct Metric {
 }
 
 @ComponentV2
+struct NameEditor {
+  @Require @Param profileId: number;
+  @Require @Param initial: string;
+  @Event save: (input: ArrayBuffer) => void = () => {};
+  @Event cancel: () => void = () => {};
+  @Local text: string = '';
+  @Local editing: boolean = false;
+  @Local composing: boolean = false;
+
+  aboutToAppear(): void {
+    this.text = this.initial;
+  }
+
+  private submit(text: string): boolean {
+    if (this.composing || !validName(text)) {
+      this.editing = true;
+      return false;
+    }
+    this.save(renameInput(this.profileId, text));
+    return true;
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      Text($r('app.string.profile_name_label', this.profileId.toString()))
+        .fontSize(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.primary_text'))
+      TextInput({ text: this.text })
+        .id('profile-name')
+        .fontSize(18)
+        .height(48)
+        .width('100%')
+        .accessibilityText($r('app.string.profile_name_label', this.profileId.toString()))
+        .enableAutoFill(false)
+        .enablePreviewText(true)
+        .enterKeyType(EnterKeyType.Done)
+        .onChange((text: string, preview?: PreviewText) => {
+          this.text = text;
+          this.editing = true;
+          this.composing = !!preview?.value;
+        })
+        .onSubmit((_key: EnterKeyType, event: SubmitEvent) => {
+          if (!this.submit(event.text)) {
+            event.keepEditableState();
+          }
+        })
+        .onAppear(() => this.getUIContext().getFocusController().requestFocus('profile-name'))
+      if (this.editing && !this.composing && !validName(this.text)) {
+        Text(this.text.trim().length > maxNameLength ? $r('app.string.profile_name_long') :
+          $r('app.string.profile_name_invalid'))
+          .fontSize(15)
+          .fontColor($r('app.color.failure'))
+      } else {
+        Text($r('app.string.profile_name_hint'))
+          .fontSize(15)
+          .fontColor($r('app.color.secondary_text'))
+      }
+      Row({ space: 12 }) {
+        Button($r('app.string.cancel'))
+          .layoutWeight(1)
+          .height(48)
+          .buttonStyle(ButtonStyleMode.NORMAL)
+          .fontColor($r('app.color.accent'))
+          .onClick(() => this.cancel())
+        Button($r('app.string.save'))
+          .layoutWeight(1)
+          .height(48)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor($r('app.color.on_accent'))
+          .enabled(!this.composing && validName(this.text))
+          .onClick(() => { this.submit(this.text); })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+}
+
+@ComponentV2
 export struct ProfileView {
   @Require @Param scroller: Scroller;
   private readonly context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -104,12 +190,23 @@ export struct ProfileView {
     this.visible = false;
   }
 
+  private name(id: number): string {
+    const draft = this.draft;
+    return draft?.names?.[draft.ids.indexOf(id)] ?? '';
+  }
+
+  private label(id: number): Resource {
+    const name = this.name(id);
+    return name ? $r('app.string.profile_named', id.toString(), name) :
+      $r('app.string.profile_number', id.toString());
+  }
+
   private options(): SelectOption[] {
     if (!this.draft) {
       return [];
     }
     return this.draft.ids.map((id: number): SelectOption => {
-      return { value: $r('app.string.profile_number', id.toString()) };
+      return { value: this.label(id) };
     });
   }
 
@@ -119,11 +216,11 @@ export struct ProfileView {
     }
     const id = this.draft.ids[index];
     if (id && id !== this.draft.selected) {
-      this.run(Action.Select, id);
+      this.run(Action.Select, selectionInput(id));
     }
   }
 
-  private async run(action: Action, target: number = 0): Promise<void> {
+  private async run(action: Action, input?: ArrayBuffer): Promise<void> {
     if (!this.visible || this.busy || (action !== Action.Read && !this.draft)) {
       return;
     }
@@ -131,14 +228,11 @@ export struct ProfileView {
     this.$prompt(ProfilePrompt.None);
     const expected = this.draft?.revision ?? 0;
     try {
-      let input: ArrayBuffer | undefined;
       if (action === Action.Import || action === Action.Add) {
         input = await pickProfile(this.context);
         if (!this.visible || !input) {
           return;
         }
-      } else if (action === Action.Select) {
-        input = selectionInput(target);
       }
       this.error = '';
       this.added = false;
@@ -175,7 +269,7 @@ export struct ProfileView {
     this.$prompt(ProfilePrompt.None);
     try {
       const saved = await exportProfile(this.context, this.draft.revision,
-        () => this.visible, () => this.pending(true));
+        () => this.visible, () => this.pending(true), this.name(this.draft.selected));
       if (this.visible && saved) {
         this.exportResult = ExportResult.Saved;
       }
@@ -227,15 +321,39 @@ export struct ProfileView {
       .enabled(!this.busy)
       .onClick(() => this.navigate())
     }
-    Text($r('app.string.profile_title'))
-      .fontSize(30)
-      .fontWeight(FontWeight.Bold)
-      .fontColor($r('app.color.primary_text'))
-    if (this.draft && this.draft.proxies) {
+    Row({ space: 8 }) {
+      Text($r('app.string.profile_title'))
+        .layoutWeight(1)
+        .fontSize(30)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.primary_text'))
+      if (this.draft?.proxies && this.prompt === ProfilePrompt.None) {
+        Button($r('app.string.rename'))
+          .constraintSize({ minHeight: 48 })
+          .buttonStyle(ButtonStyleMode.TEXTUAL)
+          .fontColor($r('app.color.accent'))
+          .enabled(!this.busy)
+          .onClick(() => { this.$prompt(ProfilePrompt.Rename); })
+      }
+    }
+    .width('100%')
+    if (this.draft && this.prompt === ProfilePrompt.Rename) {
+      NameEditor({
+        profileId: this.draft.selected,
+        initial: this.name(this.draft.selected),
+        cancel: () => { this.$prompt(ProfilePrompt.None); },
+        save: (input: ArrayBuffer) => {
+          if (this.prompt === ProfilePrompt.Rename) {
+            this.run(Action.Rename, input);
+          }
+        }
+      })
+    } else if (this.draft && this.draft.proxies) {
       if (this.draft.ids.length > 1) {
         Select(this.options())
           .selected(this.draft.ids.indexOf(this.draft.selected))
-          .value($r('app.string.profile_number', this.draft.selected.toString()))
+          .value(this.label(this.draft.selected))
+          .optionWidth(OptionWidthMode.FIT_TRIGGER)
           .width('100%')
           .constraintSize({ minHeight: 48 })
           .font({ size: 18, weight: FontWeight.Medium })
@@ -243,7 +361,11 @@ export struct ProfileView {
           .enabled(!this.busy && this.prompt === ProfilePrompt.None)
           .onSelect((index: number) => this.choose(index))
       } else {
-        Text($r('app.string.profile_number', this.draft.selected.toString()))
+        Text(this.label(this.draft.selected))
+          .width('100%')
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .wordBreak(WordBreak.BREAK_ALL)
           .fontSize(18)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.primary_text'))
@@ -287,6 +409,19 @@ export struct ProfileView {
 
   @LocalBuilder
   controls() {
+    if (this.prompt === ProfilePrompt.Rename) {
+      Text($r('app.string.profile_name_private'))
+        .fontSize(16)
+        .lineSpacing(LengthMetrics.vp(5))
+        .fontColor($r('app.color.secondary_text'))
+        .width('100%')
+    } else {
+      this.actions()
+    }
+  }
+
+  @LocalBuilder
+  actions() {
     if (this.exportResult !== ExportResult.None && this.prompt === ProfilePrompt.None) {
       Text(this.exportResult === ExportResult.Saved ? $r('app.string.profile_export_done') :
         $r('app.string.profile_export_error'))
@@ -326,6 +461,12 @@ export struct ProfileView {
         .fontSize(16)
         .fontColor($r('app.color.primary_text'))
         .width('100%')
+      if (this.prompt === ProfilePrompt.Export && this.name(this.draft.selected)) {
+        Text($r('app.string.profile_export_named'))
+          .fontSize(15)
+          .fontColor($r('app.color.secondary_text'))
+          .width('100%')
+      }
       Button($r('app.string.cancel'))
         .fontColor($r('app.color.accent'))
         .buttonStyle(ButtonStyleMode.NORMAL)

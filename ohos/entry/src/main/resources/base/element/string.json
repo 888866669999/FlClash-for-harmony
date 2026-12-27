@@ -185,6 +185,34 @@
       "value": "Profile %1$s"
     },
     {
+      "name": "profile_named",
+      "value": "Profile %1$s · %2$s"
+    },
+    {
+      "name": "profile_name_label",
+      "value": "Name for profile %1$s"
+    },
+    {
+      "name": "profile_name_hint",
+      "value": "Use up to 64 characters. A number is added if the name is taken."
+    },
+    {
+      "name": "profile_name_invalid",
+      "value": "Enter a name without slashes or control characters."
+    },
+    {
+      "name": "profile_name_long",
+      "value": "Shorten the name. Some emoji count as more than one character."
+    },
+    {
+      "name": "profile_name_private",
+      "value": "Names are encrypted on this device. Renaming doesn’t change the YAML file or its history. Avoid passwords or subscription links."
+    },
+    {
+      "name": "profile_export_named",
+      "value": "The system file picker may show the profile name as the suggested file name."
+    },
+    {
       "name": "profile_add",
       "value": "Add another YAML profile"
     },

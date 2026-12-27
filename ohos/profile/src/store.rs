@@ -30,6 +30,7 @@ pub(crate) enum Failure {
     Candidate(Reason),
     Stale,
     Full,
+    Name,
     Corrupt,
     Storage,
     Vault,
@@ -54,7 +55,7 @@ pub(crate) struct Summary {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
     pub selected: u32,
-    pub ids: Vec<u32>,
+    pub profiles: Vec<(u32, Zeroizing<String>)>,
 }
 
 #[derive(Default)]

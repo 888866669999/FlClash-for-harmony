@@ -127,7 +127,7 @@ function setup(config = {}) {
   load(out, resolve);
   return {
     file,
-    run: () => out.exportProfile(CONTEXT, config.expected ?? EXPECTED, active, pending),
+    run: (...args) => out.exportProfile(CONTEXT, config.expected ?? EXPECTED, active, pending, ...args),
     order: () => calls.map(([kind]) => kind).filter(kind => ORDER.includes(kind)),
     get selectedOptions() { return selectedOptions; },
     get receivedContext() { return receivedContext; },
@@ -199,6 +199,61 @@ test('validates and awaits close in order before accepting the exact receipt', a
   ]);
   assert.deepEqual(x.bridgeCalls, [[CONTEXT.filesDir, EXPECTED, 27]]);
   assert.deepEqual([x.activeCalls.length, x.pendingCalls.length], [2, 1]);
+});
+
+test('suggests safe confirmed names with matching YAML suffixes', async () => {
+  const cases = [
+    ['My Profile', 'My Profile.yaml', 'YAML|.yaml'],
+    ['  我的配置  ', '我的配置.yaml', 'YAML|.yaml'],
+    ['🚀 机场', '🚀 机场.yaml', 'YAML|.yaml'],
+    ['👨‍👩‍👧‍👦 家庭', '👨‍👩‍👧‍👦 家庭.yaml', 'YAML|.yaml'],
+    ['config.yml', 'config.yml', 'YAML|.yml'],
+    ['CONFIG.YAML', 'CONFIG.YAML', 'YAML|.YAML'],
+    ['Mixed.YmL', 'Mixed.YmL', 'YAML|.YmL'],
+    ['v1.2 (backup)', 'v1.2 (backup).yaml', 'YAML|.yaml'],
+    ['COM10', 'COM10.yaml', 'YAML|.yaml'],
+    ['a'.repeat(64), `${'a'.repeat(64)}.yaml`, 'YAML|.yaml'],
+    ['😀'.repeat(32), `${'😀'.repeat(32)}.yaml`, 'YAML|.yaml'],
+  ];
+  for (const [label, expectedName, choice] of cases) {
+    const x = setup();
+    assert.equal(await x.run(label), true);
+    assert.deepEqual(x.selectedOptions.newFileNames, [expectedName]);
+    assert.deepEqual(x.selectedOptions.fileSuffixChoices, [choice]);
+    assert.deepEqual(x.bridgeCalls, [[CONTEXT.filesDir, EXPECTED, 27]]);
+  }
+});
+
+test('unsafe labels fall back to the timestamp name', async () => {
+  const bidi = [0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+    0x2066, 0x2067, 0x2068, 0x2069].map(code => `x${String.fromCodePoint(code)}`);
+  const cases = [
+    '', '   ', null,
+    'dir/name', 'dir\\name', '../name', 'C:\\name',
+    '.hidden', '.', '..', '.yaml', '.yml',
+    'bad\u0000name', 'bad\nname', 'bad\tname', 'bad\u007fname', 'bad\u0085name',
+    'bad\u200bname', 'bad\u2028name', 'bad\u2029name', 'bad\ufeffname', 'bad\u2060name',
+    ...bidi,
+    'bad:name', 'bad?name', 'bad*name', 'bad"name', 'bad<name', 'bad>name', 'bad|name',
+    'CON', 'CON ', 'CON.foo', 'con.yaml', 'PRN', 'aux.yml', 'NUL.txt', 'COM1', 'COM9.yaml',
+    'LPT1', 'LPT9.txt', 'trailing.', 'trailing. ',
+    'a'.repeat(65), '中'.repeat(65), '😀'.repeat(33),
+    'bad\uD800', '\uDC00', 'bad\uD800name',
+  ];
+  for (const label of cases) {
+    const started = Date.now();
+    const x = setup();
+    assert.equal(await x.run(label), true);
+    const ended = Date.now();
+    const options = x.selectedOptions;
+    const name = options.newFileNames[0];
+    const match = new RegExp(`^FlClash-${EXPECTED}-(\\d+)\\.yaml$`).exec(name);
+    assert(match, `${String(label)} -> ${name}`);
+    const stamp = Number(match[1]);
+    assert(Number.isSafeInteger(stamp));
+    assert(stamp >= started && stamp <= ended);
+    assert.deepEqual(options.fileSuffixChoices, ['YAML|.yaml']);
+  }
 });
 
 test('invalid revisions cannot open a picker or create a document', async () => {

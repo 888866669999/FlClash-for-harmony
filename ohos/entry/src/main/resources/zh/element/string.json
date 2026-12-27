@@ -185,6 +185,34 @@
       "value": "配置 %1$s"
     },
     {
+      "name": "profile_named",
+      "value": "配置 %1$s · %2$s"
+    },
+    {
+      "name": "profile_name_label",
+      "value": "配置 %1$s 的名称"
+    },
+    {
+      "name": "profile_name_hint",
+      "value": "名称最多 64 个字符，重名时会自动添加编号。"
+    },
+    {
+      "name": "profile_name_invalid",
+      "value": "请输入有效名称，不要使用斜杠、反斜杠或控制字符。"
+    },
+    {
+      "name": "profile_name_long",
+      "value": "请缩短名称。部分表情符号会占用多个字符。"
+    },
+    {
+      "name": "profile_name_private",
+      "value": "名称在本机加密保存，改名不会修改 YAML 文件或历史版本。请勿填写密码或订阅链接。"
+    },
+    {
+      "name": "profile_export_named",
+      "value": "系统文件选择器可能会将配置名称用作建议文件名。"
+    },
+    {
       "name": "profile_add",
       "value": "新增独立配置"
     },

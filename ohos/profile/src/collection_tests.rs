@@ -141,15 +141,16 @@ fn add_validates_syntax_allows_duplicates_and_recovers_after_full() {
 }
 
 #[test]
-fn ffi_requires_416_byte_capacity_without_side_effects() {
+fn ffi_requires_full_capacity_without_side_effects() {
     let s = Sandbox::new();
-    assert_eq!(s.ffi("import", 0, A, 415), "");
+    assert_eq!(s.ffi("import", 0, A, 416), "");
+    assert_eq!(s.ffi("import", 0, A, SPACE - 1), "");
     assert_eq!(s.call("read", 0, &[]), "0:0:0:0:0");
-    assert_eq!(s.ffi("import", 0, A, 416), "1:2:1:2:0");
-    assert_eq!(s.ffi("import", 1, B, 416), "2:1:0:0:1");
-    assert_eq!(s.ffi("add", 2, V, 415), "");
+    assert_eq!(s.ffi("import", 0, A, SPACE), "1:2:1:2:0");
+    assert_eq!(s.ffi("import", 1, B, SPACE), "2:1:0:0:1");
+    assert_eq!(s.ffi("add", 2, V, SPACE - 1), "");
     assert_eq!(s.call("read", 0, &[]), "2:1:0:0:1");
-    assert_eq!(s.ffi("add", 2, V, 416), "3:1:0:0:1:1:1,3");
+    assert_eq!(s.ffi("add", 2, V, SPACE), "3:1:0:0:1:1:1,3");
 }
 
 #[test]
@@ -204,4 +205,131 @@ fn concurrent_switch_and_replacement_commit_one_revision_and_preserve_profiles()
         }
         other => panic!("unexpected concurrent results: {other:?}"),
     }
+}
+
+#[test]
+fn renaming_one_document_retains_history_and_invalidates_old_reads() {
+    let s = Sandbox::new();
+    let label = rename(1, "办公:🦊,A");
+    assert_eq!(s.call("rename", 0, &label), "stale");
+    s.call("import", 0, A);
+    s.call("import", 1, V);
+    let named = "3:1:0:1:1:1:1\n办公:🦊,A";
+    assert_eq!(s.ffi("rename", 2, &label, SPACE), named);
+    assert_eq!(s.call("read", 0, &[]), named);
+    assert_eq!(s.call("preview", 2, &[]), "stale");
+    assert!(matches!(vault::current(&s.dir(), 2), Err(Failure::Stale)));
+    assert_eq!(s.call("preview", 3, &[]), format!("preview:{named}"));
+    assert_eq!(s.call("rename", 3, &label), named);
+    assert_eq!(s.call("restore", 3, &[]), "4:2:1:2:0:1:1\n办公:🦊,A");
+    assert_eq!(s.call("import", 4, B), "5:1:0:0:1:1:1\n办公:🦊,A");
+    assert_eq!(s.call("delete", 5, &[]), "6:0:0:0:0");
+    assert_eq!(s.call("import", 6, B), "7:1:0:0:0");
+    assert_eq!(s.call("rename", 5, &label), "stale");
+}
+
+#[test]
+fn names_follow_the_selected_id_and_upstream_numbering() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    s.call("add", 1, B);
+    assert_eq!(s.call("rename", 2, &rename(2, "Away")), "stale");
+    assert_eq!(
+        s.call("rename", 2, &rename(1, "Home(9)")),
+        "3:2:1:2:0:1:1,2\nHome(9)\n"
+    );
+    s.call("select", 3, &2u32.to_le_bytes());
+    assert_eq!(s.call("rename", 3, &rename(1, "Late")), "stale");
+    let second = "5:1:0:0:0:2:1,2\nHome(9)\nHome(10)";
+    assert_eq!(s.call("rename", 4, &rename(2, "Home(9)")), second);
+    assert_eq!(s.call("rename", 5, &rename(2, "Home(9)")), second);
+    assert_eq!(
+        s.call("rename", 5, &rename(2, "home(9)")),
+        "6:1:0:0:0:2:1,2\nHome(9)\nhome(9)"
+    );
+    assert_eq!(s.call("add", 6, V), "7:1:0:0:0:2:1,2,7\nHome(9)\nhome(9)\n");
+    assert_eq!(s.call("delete", 7, &[]), "8:2:1:2:0:1:1,7\nHome(9)\n");
+    assert_eq!(s.call("delete", 8, &[]), "9:1:0:1:0:7:7");
+}
+
+#[test]
+fn repeated_names_do_not_split_emoji_or_combining_sequences() {
+    let s = Sandbox::new();
+    let stem = "日".repeat(59);
+    let label = format!("{stem}👨‍💻");
+    s.call("import", 0, A);
+    s.call("rename", 1, &rename(1, &label));
+    s.call("add", 2, B);
+    s.call("select", 3, &3u32.to_le_bytes());
+    assert_eq!(
+        s.call("rename", 4, &rename(3, &label)),
+        format!("5:1:0:0:0:3:1,3\n{label}\n{stem}(1)")
+    );
+    s.call("add", 5, A);
+    s.call("select", 6, &6u32.to_le_bytes());
+    assert_eq!(
+        s.call("rename", 7, &rename(6, &label)),
+        format!("8:2:1:2:0:6:1,3,6\n{label}\n{stem}(1)\n{stem}(2)")
+    );
+}
+
+#[test]
+fn names_reject_malformed_text_without_migrating_content() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    for name in [
+        "",
+        "  ",
+        " leading",
+        "trailing　",
+        "a\u{202e}b",
+        "\u{200d}",
+        "a\nB",
+        "a\0b",
+        "a/b",
+        "a\\b",
+        "\u{200b}",
+        &"😁".repeat(33),
+    ] {
+        assert_eq!(s.ffi("rename", 1, &rename(1, name), SPACE), "name");
+    }
+    for input in [
+        &[][..],
+        &[1, 0, 0, 0, 0],
+        &[1, 0, 0, 0, 0, 216],
+        &[1, 0, 0, 0, 0, 220],
+    ] {
+        assert_eq!(s.call("rename", 1, input), "name");
+    }
+    assert_eq!(s.call("read", 0, &[]), "1:2:1:2:0");
+    assert!(!s.dir().join("versions").exists());
+}
+
+#[test]
+fn every_name_can_use_all_192_bytes_in_one_ffi_reply() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    let mut revision = 1;
+    let mut names = Vec::new();
+    for index in 0..32u32 {
+        let mut id = 1;
+        if index != 0 {
+            s.call("add", revision, A);
+            id = revision + 1;
+            s.call("select", id, &id.to_le_bytes());
+            revision += 2;
+        }
+        let label = char::from_u32(0x4e00 + index)
+            .unwrap()
+            .to_string()
+            .repeat(64);
+        let result = s.ffi("rename", revision, &rename(id, &label), SPACE);
+        names.push(label);
+        assert_eq!(result.split_once('\n').unwrap().1, names.join("\n"));
+        revision += 1;
+    }
+    assert_eq!(
+        s.ffi("read", 0, &[], SPACE).split_once('\n').unwrap().1,
+        names.join("\n")
+    );
 }

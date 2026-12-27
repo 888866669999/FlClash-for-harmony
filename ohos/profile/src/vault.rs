@@ -7,6 +7,9 @@ use zeroize::Zeroizing;
 #[path = "asset.rs"]
 mod asset;
 
+#[path = "name.rs"]
+mod name;
+
 #[path = "catalog.rs"]
 mod catalog;
 use catalog::Catalog;
@@ -177,6 +180,26 @@ impl Shelf {
         self.cleanup(dir, &next)
     }
 
+    fn library(&mut self, dir: &Path) -> Result<&mut Catalog, Failure> {
+        Ok(match &mut self.catalog {
+            Some(catalog) => catalog,
+            missing @ None => missing.insert(Catalog::migrate(dir, &self.store)?),
+        })
+    }
+
+    fn rename(&mut self, dir: &Path, input: &[u8]) -> Result<Summary, Failure> {
+        let (id, name) = name::request(input)?;
+        if self.store.current.is_empty() || (self.catalog.is_none() && id != 1) {
+            return Err(Failure::Stale);
+        }
+        let mut summary = self.store.update("read", 0, &[])?;
+        if self.library(dir)?.rename(id, name)? {
+            self.store.revision = self.store.revision.checked_add(1).ok_or(Failure::Storage)?;
+            summary.revision = self.store.revision;
+        }
+        Ok(summary)
+    }
+
     fn add(&mut self, dir: &Path, input: &[u8]) -> Result<Summary, Failure> {
         if self.store.current.is_empty() {
             return Err(Failure::Stale);
@@ -187,11 +210,7 @@ impl Shelf {
             ..Store::default()
         };
         added.update("import", self.store.revision, input)?;
-        let catalog = match &mut self.catalog {
-            Some(catalog) => catalog,
-            None => self.catalog.insert(Catalog::migrate(dir, &self.store)?),
-        };
-        catalog.append(dir, &added)?;
+        self.library(dir)?.append(dir, &added)?;
         self.store.revision = added.revision;
         summary.revision = added.revision;
         Ok(summary)
@@ -221,12 +240,12 @@ impl Shelf {
         expected: u32,
         input: &[u8],
     ) -> Result<Summary, Failure> {
-        if matches!(op, "add" | "select") {
+        if matches!(op, "add" | "select" | "rename") {
             self.store.expect(expected)?;
-            return if op == "add" {
-                self.add(dir, input)
-            } else {
-                self.select(dir, input)
+            return match op {
+                "add" => self.add(dir, input),
+                "select" => self.select(dir, input),
+                _ => self.rename(dir, input),
             };
         }
         let summary = self.store.update(op, expected, input)?;

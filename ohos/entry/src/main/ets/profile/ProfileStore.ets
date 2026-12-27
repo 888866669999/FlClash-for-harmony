@@ -7,7 +7,8 @@ export enum Action {
   Restore = 'restore',
   Delete = 'delete',
   Add = 'add',
-  Select = 'select'
+  Select = 'select',
+  Rename = 'rename'
 }
 
 export interface Draft {
@@ -18,6 +19,7 @@ export interface Draft {
   previous: boolean;
   selected: number;
   ids: number[];
+  names?: string[];
 }
 
 const previewErrors: string[] = ['scope', 'node', 'group'];
@@ -25,6 +27,7 @@ const inputErrors: string[] = ['size', 'encoding', 'syntax', 'unsupported', 'dup
 const storageErrors: string[] = ['corrupt', 'vault', 'legacy', 'stale', 'storage'];
 const maxRevision = 4294967295;
 export const maxProfiles = 32;
+export const maxNameLength = 64;
 
 export function isStorageError(code: string): boolean {
   return storageErrors.includes(code);
@@ -38,24 +41,73 @@ function parseId(raw: string): number {
   return id <= maxRevision && String(id) === raw ? id : 0;
 }
 
-function selectionId(input: ArrayBuffer): number {
-  if (input.byteLength !== 4) {
+export function validName(value: string): boolean {
+  if (typeof value !== 'string' || /[\/\\\x00-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/.test(value)) {
+    return false;
+  }
+  const text = value.trim();
+  if (text.length > maxNameLength || !/[^\s\u200c\u200d\ufe00-\ufe0f]/.test(text)) {
+    return false;
+  }
+  for (let index = 0; index < text.length; index++) {
+    const unit = text.charCodeAt(index);
+    if (unit >= 0xd800 && unit <= 0xdfff) {
+      const next = text.charCodeAt(++index);
+      if (unit > 0xdbff || !(next >= 0xdc00 && next <= 0xdfff)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function targetId(input: ArrayBuffer, rename: boolean): number {
+  const length = input.byteLength;
+  if (rename) {
+    if (length < 6 || length > 4 + maxNameLength * 2 || length % 2 !== 0) {
+      return 0;
+    }
+    const view = new DataView(input);
+    let name = '';
+    for (let i = 4; i < length; i += 2) {
+      name += String.fromCharCode(view.getUint16(i, true));
+    }
+    if (!validName(name) || name.trim() !== name) {
+      return 0;
+    }
+  } else if (length !== 4) {
     return 0;
   }
   return new DataView(input).getUint32(0, true);
 }
 
-export function selectionInput(id: number): ArrayBuffer {
+function targetInput(id: number, name: string): ArrayBuffer {
   if (!Number.isInteger(id) || id <= 0 || id > maxRevision) {
     throw new Error('selection');
   }
-  const buffer = new ArrayBuffer(4);
-  new DataView(buffer).setUint32(0, id, true);
+  const buffer = new ArrayBuffer(4 + name.length * 2);
+  const view = new DataView(buffer);
+  view.setUint32(0, id, true);
+  for (let i = 0; i < name.length; i++) {
+    view.setUint16(4 + i * 2, name.charCodeAt(i), true);
+  }
   return buffer;
 }
 
+export function selectionInput(id: number): ArrayBuffer {
+  return targetInput(id, '');
+}
+
+export function renameInput(id: number, name: string): ArrayBuffer {
+  if (!validName(name)) {
+    throw new Error('name');
+  }
+  return targetInput(id, name.trim());
+}
+
 function decodeDraft(raw: string, operation: Action): Draft {
-  const parts: string[] = raw.split(':');
+  const lines: string[] = raw.split('\n');
+  const parts: string[] = lines[0].split(':');
   if (parts.length !== 7 && parts.length !== 5) {
     throw new Error('storage');
   }
@@ -100,7 +152,28 @@ function decodeDraft(raw: string, operation: Action): Draft {
     selected = 1;
     ids = [1];
   }
-  return { revision, proxies, groups, rules, previous, selected, ids };
+  const draft: Draft = { revision, proxies, groups, rules, previous, selected, ids };
+  if (lines.length > 1) {
+    const names = lines.slice(1);
+    const used = new Set<string>();
+    if (parts.length !== 7 || names.length !== ids.length) {
+      throw new Error('storage');
+    }
+    for (const name of names) {
+      if (name.length === 0) {
+        continue;
+      }
+      if (used.has(name) || name.trim() !== name || !validName(name)) {
+        throw new Error('storage');
+      }
+      used.add(name);
+    }
+    if (used.size === 0) {
+      throw new Error('storage');
+    }
+    draft.names = names;
+  }
+  return draft;
 }
 
 function checkResult(draft: Draft, operation: Action, expected: number, target: number): void {
@@ -113,8 +186,9 @@ function checkResult(draft: Draft, operation: Action, expected: number, target: 
       draft.ids[draft.ids.length - 1] !== draft.revision || draft.selected === draft.revision) {
       throw new Error('storage');
     }
-  } else if (operation === Action.Select) {
-    if (draft.selected !== target || (draft.revision !== expected && draft.revision !== expected + 1)) {
+  } else if (operation === Action.Select || operation === Action.Rename) {
+    if (draft.selected !== target || (draft.revision !== expected && draft.revision !== expected + 1) ||
+      (operation === Action.Rename && !draft.names?.[draft.ids.indexOf(target)])) {
       throw new Error('storage');
     }
   } else if (operation !== Action.Read && draft.revision !== expected + 1 &&
@@ -134,8 +208,9 @@ export async function profile(directory: string, operation: Action, expected: nu
     (operation === Action.Add && expected === 0)) {
     throw new Error('storage');
   }
-  const target = operation === Action.Select ? selectionId(input) : 0;
-  if (operation === Action.Select && (!target || target > expected)) {
+  const targeted = operation === Action.Select || operation === Action.Rename;
+  const target = targeted ? targetId(input, operation === Action.Rename) : 0;
+  if (targeted && (!target || target > expected)) {
     throw new Error('storage');
   }
   let raw: string;
@@ -151,6 +226,7 @@ export async function profile(directory: string, operation: Action, expected: nu
   if (isStorageError(raw) ||
     ((operation === Action.Add || operation === Action.Import) && inputErrors.includes(raw)) ||
     (operation === Action.Preview && previewErrors.includes(raw)) ||
+    (operation === Action.Rename && raw === 'name') ||
     (operation === Action.Add && raw === 'full')) {
     throw new Error(raw);
   }
@@ -170,7 +246,8 @@ export async function previewProfile(directory: string, draft: Draft): Promise<v
   if (result.proxies !== draft.proxies || result.groups !== draft.groups || result.rules !== draft.rules ||
     result.previous !== draft.previous || result.selected !== draft.selected ||
     result.ids.length !== draft.ids.length ||
-    result.ids.some((id: number, index: number): boolean => id !== draft.ids[index])) {
+    result.ids.some((id: number, index: number): boolean => id !== draft.ids[index] ||
+      result.names?.[index] !== draft.names?.[index])) {
     throw new Error('stale');
   }
 }

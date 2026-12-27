@@ -147,7 +147,7 @@ git submodule status --recursive
 
 ### 离线解析库的独立锁
 
-[离线库](../profile/Cargo.toml)通过路径复用 `concord-config`，不属于 Concord 的 workspace。Cargo 不自动沿用上游根锁和补丁。本次直接解析独立依赖时有 37 个包的版本与上游不一致。以 `75f4014f` 的锁为基准重新解析并显式沿用 `vendor/cpufeatures` 后，独立锁 180 个条目中，除本库外的 179 项均能在上游锁中找到相同的名称、版本、来源和校验值。这不代表启用的 feature、依赖边或最终二进制相同。
+[离线库](../profile/Cargo.toml)通过路径复用 `concord-config`，不属于 Concord 的 workspace。Cargo 不自动沿用上游根锁和补丁。本次直接解析独立依赖时有 37 个包的版本与上游不一致。以 `75f4014f` 的锁为基准重新解析，显式沿用 `vendor/cpufeatures`，并将 `unicode-segmentation` 与上游对齐至 1.13.3。独立锁 181 个条目中，除本库外的 180 项均能在上游锁中找到相同的名称、版本、来源和校验值。这不代表启用的 feature、依赖边或最终二进制相同。
 
 1. 同步 gitlink 后先比较两边的 `Cargo.toml`、`Cargo.lock` 和 `[patch.crates-io]`。检查 path 依赖和补丁实际指向选定提交的源码；仅凭没有 `source` / `checksum` 不能认定目录相同。
 2. 需要更新时，在可回退的干净同步分支上，将 `concord/Cargo.lock` **复制到** `ohos/profile/Cargo.lock` 作为解析起点，不反向写入上游。执行 `cargo +1.100.0 tree --offline --manifest-path ohos/profile/Cargo.toml --depth 1` 让 Cargo 裁剪并补齐独立锁。工具链跟随目标提交；缓存不足先补齐准确版本。不要手改锁条目或直接对整仓 `cargo update`。
@@ -158,6 +158,7 @@ git submodule status --recursive
 7. [加密草稿](profile-storage.md)单独做保留数据升级。核对 `chacha20poly1305`、`getrandom`、`zeroize` 的锁与特性，以及双 ABI 桥的 `libasset_ndk.z.so` 依赖。用合成数据分别保留活动版和删除记录，检查升级后 `FCV1` 仍可恢复上一版、`FCD1` 不接纳旧文件；验证[提交失败、丢回执和丢资产](../profile/src/vault_tests.rs)。改包身份、资产别名、访问策略或磁盘格式前，必须先确认升级与降级时谁还能读旧数据，不能因查询失败而重建。若上游改变 `accepted` 写入、重放或清理方式，重新列出所有副本的读者与回收条件；更新 SDK 后还要核对最终 HAP 的权限和备份扩展。
 8. [运行目录](../profile/src/runtime.rs)与候选分开。核对 `core.init` 更换 home 的生效时机、[非提权调用的候选读取范围](../../concord/crates/platform/src/home/mod.rs)和[正文提交顺序](../../concord/crates/engine/src/engine/setup.rs)。重做 [B 已落盘但未确认的冷、暖重开试验](profile-storage.md#el4-运行目录与丢回执)：关会话不回收，旧进程持锁时拒绝第二个写者，新进程取得锁才回收；不能靠恢复 `accepted.json` 判定成功。SDK 升级还要检查页面与扩展的 EL4 路径、无降级、锁屏前已打开的文件与新打开文件。
 9. 对照[原版导出](../../lib/views/profiles/profiles.dart#L401)及命名规则，重跑[系统选择器边界](../test/profile-export.test.mjs)和[原件逐字节对比](../profile/src/store_tests.rs)。更新 SDK 后复核文件名、临时授权、取消和同名目标行为。回归[多份配置](../profile/src/collection_tests.rs)时，保留旧单份的上一版，经新增迁移后切换、重开、恢复、删除至空；确认切换与替换并发只提交一次，全库修订变化后旧导出失败。不能用届时选中的另一份、`good`、派生文件或 `accepted` 替代。
+10. [重命名](profile-storage.md#名称与上游对齐)同步时对照 `TextInputLimits.name`、`uniqueLabelFor`、`Profile` 导出名和数据库重名范围。核对中英文 `rename` / `save` ARB 键、`unicode-segmentation`、`FCI2` → `FCI3` 的读写、最大 UTF-8 字节数及 C++ / Rust 的输出空间。用带历史的单份和多份旧库测试首次命名、切换、改名、同名、旧请求拒绝和名称与正文独立恢复。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 

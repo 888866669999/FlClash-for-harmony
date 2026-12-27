@@ -26,7 +26,7 @@ struct Task {
     uint32_t expected = 0;
     int document = -1;
     std::vector<uint8_t> bytes;
-    uint8_t response[416]{};
+    uint8_t response[416 + 32 * (1 + 64 * 3)]{};
     size_t length = 0;
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
@@ -35,6 +35,8 @@ struct Task {
         if (document >= 0) close(document);
         volatile uint8_t* data = bytes.data();
         for (size_t i = 0; i < bytes.size(); ++i) data[i] = 0;
+        data = response;
+        for (size_t i = 0; i < sizeof(response); ++i) data[i] = 0;
     }
 };
 

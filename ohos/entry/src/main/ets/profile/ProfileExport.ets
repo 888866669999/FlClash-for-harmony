@@ -1,18 +1,36 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, fileUri, picker } from '@kit.CoreFileKit';
 import bridge from 'libflclash_bridge.so';
-import { isStorageError } from './ProfileStore';
+import { isStorageError, validName } from './ProfileStore';
+
+const invalidBaseName = /[<>:"|?*]/;
+const reservedBaseName = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+function exportFileName(expected: number, label: string): string {
+  if (validName(label)) {
+    const name = label.trim();
+    const lower = name.toLowerCase();
+    if (!name.startsWith('.') && !name.endsWith('.') && !invalidBaseName.test(name) && !reservedBaseName.test(name)) {
+      return lower.endsWith('.yaml') || lower.endsWith('.yml') ? name : `${name}.yaml`;
+    }
+  }
+  return `FlClash-${expected}-${Date.now()}.yaml`;
+}
 
 export async function exportProfile(context: common.UIAbilityContext, expected: number,
-  active: () => boolean, pending: () => void): Promise<boolean> {
+  active: () => boolean, pending: () => void, label: string = ''): Promise<boolean> {
   let reply: string;
   try {
     if (!Number.isInteger(expected) || expected < 1 || expected > 4294967295) {
       throw new Error('export');
     }
+    const fileName = exportFileName(expected, label);
+    const lower = fileName.toLowerCase();
+    const suffix = lower.endsWith('.yml') ? fileName.substring(fileName.length - 4) :
+      fileName.substring(fileName.length - 5);
     const options = new picker.DocumentSaveOptions();
-    options.newFileNames = [`FlClash-${expected}-${Date.now()}.yaml`];
-    options.fileSuffixChoices = ['YAML|.yaml'];
+    options.newFileNames = [fileName];
+    options.fileSuffixChoices = [`YAML|${suffix}`];
     const uris = await new picker.DocumentViewPicker(context).save(options);
     if (!active() || uris.length === 0) {
       return false;
@@ -21,8 +39,8 @@ export async function exportProfile(context: common.UIAbilityContext, expected: 
       throw new Error('export');
     }
     const selected = new fileUri.FileUri(uris[0]);
-    const name = selected.name.toLowerCase();
-    if (selected.isRemoteUri() || (!name.endsWith('.yaml') && !name.endsWith('.yml'))) {
+    const selectedName = selected.name.toLowerCase();
+    if (selected.isRemoteUri() || (!selectedName.endsWith('.yaml') && !selectedName.endsWith('.yml'))) {
       throw new Error('export');
     }
     const file = await fs.open(uris[0], fs.OpenMode.WRITE_ONLY | fs.OpenMode.NOFOLLOW | fs.OpenMode.NONBLOCK);

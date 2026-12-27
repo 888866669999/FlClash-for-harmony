@@ -1,6 +1,6 @@
 use super::super::{
     HEADER as INNER, MAX_BYTES,
-    tests::{A, B, Sandbox},
+    tests::{A, B, Sandbox, rename},
 };
 use super::*;
 use asset::platform::{Fault, with};
@@ -489,4 +489,67 @@ fn last_revision_can_still_be_read_but_cannot_wrap_on_switch_or_write() {
         assert_eq!(blocks(&s), files);
     }
     assert_eq!(s.call("import", u32::MAX, A), "4294967295:2:1:2:0:1:1,2");
+}
+
+#[test]
+fn uncertain_rename_keeps_both_indexes_and_never_rewrites_blocks() {
+    for fault in [Fault::BeforeUpdate, Fault::LostReply, Fault::LostReadback] {
+        let s = Sandbox::new();
+        s.call("import", 0, A);
+        let old = s.call("add", 1, B);
+        let files = blocks(&s);
+        let old_path = anchor(&s).slot(&s.dir()).unwrap();
+        let old_bytes = fs::read(&old_path).unwrap();
+        let label = "secret display name";
+        let uncommitted = fault == Fault::BeforeUpdate;
+        with(&s.dir(), |a| a.fault = fault);
+        assert_eq!(s.call("rename", 2, &rename(1, label)), "vault");
+        assert_eq!(fs::read(&old_path).unwrap(), old_bytes);
+        let new_path = s.dir().join(SLOTS[1]);
+        let bytes = fs::read(&new_path).unwrap();
+        assert!(!bytes.windows(label.len()).any(|w| w == label.as_bytes()));
+        with(&s.dir(), |a| a.fault = Fault::None);
+        if uncommitted {
+            assert_eq!(s.call("read", 0, &[]), old);
+            assert!(!new_path.exists());
+        } else {
+            let named = format!("3:2:1:2:0:1:1,2\n{label}\n");
+            assert_eq!(s.call("read", 0, &[]), named);
+            assert!(!old_path.exists());
+            assert_eq!(s.call("rename", 3, &rename(1, label)), named);
+            assert_eq!(fs::read(&new_path).unwrap(), bytes);
+        }
+        assert_eq!(blocks(&s), files);
+    }
+}
+
+#[test]
+fn even_authenticated_names_require_valid_padding_utf8_and_distinct_labels() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    s.call("add", 1, B);
+    let good = s.call("rename", 2, &rename(1, "Office"));
+    let key = anchor(&s);
+    let slot = key.slot(&s.dir()).unwrap();
+    let index = fs::read(&slot).unwrap();
+    let saved = key.unseal(&slot, MAX_FILE).unwrap();
+    let first = 12 + 20 + RECORD_SIZE;
+    let second = first + name::BYTES + 20 + RECORD_SIZE;
+    assert_eq!(&saved[..4], b"FCI3");
+    for (offset, text) in [
+        (first, &[0u8; 6][..]),
+        (first, b"\xff"),
+        (first, b"\n"),
+        (first + 7, b"x"),
+        (second, b"Office"),
+        (second, &[b'x'; 65]),
+    ] {
+        let mut data = saved.clone();
+        data[offset..offset + text.len()].copy_from_slice(text);
+        fs::write(&slot, key.seal(data).unwrap()).unwrap();
+        assert_eq!(s.call("read", 0, &[]), "corrupt");
+        assert_eq!(s.call("rename", 3, &rename(1, "New")), "corrupt");
+    }
+    fs::write(slot, index).unwrap();
+    assert_eq!(s.call("read", 0, &[]), good);
 }
