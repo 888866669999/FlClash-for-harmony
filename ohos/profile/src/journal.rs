@@ -220,13 +220,18 @@ pub(crate) fn request(
     let mut engine = ENGINE.lock().map_err(|_| Failure::Storage)?;
     if op == "open" && digest.is_none() && engine.active.is_none() {
         let trial = Trial::open(root, owner, revision)?;
+        let baseline = match (trial.record.good, trial.record.pending) {
+            (0, 0 | 1) => "stage",
+            (1, 0) => "restore",
+            (1, 2) => "recover",
+            _ => return Err(Failure::Corrupt),
+        };
         match &engine.runtime {
             Some(runtime) => runtime.check(root)?,
             None => engine.runtime = Some(RuntimeHome::acquire(root)?),
         }
-        let good = trial.record.good;
         engine.active = Some(trial);
-        return Ok(good.to_string());
+        return Ok(baseline.into());
     }
     let trial = engine.active.as_mut().ok_or(Failure::Stale)?;
     if trial.handoff.owner != owner || trial.directory.parent() != Some(root) {

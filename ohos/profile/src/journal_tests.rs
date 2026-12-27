@@ -99,12 +99,15 @@ fn no_cross_process_or_stale_owner_access() {
     assert!(call("open", 1, OTHER.as_bytes()).is_err());
     assert!(call("open", 2, token).is_err());
     assert!(!root.0.join("profile-trial").exists());
-    assert_eq!(call("open", 1, token).unwrap(), "0");
+    assert_eq!(call("open", 1, token).unwrap(), "stage");
     assert!(call("prepare", 0, OTHER.as_bytes()).is_err());
     assert!(call("open", 1, token).is_err());
     assert!(call("stage", 257, token).is_err());
     assert!(call("close", 0, OTHER.as_bytes()).is_err());
     let digest = call("stage", 1, token).unwrap();
+    assert_eq!(call("close", 0, token).unwrap(), "ok");
+    assert_eq!(call("open", 1, token).unwrap(), "stage");
+    assert_eq!(call("stage", 1, token).unwrap(), digest);
     assert_eq!(
         call("confirm", 1, format!("{OWNER}:{digest}").as_bytes()).unwrap(),
         "ok"
@@ -116,10 +119,26 @@ fn no_cross_process_or_stale_owner_access() {
     fs::write(&marker, b"still in use").unwrap();
     assert_eq!(call("verify", 1, token).unwrap(), "ok");
     assert!(RuntimeHome::acquire(&root.0).is_err());
-    assert_eq!(call("open", 1, token).unwrap(), "1");
+    assert_eq!(call("open", 1, token).unwrap(), "restore");
     assert_eq!(fs::read(marker).unwrap(), b"still in use");
     assert_eq!(call("close", 0, token).unwrap(), "ok");
-    assert_eq!(root.trial().record.good, 1);
+    let mut t = root.trial();
+    t.advance("restore", 1, None).unwrap();
+    t.advance("confirm", 1, Some(&digest)).unwrap();
+    t.advance("stage", 2, None).unwrap();
+    drop(t);
+    assert_eq!(call("open", 1, token).unwrap(), "recover");
+    assert!(call("stage", 2, token).is_err());
+    assert_eq!(call("restore", 1, token).unwrap(), digest);
+    assert_eq!(call("close", 0, token).unwrap(), "ok");
+    assert!(call("verify", 1, token).is_err());
+    Record {
+        good: 0,
+        pending: 2,
+    }
+    .write(&root.0.join("profile-trial"))
+    .unwrap();
+    assert_eq!(call("open", 1, token), Err(Failure::Corrupt));
 }
 
 #[test]
@@ -230,7 +249,7 @@ fn process_handoff_releases_both_locks_on_exit_without_close() {
                 assert!(root.join("profile-runtime/trial/live").is_file());
             }
             "lost" => {
-                assert_eq!(call("open", 1).unwrap(), "0");
+                assert_eq!(call("open", 1).unwrap(), "stage");
                 let home = root.join("profile-runtime/trial");
                 assert!(!home.join("live").exists());
                 fs::create_dir(home.join("accepted")).unwrap();

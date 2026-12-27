@@ -41,7 +41,7 @@ function resultFor(method, pass) {
   }
 }
 
-function setup({ lab = true, good = '0', request = randomUUID(), revision = draftRevision, journal, rpc, close } = {}) {
+function setup({ lab = true, baseline = 'stage', request = randomUUID(), revision = draftRevision, journal, rpc, close } = {}) {
   const trace = [], calls = [], entries = [], logs = [];
   let active = true, pass = 0;
   const bridge = {
@@ -51,7 +51,7 @@ function setup({ lab = true, good = '0', request = randomUUID(), revision = draf
       entries.push({ dir, op, rev, input });
       const reply = await journal?.(op, rev, pass);
       if (reply !== undefined) return reply;
-      if (op === 'open') return good;
+      if (op === 'open') return baseline;
       if (op === 'stage' || op === 'restore') return rev === 1 ? A : B;
       return 'ok';
     },
@@ -84,19 +84,19 @@ function setup({ lab = true, good = '0', request = randomUUID(), revision = draf
   return { run, request, revision, config, trace, calls, entries, logs, cancel: () => { active = false; } };
 }
 
-for (const good of ['0', '1']) {
-  test(`good=${good}: verify A before B, veto B, reapply the same A before closing`, async () => {
-    const x = setup({ good });
+for (const baseline of ['stage', 'restore', 'recover']) {
+  test(`${baseline}: verify A before B, veto B, reapply the same A before closing`, async () => {
+    const x = setup({ baseline });
     await x.run();
     assert.deepEqual(x.trace, [
-      'connect', 'core.hello', `open:${x.revision}`, 'core.init', good === '1' ? 'restore:1' : 'stage:1',
+      'connect', 'core.hello', `open:${x.revision}`, 'core.init', baseline === 'stage' ? 'stage:1' : 'restore:1',
       ...checks, 'confirm:1', 'stage:2', ...checks, 'restore:1', ...checks, 'confirm:1', 'disconnect', 'close:0',
     ]);
     const ticket = x.entries[0].input;
     assert.equal(ticket, x.request);
     assert.equal(ticket.length, 36);
     assert.deepEqual(x.entries.map(({ op, rev }) => `${op}:${rev}`), [
-      `open:${x.revision}`, good === '1' ? 'restore:1' : 'stage:1', 'confirm:1', 'stage:2',
+      `open:${x.revision}`, baseline === 'stage' ? 'stage:1' : 'restore:1', 'confirm:1', 'stage:2',
       'restore:1', 'confirm:1', 'close:0',
     ]);
     assert.equal(x.entries.filter(({ rev }) => rev === x.revision).length, 1);
@@ -113,13 +113,20 @@ for (const good of ['0', '1']) {
       }));
     }
     assert.deepEqual(x.logs.map(log => log[2]),
-      ['trial.handoff', 'trial.baseline', 'trial.veto', 'trial.restored']);
+      ['trial.handoff', baseline === 'recover' ? 'trial.recovered' : 'trial.baseline', 'trial.veto', 'trial.restored']);
     assert(!JSON.stringify(x.logs).includes(ticket));
     assert(!JSON.stringify(x.logs).includes(String(x.revision)));
     x.config.claimEngine();
     x.config.releaseEngine();
   });
 }
+
+test('a pending B is not recovered until A is checked and confirmed', async () => {
+  const x = setup({ baseline: 'recover', journal(op) { if (op === 'confirm') return 'stale'; } });
+  await assert.rejects(x.run(), /trial failed/);
+  assert.deepEqual(x.trace.slice(4), ['restore:1', ...checks, 'confirm:1', 'disconnect', 'close:0']);
+  assert(!x.logs.some(log => log[2] === 'trial.recovered'));
+});
 
 for (const [condition, fail, attemptsClose] of [
   ['expired draft', () => { throw new Error('private data'); }, false],
@@ -222,7 +229,7 @@ for (const failure of ['late receipt', 'transport', 'cancel']) {
 for (const failure of ['missing method', 'busy', 'unknown journal', 'stale journal', 'bad hash', 'A confirm']) {
   test(`reject before staging B: ${failure}`, async () => {
     const x = setup({
-      good: failure === 'unknown journal' ? '2' : '1',
+      baseline: failure === 'unknown journal' ? '2' : 'restore',
       rpc(method, pass, { result }) {
         if (method !== 'core.hello') return;
         if (failure === 'missing method') result.methods = result.methods.filter(m => m !== 'proxy.groups');

@@ -85,10 +85,10 @@ export class ApplyTransaction {
     }
   }
 
-  private async exercise(client: CoreClient, root: string, recover: boolean): Promise<void> {
-    const original = await this.apply(client, root, 1, recover);
+  private async exercise(client: CoreClient, root: string, baseline: string): Promise<void> {
+    const original = await this.apply(client, root, 1, baseline !== 'stage');
     await this.confirm(root, 1, original);
-    hilog.info(0, 'CoreProbe', 'trial.baseline');
+    hilog.info(0, 'CoreProbe', baseline === 'recover' ? 'trial.recovered' : 'trial.baseline');
     let failedAt = '';
     try {
       await this.apply(client, root, 2, false, original);
@@ -127,15 +127,15 @@ export class ApplyTransaction {
         throw new Error('Engine is not idle');
       }
       this.enter('journal');
-      const good = await this.journal(root, 'open', revision);
+      const baseline = await this.journal(root, 'open', revision);
       opened = true;
-      if (good !== '0' && good !== '1') {
+      if (baseline !== 'stage' && baseline !== 'restore' && baseline !== 'recover') {
         throw new Error('Invalid journal');
       }
       hilog.info(0, 'CoreProbe', 'trial.handoff');
       this.enter('init');
       await initialize(client, root + '/profile-runtime/trial');
-      await this.exercise(client, root, good === '1');
+      await this.exercise(client, root, baseline);
     } catch {
       hilog.error(0, 'CoreProbe', 'trial.failed.%{public}s', this.stage);
       throw new Error('Configuration trial failed');
