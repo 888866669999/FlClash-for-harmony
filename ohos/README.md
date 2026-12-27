@@ -7,17 +7,17 @@
 
 | 构建 | 同意声明后的入口 | 本轮验证范围 |
 | --- | --- | --- |
-| x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 平板模拟器实测文件选择、导入、恢复和删除。 |
-| ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | 已构建，未在设备上运行。下文的 MatePad 一次性检查是历史记录。 |
+| x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
+| ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
 | x86_64 `-ServiceLab` | 诊断及「测试本机隧道 60 秒」等实验入口 | 仅用于复现启动无回应、取消与超时。独立测试包另验控制通道和进程内核心收发。 |
 
-均为未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
+构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
 
 ## 四轮路线与调研
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 已实现限时本机测试，系统联调待验。R2 已实现离线草稿与单步恢复，尚未生成或应用受限配置。R3 验证受限出站，R4 对齐原生客户端并演练上游同步。Flutter 迁移只作为独立对照方案。
+R1 已实现限时本机测试，60 秒持有仍待真机联调。R2 已实现离线草稿与单步恢复，尚未生成或应用受限配置。R3 验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -83,10 +83,31 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 3. [资源准备](prepare.mjs)核对客户端版本，从 [声明版本](../lib/common/constant.dart)和[中英文 ARB](../arb/) 生成声明，
    复制图标及选定架构的库。生成文件不入库；换架构会移除 `entry/libs` 中另一架构的这两份库，不删除已输出的 HAP。
 4. ohpm 解析本地类型依赖，Hvigor 编译并打包 debug HAP，再执行 CodeLinter。脚本拒绝非空签名配置，校验包内版本、
-   [入口、扩展和权限](entry/src/main/module.json5)、资源、两份库的路径和 SHA-256，全部通过后复制产物并打印摘要。
+   [入口、扩展和权限](entry/src/main/module.json5)、资源、两份库的路径和 SHA-256。另对照 `pack.info` 和 `module.json` 的设备类型，
+   检查窗口模式、最小尺寸、旋转、挖孔避让和[跟随系统字号](AppScope/resources/base/profile/configuration.json)，全部通过后复制产物并打印摘要。
 
 [上游构建计划](../concord/crates/tsnet/build_plan.rs)排除了 OHOS 目标的 Tailscale 库。当前也不提供按 UID 识别进程、
 桌面系统代理或特权服务。产品界面应按实际能力开放选项。
+
+## 手机、平板与 PC 的窗口适配
+
+[入口清单](entry/src/main/module.json5)声明 `phone`、`tablet`、`2in1` 和全屏、分屏、悬浮窗，最小窗口 320 × 240 vp。
+沿用系统标题栏和安全区，自动旋转遵循系统限制。参考华为[自由多窗适配指南](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/application-adaptation-freeform-window)。
+
+- [诊断](entry/src/main/ets/pages/ProbeView.ets)与[本地配置](entry/src/main/ets/pages/ProfileView.ets)共用一个[自适应布局](entry/src/main/ets/pages/Workspace.ets)。按可用宽度而非设备型号排版：扣掉左右各 20 vp 后，网格不足 680 vp 时上下排列，否则左侧显示摘要、右侧操作，达到 840 vp 时增大列距。内容最宽 1000 vp。可用高度不足 360 vp 时压缩间距，整页仍可滚动。拖动窗口只重排，不重新发起诊断或读取草稿。
+- [声明与复述](entry/src/main/ets/pages/Index.ets)保持单列，正文最宽 720 vp。输入区随键盘和光标避让，提示与操作留在滚动区外。系统返回或 Esc 优先取消删除确认；[翻页按键](entry/src/main/ets/pages/ScrollKeys.ets)只处理非编辑页上不带修饰键的 Page Up、Page Down、Home 和 End。
+
+### 窗口复测矩阵（API 26）
+
+表中尺寸为实际测到的窗口外框或全屏分辨率，单位 **px**，包含系统占用区域。断点单位为 **vp**。同一台 MatePad 在普通全屏和自由窗下的密度分别为 2.5 和 2.125，不能按固定像素或屏幕分辨率切换布局。
+
+| 环境 | 操作与通过条件 | 本次观察 |
+| --- | --- | --- |
+| MatePad 真机 · 深色中文 · ARM64 | 完成一次系统隧道检查，再在同一窗口中连续缩放、最大化和还原；确认结果不丢失，返回后无活动隧道。 | 全屏 2800 × 1840。自由窗从 1644 × 1233 拖至 1810 × 1096、807 × 1370；1525 × 1150 单列、1530 × 1150 双列。最小 680 × 510，标题栏占 79；滚动或按 End 能进入声明、读至第十节，也能进入本地配置找到导入按钮。 |
+| 手机模拟器 · 浅色中英文 · x86_64 | 弹出软键盘，分别输入错误和完整复述，竖→横→竖后检查输入、按钮和确认结果。导入合成 YAML，在删除确认中旋转，用系统返回和 Esc 分别取消。 | 1280 × 2832 与 2832 × 1280 间重排。特大字号下 195 字符的英文复述完整，操作按钮高 48 vp，未被键盘覆盖。中文草稿的 2 个节点、1 个组、3 条规则和确认状态跨旋转保留；确认删除后外部原件不变。 |
+| PC 模拟器 · 浅色中文 · x86_64 `2in1` | 复述中拖至最小窗再确认，导入同一合成文件。宽窄往返时检查统计与删除确认；用 Tab、Enter、Esc 导航，翻页或移动插入点。 | 在 3120 × 2080 屏幕上从 2090 × 1394 缩至 608 × 456；1366 × 920 单列、1368 × 920 双列，2200 × 723 可用。刚启动、按钮获焦、声明返回后均能翻页，复述框内 Home / End 仍移动光标。 |
+
+MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测时，核心回显、系统选路、套接字保护与本机代理双向收发均通过；进入本地配置再返回，诊断结果仍在。退出后未见残留 TUN，已恢复原有的自由多窗设置。没有在真机上导入订阅或访问远端节点。模拟器仅验证界面、输入和离线文件操作，不能替代设备 VPN 测试。分屏已声明，尚未实际验证。
 
 ## R2 本地配置：只保存草稿
 
@@ -176,9 +197,9 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 | 同一模拟器 · 独立临时测试包 | 仅声明 `INTERNET`，没有 VPN 扩展；使用与实验包相同的两份原生库。同进程监听、重复锁拒绝和关闭重绑 10/10，超时约 1.5 秒；同 UID 的 Ark 父子进程交换 10/10。Concord 进程内 ICMP 回显和状态监控各 10/10，取消或故障回收 10/10；未确认清理的端点关闭后，重新绑定及判定不存在均被拒绝。 |
 
 模拟器 shell 中独立程序的本地监听和套接字对发送曾返回 `EACCES`，应用沙箱没有复现。独立测试包不是仓库构建目标；
-它证明了该沙箱内的通信和引擎行为，**不证明 UI 与 VPN 扩展共享路径、UID 或可持续运行**。本轮没有使用真机、订阅或外网代理。
+它证明了该沙箱内的通信和引擎行为，**不证明 UI 与 VPN 扩展共享路径、UID 或可持续运行**。该轮实验没有使用真机、订阅或外网代理。
 
-### 系统 VPN：模拟器不支持，设备未测
+### R1 的 60 秒持有：模拟器不支持系统 VPN，真机未测
 
 API 26 的 `canIUse` 返回真，但系统连接 `com.huawei.hmos.vpndialog` 失败（`2097152`），启动 Promise 在观察期内没有完成。详见[系统限制](research/network-and-references.md)。不能用普通应用沙箱、切换模拟器镜像或构建成功代替 VPN 验收。
 
@@ -221,7 +242,8 @@ API 26 的 `canIUse` 返回真，但系统连接 `com.huawei.hmos.vpndialog` 失
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、YAML 边界、并发和损坏恢复保护。以下命令不含独立沙箱与原生替身实验。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、YAML 边界、并发和损坏恢复保护。
+另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell
 $env:HARMONY_CLI_HOME = $cli
@@ -233,8 +255,8 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
 
 ### 1. 补齐设备验收与进程生命周期
 
-1. 使用与 `org.flclash.harmony.dev` 和测试设备匹配的调试签名，签名材料留在仓库外。补验手机、模拟器、英文、
-   明暗模式、输入法、大字体与重启后的声明状态。未同意当前版本或未主动发起测试时，不应启动核心或触发 VPN 授权。
+1. 使用与 `org.flclash.harmony.dev` 和测试设备匹配的调试签名，签名材料留在仓库外。补验手机和 PC 实机、分屏、折叠态、
+   不同输入法、辅助功能放大、明暗切换、重启后的声明状态及 120 Hz 拖窗帧耗时。未同意当前版本或未主动发起测试时，不应启动核心或触发 VPN 授权。
 2. 由设备使用者处理系统弹窗。按 [VPN 扩展指南](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/network/net-vpnExtension.md)
    补验首次允许、拒绝、取消、超时和撤权，核实停止后扩展实际退出。已授权连续检查的结果不能替代这些场景。
 3. 验证 UI 重建、扩展进程复用和回收行为。早期一次性实机检查只观察到扩展每次新建，不能据此假设系统总是新建进程。

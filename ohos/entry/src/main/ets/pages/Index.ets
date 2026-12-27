@@ -1,10 +1,12 @@
 import { common } from '@kit.AbilityKit';
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe } from '../diagnostic/CoreProbe';
 import { compareStatement, hasConsent, Match, saveConsent } from './Consent';
 import { ProfileView } from './ProfileView';
 import { ProbeView } from './ProbeView';
+import { scrollByKey } from './ScrollKeys';
 import { terms } from './Terms';
 
 enum Page {
@@ -23,12 +25,17 @@ const home = bridge.emulatorBuild && !bridge.serviceLab ? Page.Profiles : Page.P
 @ComponentV2
 struct Index {
   private readonly context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+  private readonly termsScroller: Scroller = new Scroller();
+  private readonly probeScroller: Scroller = new Scroller();
+  private readonly profileScroller: Scroller = new Scroller();
   @Local page: Page = Page.Loading;
   @Local input: string = '';
   @Local matching: Match = Match.Partial;
   @Local saving: boolean = false;
+  @Local confirmDelete: boolean = false;
 
   aboutToAppear(): void {
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE_WITH_CARET);
     this.load();
   }
 
@@ -85,6 +92,10 @@ struct Index {
       this.page = Page.Terms;
       return true;
     }
+    if (this.page === Page.Profiles && this.confirmDelete) {
+      this.confirmDelete = false;
+      return true;
+    }
     if (this.page === Page.Review || (this.page === Page.Profiles && home !== Page.Profiles)) {
       this.page = home;
       return true;
@@ -99,6 +110,10 @@ struct Index {
   restatement() {
     Scroll() {
       Column({ space: 18 }) {
+        Text($r('app.string.disclaimerRestateTitle'))
+          .fontSize(24)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.primary_text'))
         Text($r('app.string.disclaimerRestateTip'))
           .fontSize(16)
           .lineHeight(24)
@@ -112,34 +127,37 @@ struct Index {
         TextArea({ text: this.input, placeholder: $r('app.string.disclaimerRestateHint') })
           .fontSize(16)
           .enablePreviewText(true)
-          .constraintSize({ minHeight: 128 })
+          .constraintSize({ minHeight: 112, maxHeight: 192 })
           .enabled(!this.saving)
           .onChange((value: string, preview?: PreviewText) => {
             this.input = value;
             this.matching = compareStatement(value, this.statement(), !!preview?.value);
           })
-        if (this.matching === Match.Mismatch) {
-          Text($r('app.string.disclaimerRestateMismatch'))
-            .fontSize(15)
-            .fontColor($r('app.color.failure'))
-        }
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
-      .padding({ top: 12, bottom: 24 })
+      .padding({ left: 16, right: 16, top: 20, bottom: 12 })
     }
     .align(Alignment.Top)
     .height('100%')
+    .keyboardShortcut(FunctionKey.ESC, [], () => this.onBackPress())
   }
 
   @Builder
   actions() {
     Row({ space: 12 }) {
       if (this.page === Page.Review) {
-        Button($r('app.string.back')).layoutWeight(1).height(48).onClick(() => this.onBackPress())
+        Button($r('app.string.back'))
+          .layoutWeight(1)
+          .height(48)
+          .backgroundColor($r('app.color.accent'))
+          .fontColor($r('app.color.on_accent'))
+          .keyboardShortcut(FunctionKey.ESC, [])
+          .onClick(() => this.onBackPress())
       } else {
         Button(this.page === Page.Restate ? $r('app.string.cancel') : $r('app.string.exit'))
           .buttonStyle(ButtonStyleMode.NORMAL)
+          .fontColor($r('app.color.accent'))
           .layoutWeight(1)
           .height(48)
           .onClick(() => {
@@ -166,7 +184,8 @@ struct Index {
       }
     }
     .enabled(!this.saving)
-    .padding({ top: 12, bottom: 16 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 12 })
+    .constraintSize({ maxWidth: 512 })
     .width('100%')
   }
 
@@ -175,51 +194,72 @@ struct Index {
       if (this.page === Page.Loading) {
         LoadingProgress().size({ width: 32, height: 32 }).color($r('app.color.accent'))
       } else if (this.page === Page.Error) {
-        Text($r('app.string.consent_error')).fontColor($r('app.color.failure')).margin(16)
-        Button($r('app.string.retry')).onClick(() => this.load())
+        Scroll() {
+          Column({ space: 16 }) {
+            Text($r('app.string.consent_error')).fontColor($r('app.color.failure'))
+            Button($r('app.string.retry')).onClick(() => this.load())
+          }
+          .padding(16)
+        }
       } else if (this.page === Page.Probe) {
         ProbeView({
+          scroller: this.probeScroller,
           bundle: this.context.applicationInfo.name, filesDir: this.context.filesDir,
           review: () => { this.page = Page.Review; },
           profiles: () => { this.page = Page.Profiles; }
         })
-          .constraintSize({ maxWidth: 520 })
-          .width('100%')
-          .padding({ left: 24, right: 24 })
       } else if (this.page === Page.Profiles) {
         ProfileView({
+          scroller: this.profileScroller,
           standalone: home === Page.Profiles,
-          navigate: () => { this.page = home === Page.Profiles ? Page.Review : home; },
+          confirmDelete: this.confirmDelete!!,
+          navigate: () => {
+            if (home === Page.Profiles) {
+              this.page = Page.Review;
+            } else {
+              this.onBackPress();
+            }
+          },
           pending: (busy: boolean) => { this.saving = busy; }
         })
-          .constraintSize({ maxWidth: 520 })
-          .width('100%')
-          .padding({ left: 24, right: 24 })
+        .keyboardShortcut(FunctionKey.ESC, [], () => this.onBackPress())
       } else {
         Column() {
-          Text(this.page === Page.Restate ? $r('app.string.disclaimerRestateTitle') : $r('app.string.disclaimer'))
-            .fontSize(23)
-            .fontWeight(FontWeight.Bold)
-            .width('100%')
-            .fontColor($r('app.color.primary_text'))
-            .padding({ top: 18, bottom: 12 })
           Stack() {
             if (this.page === Page.Restate) {
               this.restatement()
             } else {
-              terms()
+              terms(this.termsScroller)
             }
           }
           .layoutWeight(1)
           .width('100%')
+          if (this.page === Page.Restate && this.matching === Match.Mismatch) {
+            Text($r('app.string.disclaimerRestateMismatch'))
+              .fontSize(15)
+              .fontColor($r('app.color.failure'))
+              .padding({ left: 16, right: 16, top: 4 })
+          }
           this.actions()
         }
         .height('100%')
         .constraintSize({ maxWidth: 752 })
         .width('100%')
-        .padding({ left: 16, right: 16 })
       }
     }
+    .onKeyEvent((event: KeyEvent): boolean => {
+      switch (this.page) {
+        case Page.Probe:
+          return scrollByKey(this.probeScroller, event);
+        case Page.Profiles:
+          return scrollByKey(this.profileScroller, event);
+        case Page.Terms:
+        case Page.Review:
+          return scrollByKey(this.termsScroller, event);
+        default:
+          return false;
+      }
+    })
     .justifyContent(FlexAlign.Center)
     .width('100%')
     .height('100%')

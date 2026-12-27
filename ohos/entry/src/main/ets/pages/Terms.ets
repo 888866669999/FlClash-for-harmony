@@ -31,9 +31,13 @@ function section(index: number, title: Resource, content: Resource) {
 }
 
 @Builder
-export function terms() {
-  Scroll() {
+export function terms(scroller: Scroller) {
+  Scroll(scroller) {
     Column({ space: 24 }) {
+      Text($r('app.string.disclaimer'))
+        .fontSize(24)
+        .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.primary_text'))
       Text($r('app.string.disclaimerDesc'))
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
@@ -51,7 +55,7 @@ export function terms() {
       section(10, $r('app.string.disclaimerAcceptTitle'), $r('app.string.disclaimerAcceptContent'))
     }
     .width('100%')
-    .padding({ top: 12, bottom: 24 })
+    .padding({ left: 16, right: 16, top: 20, bottom: 24 })
     .alignItems(HorizontalAlign.Start)
   }
   .scrollBar(BarState.Auto)

@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import { pickProfile } from '../profile/ProfileImport';
 import { Action, Draft, profile } from '../profile/ProfileStore';
+import { brand, Destination, Workspace } from './Workspace';
 
 function failure(code: string): Resource {
   switch (code) {
@@ -35,7 +37,10 @@ struct Metric {
   build() {
     Column({ space: 4 }) {
       Text(this.value.toString())
-        .fontSize(27)
+        .maxLines(1)
+        .minFontSize(16)
+        .maxFontSize(27)
+        .width('100%')
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.primary_text'))
       Text(this.label)
@@ -49,13 +54,15 @@ struct Metric {
 
 @ComponentV2
 export struct ProfileView {
+  @Require @Param scroller: Scroller;
   private readonly context = this.getUIContext().getHostContext() as common.UIAbilityContext;
   @Require @Param standalone: boolean;
+  @Require @Param confirmDelete: boolean;
+  @Event $confirmDelete: (confirm: boolean) => void = () => {};
   @Event navigate: () => void = () => {};
   @Event pending: (busy: boolean) => void = () => {};
   @Local draft?: Draft;
   @Local busy: boolean = false;
-  @Local confirmDelete: boolean = false;
   @Local error: string = '';
   @Local unchanged: boolean = false;
   private visible: boolean = false;
@@ -76,7 +83,7 @@ export struct ProfileView {
     this.busy = true;
     this.error = '';
     this.unchanged = false;
-    this.confirmDelete = false;
+    this.$confirmDelete(false);
     const expected = this.draft?.revision ?? 0;
     try {
       let input: ArrayBuffer | undefined;
@@ -107,25 +114,84 @@ export struct ProfileView {
     }
   }
 
-  @Builder
-  actions() {
-    if (this.confirmDelete) {
+  @LocalBuilder
+  summary() {
+    if (this.standalone) {
+      brand()
+    } else {
+      Button({ type: ButtonType.Capsule }) {
+        Row({ space: 6 }) {
+          SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(18).fontColor([$r('app.color.accent')])
+          Text($r('app.string.back')).fontSize(16).fontColor($r('app.color.accent'))
+        }
+      }
+      .buttonStyle(ButtonStyleMode.TEXTUAL)
+      .constraintSize({ minWidth: 72, minHeight: 48 })
+      .accessibilityText($r('app.string.back'))
+      .enabled(!this.busy)
+      .onClick(() => this.navigate())
+    }
+    Text($r('app.string.profile_title'))
+      .fontSize(30)
+      .fontWeight(FontWeight.Bold)
+      .fontColor($r('app.color.primary_text'))
+    if (this.draft && this.draft.proxies) {
+      Text($r('app.string.profile_pending', this.draft.revision.toString()))
+        .fontSize(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.primary_text'))
+      Row({ space: 8 }) {
+        Metric({ label: $r('app.string.profile_proxies'), value: this.draft.proxies }).layoutWeight(1)
+        Metric({ label: $r('app.string.profile_groups'), value: this.draft.groups }).layoutWeight(1)
+        Metric({ label: $r('app.string.profile_rules'), value: this.draft.rules }).layoutWeight(1)
+      }
+      .width('100%')
+    } else if (this.draft) {
+      Text($r('app.string.profile_empty'))
+        .fontSize(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.primary_text'))
+    }
+  }
+
+  @LocalBuilder
+  controls() {
+    Text(this.standalone ? $r('app.string.profile_emulator') : $r('app.string.profile_hint'))
+      .fontSize(16)
+      .lineSpacing(LengthMetrics.vp(5))
+      .fontColor($r('app.color.secondary_text'))
+      .width('100%')
+    if (this.draft?.proxies) {
+      Text($r('app.string.profile_retention'))
+        .fontSize(15)
+        .lineSpacing(LengthMetrics.vp(4))
+        .fontColor($r('app.color.secondary_text'))
+        .width('100%')
+    }
+    if (this.error) {
+      Text(failure(this.error)).fontSize(15).lineHeight(23).fontColor($r('app.color.failure'))
+    } else if (this.unchanged) {
+      Text($r('app.string.profile_unchanged')).fontSize(15).fontColor($r('app.color.secondary_text'))
+    }
+    if (this.busy) {
+      LoadingProgress().size({ width: 32, height: 32 }).color($r('app.color.accent'))
+    } else if (this.confirmDelete) {
       Text($r('app.string.profile_confirm'))
         .fontSize(16)
         .fontColor($r('app.color.primary_text'))
-      Row({ space: 12 }) {
-        Button($r('app.string.cancel'))
-          .buttonStyle(ButtonStyleMode.NORMAL)
-          .layoutWeight(1)
-          .height(48)
-          .onClick(() => { this.confirmDelete = false; })
-        Button($r('app.string.profile_delete'))
-          .backgroundColor($r('app.color.failure'))
-          .fontColor($r('app.color.on_accent'))
-          .layoutWeight(1)
-          .height(48)
-          .onClick(() => this.run(Action.Delete))
-      }
+        .width('100%')
+      Button($r('app.string.cancel'))
+        .fontColor($r('app.color.accent'))
+        .buttonStyle(ButtonStyleMode.NORMAL)
+        .width('100%')
+        .height(48)
+        .onClick(() => { this.$confirmDelete(false); })
+      Button($r('app.string.profile_delete'))
+        .backgroundColor($r('app.color.failure'))
+        .fontColor($r('app.color.on_accent'))
+        .width('100%')
+        .height(48)
+        .onClick(() => this.run(Action.Delete))
     } else if (this.draft) {
       Button(this.draft.proxies ? $r('app.string.profile_replace') : $r('app.string.profile_import'))
         .width('100%')
@@ -143,85 +209,21 @@ export struct ProfileView {
       }
       if (this.draft.proxies) {
         Button($r('app.string.profile_delete'))
+          .constraintSize({ minHeight: 48 })
           .buttonStyle(ButtonStyleMode.TEXTUAL)
           .fontColor($r('app.color.failure'))
-          .onClick(() => { this.confirmDelete = true; })
+          .onClick(() => { this.$confirmDelete(true); })
       }
     } else {
       Button($r('app.string.retry')).width('100%').height(48).onClick(() => this.run(Action.Read))
     }
+    if (this.standalone) {
+      Destination({ label: $r('app.string.disclaimer'), symbol: $r('sys.symbol.doc_text'), open: this.navigate })
+        .enabled(!this.busy && !this.confirmDelete)
+    }
   }
 
   build() {
-    Scroll() {
-      Column({ space: 20 }) {
-        Row({ space: 12 }) {
-          if (this.standalone) {
-            Image($r('app.media.glyph'))
-              .size({ width: 40, height: 40 })
-              .objectFit(ImageFit.Contain)
-              .accessibilityLevel('no')
-            Text($r('app.string.app_name'))
-              .fontSize(18)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.primary_text'))
-              .layoutWeight(1)
-          }
-          Button(this.standalone ? $r('app.string.disclaimer') : $r('app.string.back'))
-            .buttonStyle(ButtonStyleMode.TEXTUAL)
-            .fontColor($r('app.color.accent'))
-            .enabled(!this.busy)
-            .onClick(() => this.navigate())
-        }
-        .width('100%')
-        Text($r('app.string.profile_title'))
-          .fontSize(28)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.primary_text'))
-        Text(this.standalone ? $r('app.string.profile_emulator') : $r('app.string.profile_hint'))
-          .fontSize(16)
-          .lineHeight(25)
-          .fontColor($r('app.color.secondary_text'))
-        if (this.draft && this.draft.proxies) {
-          Text($r('app.string.profile_pending', this.draft.revision.toString()))
-            .fontSize(18)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.primary_text'))
-          Row({ space: 8 }) {
-            Metric({ label: $r('app.string.profile_proxies'), value: this.draft.proxies }).layoutWeight(1)
-            Metric({ label: $r('app.string.profile_groups'), value: this.draft.groups }).layoutWeight(1)
-            Metric({ label: $r('app.string.profile_rules'), value: this.draft.rules }).layoutWeight(1)
-          }
-          .width('100%')
-          Text($r('app.string.profile_retention'))
-            .fontSize(15)
-            .lineHeight(23)
-            .fontColor($r('app.color.secondary_text'))
-        } else if (this.draft) {
-          Text($r('app.string.profile_empty'))
-            .fontSize(18)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.primary_text'))
-        }
-        if (this.error) {
-          Text(failure(this.error)).fontSize(15).lineHeight(23).fontColor($r('app.color.failure'))
-        } else if (this.unchanged) {
-          Text($r('app.string.profile_unchanged')).fontSize(15).fontColor($r('app.color.secondary_text'))
-        }
-        if (this.busy) {
-          LoadingProgress().size({ width: 32, height: 32 }).color($r('app.color.accent'))
-        } else {
-          Column({ space: 12 }) {
-            this.actions()
-          }
-          .width('100%')
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%')
-      .padding({ top: 24, bottom: 32 })
-    }
-    .height('100%')
-    .align(Alignment.Top)
+    Workspace({ scroller: this.scroller, summary: this.summary, controls: this.controls })
   }
 }

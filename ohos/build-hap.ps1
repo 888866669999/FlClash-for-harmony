@@ -49,6 +49,18 @@ function Test-DeveloperHap($path) {
             $module.requestPermissions[0].name -cne 'ohos.permission.INTERNET') {
             throw 'Unexpected Developer HAP manifest.'
         }
+        $ability = $module.abilities[0]
+        $configuration = Read-Entry $archive 'resources/base/profile/configuration.json'
+        if ((($module.deviceTypes | Sort-Object) -join ',') -cne '2in1,phone,tablet' -or
+            (($pack.summary.modules[0].deviceType | Sort-Object) -join ',') -cne '2in1,phone,tablet' -or
+            (($ability.supportWindowMode | Sort-Object) -join ',') -cne 'floating,fullscreen,split' -or
+            $ability.minWindowWidth -ne 320 -or $ability.minWindowHeight -ne 240 -or
+            $ability.orientation -cne 'auto_rotation_restricted' -or
+            $manifest.app.configuration -cne '$profile:configuration' -or
+            $configuration.configuration.fontSizeScale -cne 'followSystem' -or
+            !($module.metadata | Where-Object { $_.name -ceq 'avoid_cutout' -and $_.value -ceq 'true' })) {
+            throw 'Unexpected Developer HAP device or window configuration.'
+        }
         foreach ($asset in 'ets/modules.abc', 'resources.index', 'resources/base/media/app_icon.png',
                 'resources/base/media/glyph.png', 'resources/base/profile/main_pages.json') {
             if (!$archive.GetEntry($asset).Length) { throw "Missing HAP resource: $asset" }

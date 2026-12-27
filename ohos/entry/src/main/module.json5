@@ -5,7 +5,14 @@
     "mainElement": "EntryAbility",
     "deviceTypes": [
       "phone",
-      "tablet"
+      "tablet",
+      "2in1"
+    ],
+    "metadata": [
+      {
+        "name": "avoid_cutout",
+        "value": "true"
+      }
     ],
     "deliveryWithInstall": true,
     "installationFree": false,
@@ -18,6 +25,14 @@
         "icon": "$media:app_icon",
         "startWindowIcon": "$media:glyph",
         "startWindowBackground": "$color:page_background",
+        "orientation": "auto_rotation_restricted",
+        "supportWindowMode": [
+          "fullscreen",
+          "split",
+          "floating"
+        ],
+        "minWindowWidth": 320,
+        "minWindowHeight": 240,
         "exported": true,
         "skills": [
           {

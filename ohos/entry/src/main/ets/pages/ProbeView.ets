@@ -1,8 +1,11 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe, ProbeState } from '../diagnostic/CoreProbe';
+import { brand, Destination, Workspace } from './Workspace';
 
 @ComponentV2
 export struct ProbeView {
+  @Require @Param scroller: Scroller;
   @Param bundle: string = '';
   @Param filesDir: string = '';
   @Event profiles: () => void = () => {};
@@ -92,94 +95,99 @@ export struct ProbeView {
     }
   }
 
-  build() {
-    Scroll() {
-      Column({ space: 18 }) {
-        Image($r('app.media.glyph'))
-          .size({ width: 64, height: 64 })
-          .objectFit(ImageFit.Contain)
-          .accessibilityLevel('no')
-        Column({ space: 6 }) {
-          Text($r('app.string.probe_title'))
-            .fontSize(28)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.primary_text'))
-          Text($r('app.string.probe_details'))
-            .fontSize(14)
-            .fontColor($r('app.color.secondary_text'))
-        }
-        .alignItems(HorizontalAlign.Start)
-        Text(bridge.serviceLab ? $r('app.string.service_info') : $r('app.string.probe_info'))
-          .fontSize(17)
-          .lineHeight(27)
-          .fontColor($r('app.color.primary_text'))
-        Row({ space: 12 }) {
-          if (this.busy && this.state !== ProbeState.ServiceLost && this.state !== ProbeState.ServiceRun) {
-            LoadingProgress().size({ width: 24, height: 24 }).color($r('app.color.accent'))
-          }
-          Text(this.message)
-            .fontSize(15)
-            .lineHeight(23)
-            .layoutWeight(1)
-            .fontColor(this.state === ProbeState.Passed || this.state === ProbeState.TunnelPassed ||
-              this.state === ProbeState.ServiceComplete || this.state === ProbeState.ServiceRun ?
-              $r('app.color.success') :
-              ((this.busy && this.state !== ProbeState.ServiceLost) || this.state === ProbeState.Idle ? $r('app.color.secondary_text') : $r('app.color.failure')))
-        }
-        .width('100%')
-        Column({ space: 8 }) {
-          if (this.busy) {
-            Button(this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost ?
-              $r('app.string.service_stop') : $r('app.string.cancel'))
-              .width('100%')
-              .height(48)
-              .buttonStyle(ButtonStyleMode.NORMAL)
-              .enabled(this.state !== ProbeState.Stopping && this.state !== ProbeState.ServiceDrain)
-              .onClick(() => coreProbe.cancel())
-          } else {
-            Button(this.state === ProbeState.Passed ? $r('app.string.probe_repeat') : $r('app.string.probe_start'))
-              .width('100%')
-              .height(48)
-              .backgroundColor($r('app.color.accent'))
-              .fontColor($r('app.color.on_accent'))
-              .enabled(!this.pending)
-              .onClick(() => coreProbe.start(this.bundle))
-            Button($r('app.string.probe_tunnel_start'))
-              .width('100%')
-              .height(48)
-              .buttonStyle(ButtonStyleMode.NORMAL)
-              .fontColor($r('app.color.accent'))
-              .enabled(!this.pending)
-              .onClick(() => coreProbe.start(this.bundle, true))
-            if (bridge.serviceLab) {
-              Button($r('app.string.service_start'))
-                .width('100%')
-                .height(48)
-                .buttonStyle(ButtonStyleMode.NORMAL)
-                .fontColor($r('app.color.accent'))
-                .enabled(!this.pending)
-                .onClick(() => coreProbe.start(this.bundle, false, true))
-            }
-          }
-          Button($r('app.string.profile_title'))
-            .width('100%')
-            .height(48)
-            .buttonStyle(ButtonStyleMode.NORMAL)
-            .fontColor($r('app.color.primary_text'))
-            .enabled(!this.busy || this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost)
-            .onClick(() => this.profiles())
-          Button($r('app.string.disclaimer'))
-            .buttonStyle(ButtonStyleMode.TEXTUAL)
-            .fontColor($r('app.color.accent'))
-            .enabled(!this.busy)
-            .onClick(() => this.review())
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .width('100%')
-      .padding({ top: 40, bottom: 24 })
+  @Computed
+  get passed(): boolean {
+    return this.state === ProbeState.Passed || this.state === ProbeState.TunnelPassed ||
+      this.state === ProbeState.ServiceComplete || this.state === ProbeState.ServiceRun;
+  }
+
+  @Computed
+  get statusColor(): Resource {
+    if (this.passed) {
+      return $r('app.color.success');
     }
-    .height('100%')
-    .align(Alignment.Top)
+    return this.state === ProbeState.Idle || (this.busy && this.state !== ProbeState.ServiceLost) ?
+      $r('app.color.secondary_text') : $r('app.color.failure');
+  }
+
+  @LocalBuilder
+  summary() {
+    brand()
+    Text($r('app.string.probe_title'))
+      .fontSize(30)
+      .fontWeight(FontWeight.Bold)
+      .fontColor($r('app.color.primary_text'))
+    Text(bridge.serviceLab ? $r('app.string.service_info') : $r('app.string.probe_info'))
+      .fontSize(16)
+      .lineSpacing(LengthMetrics.vp(5))
+      .fontColor($r('app.color.secondary_text'))
+    Row({ space: 10 }) {
+      if (this.busy && this.state !== ProbeState.ServiceLost && !this.passed) {
+        LoadingProgress().size({ width: 21, height: 21 }).color($r('app.color.accent'))
+      } else {
+        SymbolGlyph(this.passed ? $r('sys.symbol.checkmark_circle') :
+          (this.state === ProbeState.Idle ? $r('sys.symbol.info_circle') : $r('sys.symbol.exclamationmark_circle')))
+          .fontSize(20)
+          .fontColor([this.statusColor])
+          .accessibilityLevel('no')
+      }
+      Text(this.message)
+        .fontSize(15)
+        .lineSpacing(LengthMetrics.vp(4))
+        .layoutWeight(1)
+        .fontColor(this.statusColor)
+    }
+    .alignItems(VerticalAlign.Top)
+    .width('100%')
+  }
+
+  @LocalBuilder
+  controls() {
+    if (this.busy) {
+      Button(this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost ?
+        $r('app.string.service_stop') : $r('app.string.cancel'))
+        .width('100%')
+        .height(48)
+        .buttonStyle(ButtonStyleMode.NORMAL)
+        .fontColor($r('app.color.accent'))
+        .enabled(this.state !== ProbeState.Stopping && this.state !== ProbeState.ServiceDrain)
+        .onClick(() => coreProbe.cancel())
+    } else {
+      Button(this.state === ProbeState.Passed ? $r('app.string.probe_repeat') : $r('app.string.probe_start'))
+        .width('100%')
+        .height(48)
+        .backgroundColor($r('app.color.accent'))
+        .fontColor($r('app.color.on_accent'))
+        .enabled(!this.pending)
+        .onClick(() => coreProbe.start(this.bundle))
+      Button($r('app.string.probe_tunnel_start'))
+        .width('100%')
+        .height(48)
+        .buttonStyle(ButtonStyleMode.NORMAL)
+        .fontColor($r('app.color.accent'))
+        .enabled(!this.pending)
+        .onClick(() => coreProbe.start(this.bundle, true))
+      if (bridge.serviceLab) {
+        Button($r('app.string.service_start'))
+          .width('100%')
+          .height(48)
+          .buttonStyle(ButtonStyleMode.NORMAL)
+          .fontColor($r('app.color.accent'))
+          .enabled(!this.pending)
+          .onClick(() => coreProbe.start(this.bundle, false, true))
+      }
+    }
+    Column() {
+      Destination({ label: $r('app.string.profile_title'), symbol: $r('sys.symbol.folder'), open: this.profiles })
+        .enabled(!this.busy || this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost)
+      Destination({ label: $r('app.string.disclaimer'), symbol: $r('sys.symbol.doc_text'), open: this.review })
+        .enabled(!this.busy)
+    }
+    .width('100%')
+    .margin({ top: 4 })
+  }
+
+  build() {
+    Workspace({ scroller: this.scroller, summary: this.summary, controls: this.controls })
   }
 }
