@@ -101,6 +101,26 @@
       "value": "模拟器不支持系统 VPN。此实验包仅用于检查启动失败、取消和超时处理，不能验证隧道收发。"
     },
     {
+      "name": "trial_start",
+      "value": "测试配置回退"
+    },
+    {
+      "name": "trial_info",
+      "value": "仅用内置样例，不读取个人配置，也不启动隧道。"
+    },
+    {
+      "name": "trial_checking",
+      "value": "正在应用两个样例，并核对回退结果…"
+    },
+    {
+      "name": "trial_passed",
+      "value": "配置回退通过。核心已从样例 B 恢复到样例 A。"
+    },
+    {
+      "name": "trial_failed",
+      "value": "未能确认配置回退。个人草稿未改动。"
+    },
+    {
       "name": "service_start",
       "value": "测试本机隧道 60 秒"
     },

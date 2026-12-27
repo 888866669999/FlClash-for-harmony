@@ -30,7 +30,7 @@ function readPin(file, pattern) {
 function checkElf(readelf, file, soname, dependencies, { exports = [], imports = [] }) {
   const bytes = readFileSync(file);
   if (soname === bridge) {
-    for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream']) {
+    for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream', 'profileTrial']) {
       if (bytes.includes(method + '\0') !== lab) {
         throw new Error('Unexpected ServiceLab variant for ' + abi + ': ' + method);
       }
@@ -134,7 +134,8 @@ function build() {
 
   const profileDir = join(root, 'build', 'ohos', 'profile');
   execFileSync('cargo.exe', ['+' + rust, 'build', '--release', '--locked', '--target', target,
-    '--target-dir', profileDir], { cwd: join(root, 'ohos/profile'), env, stdio: 'inherit' });
+    '--target-dir', profileDir, ...(lab ? ['--features', 'apply-lab'] : [])],
+    { cwd: join(root, 'ohos/profile'), env, stdio: 'inherit' });
   const profile = join(profileDir, target, 'release', 'libflclash_profile.a');
   const raw = join(targetDir, target, 'debug', 'libconcord_ohos.so');
   mkdirSync(out, { recursive: true });

@@ -2,21 +2,7 @@ use super::*;
 use crate::inspect::checked;
 use concord_config::{LoadOptions, Platform, group::GroupKind, load_str};
 
-const SOURCE: &str = "proxies:
-  - name: Remote
-    type: vmess
-    network: tcp
-    server: 192.0.2.1
-    port: 443
-    uuid: 00112233-4455-4677-8899-aabbccddeeff
-    cipher: auto
-    alterId: 0
-    tls: true
-proxy-groups:
-  - {name: Original, type: select, proxies: [Remote]}
-rules:
-  - MATCH,DIRECT
-";
+const SOURCE: &str = include_str!("../fixtures/sample.yaml");
 
 fn preview(input: &str) -> Result<String, Reason> {
     let (text, counts) = checked(input.as_bytes()).unwrap();

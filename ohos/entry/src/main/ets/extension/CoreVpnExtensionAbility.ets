@@ -4,6 +4,7 @@ import { vpnExtension, VpnExtensionAbility } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { EXTENSION, ProbeChannel, Signal } from '../diagnostic/ProbeChannel';
 import bridge from 'libflclash_bridge.so';
+import { ApplyTransaction } from './ApplyTransaction';
 import { LocalService } from './LocalService';
 import { EngineCheck } from './EngineCheck';
 import { SystemTunnel } from './SystemTunnel';
@@ -49,6 +50,11 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
       if (this.service) {
         return;
       }
+      if (!this.consumed && code === Signal.RunTrial) {
+        this.consumed = true;
+        this.trial(channel, challenge).catch(() => this.stop());
+        return;
+      }
       if (!this.consumed && code === Signal.PrepareService) {
         this.consumed = true;
         this.prepareService(channel, challenge, request);
@@ -70,6 +76,22 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
     });
     if (this.channel === channel) {
       await channel.send(Signal.Ready, challenge);
+    }
+  }
+
+  private async trial(channel: ProbeChannel, challenge: string): Promise<void> {
+    const active = (): boolean => this.channel === channel && !this.cancelled;
+    let result = Signal.TrialFailed;
+    try {
+      if (bridge.serviceLab) {
+        await new ApplyTransaction(active).run(this.context.filesDir);
+        result = Signal.TrialPassed;
+      }
+    } catch {
+      hilog.warn(0, 'CoreProbe', 'extension.trial_failed');
+    }
+    if (active()) {
+      await channel.send(result, challenge);
     }
   }
 

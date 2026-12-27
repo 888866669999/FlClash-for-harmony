@@ -1,6 +1,7 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { CoreClient, EngineStatus } from './CoreClient';
+import { CoreClient } from './CoreClient';
+import { applyChecked, claimEngine, healthy, initialize, Profile, releaseEngine, verifyState } from './Configuration';
 import { Lease } from '../service/TunnelCoordinator';
 import { ServiceClient } from './ServiceClient';
 import { SystemTunnel } from './SystemTunnel';
@@ -28,38 +29,6 @@ rules:
   return PROFILE + routes + '  - MATCH,REJECT\n';
 }
 
-interface Profile {
-  path: string;
-}
-
-interface ValidateParams {
-  profile: Profile;
-}
-
-interface InitParams {
-  home: string;
-}
-
-interface StateParams {
-  credit: number;
-}
-
-interface WholeSource {
-  whole: Profile;
-}
-
-interface ApplyParams {
-  source: WholeSource;
-}
-
-interface Validation {
-  issues: Object[];
-}
-
-interface Applied {
-  warnings: Object[];
-}
-
 interface InheritedSource {
   kind: string;
   handle: number;
@@ -70,43 +39,6 @@ interface TunParams {
   mtu: number;
   address: string[];
   dns: string[];
-}
-
-interface Tun {
-  enable: boolean;
-}
-
-interface General {
-  fellBack?: boolean;
-  port: number;
-  socksPort: number;
-  redirPort: number;
-  tproxyPort: number;
-  mixedPort: number;
-  allowLan: boolean;
-  mode: string;
-  geoAutoUpdate: boolean;
-  tun: Tun;
-}
-
-interface Rule {
-  type: string;
-  payload?: string;
-  disabled?: boolean;
-  target: string;
-}
-
-interface RuleList {
-  rules: Rule[];
-}
-
-interface StateReply {
-  snapshot: EngineStatus;
-}
-
-function healthy(engine: EngineStatus, states: string[]): boolean {
-  return !!engine && states.includes(engine.state) && (engine.faults === undefined ||
-    (Array.isArray(engine.faults) && engine.faults.length === 0));
 }
 
 async function prepare(home: string, yaml: string): Promise<Profile> {
@@ -128,16 +60,6 @@ async function prepare(home: string, yaml: string): Promise<Profile> {
     throw new Error('Could not prepare the isolated profile');
   }
 }
-
-function verifyGeneral(value: General): void {
-  if ((value.fellBack !== undefined && value.fellBack !== false) || value.port !== 0 || value.socksPort !== 0 ||
-    value.redirPort !== 0 || value.tproxyPort !== 0 || value.mixedPort !== 0 || value.allowLan !== false ||
-    value.mode !== 'rule' || value.geoAutoUpdate !== false || value.tun?.enable !== false) {
-    throw new Error('Unexpected active profile');
-  }
-}
-
-let checking = false;
 
 export class EngineCheck {
   private readonly active: () => boolean;
@@ -161,43 +83,9 @@ export class EngineCheck {
     this.enter('profile');
     const profile = await prepare(home, diagnosticProfile(system ? client.prepareProxy() : undefined));
     this.enter('init');
-    const init: InitParams = { home };
-    await client.call('core.init', init);
-    this.enter('validate');
-    const validate: ValidateParams = { profile };
-    const validation = await client.call('config.validate', validate) as Validation;
-    if (!Array.isArray(validation.issues) || validation.issues.length !== 0) {
-      throw new Error('Invalid diagnostic profile');
-    }
-    this.enter('apply');
-    const apply: ApplyParams = { source: { whole: profile } };
-    const result = await client.call('config.apply', apply) as Applied;
-    if (!Array.isArray(result.warnings) || result.warnings.length !== 0) {
-      throw new Error('Profile was not applied cleanly');
-    }
-    this.enter('general');
-    verifyGeneral(await client.call('config.general') as General);
-    this.enter('rules');
-    const list = await client.call('rule.list') as RuleList;
-    const last = system ? 1 : 0;
-    if (!Array.isArray(list.rules) || list.rules.length !== last + 1 || list.rules[last]?.type !== 'Match' ||
-      list.rules[last].target !== 'REJECT' || list.rules[last].disabled ||
-      (system && (list.rules[0]?.type !== 'IPCIDR' || list.rules[0].payload !== '192.0.2.2/32' ||
-      list.rules[0].target !== 'LOCAL-CHECK' || list.rules[0].disabled))) {
-      throw new Error('Unexpected routing rule');
-    }
-    this.enter('configured');
-    await this.verifyState(client, 'configured');
+    await initialize(client, home);
+    await applyChecked(client, profile, (stage: string) => this.enter(stage), system ? 'LOCAL-CHECK' : '');
     hilog.info(0, 'CoreProbe', 'extension.configured');
-  }
-
-  private async verifyState(client: CoreClient, state: string): Promise<void> {
-    // A zero-credit watch returns the snapshot but emits no events before this short session closes.
-    const params: StateParams = { credit: 0 };
-    const result = await client.call('engine.state', params) as StateReply;
-    if (!healthy(result.snapshot, [state])) {
-      throw new Error('Unexpected engine state or service faults');
-    }
   }
 
   private async shutdown(client: CoreClient, method: string): Promise<void> {
@@ -208,7 +96,7 @@ export class EngineCheck {
       }
       await cleanup.call(method);
       if (method === 'engine.stop') {
-        await this.verifyState(cleanup, 'configured');
+        await verifyState(cleanup, 'configured');
         hilog.info(0, 'CoreProbe', 'extension.stopped');
       } else {
         hilog.info(0, 'CoreProbe', 'extension.tun_stopped');
@@ -256,7 +144,7 @@ export class EngineCheck {
         await client.checkLoopback();
       }
       this.enter('tun.state');
-      await this.verifyState(client, 'running');
+      await verifyState(client, 'running');
       this.enter('verified');
       hilog.info(0, 'CoreProbe', system ? 'extension.vpn_verified' : 'extension.loopback');
       if (this.lease && system) {
@@ -315,7 +203,7 @@ export class EngineCheck {
     try {
       await client.call('engine.start');
       this.enter('running');
-      await this.verifyState(client, 'running');
+      await verifyState(client, 'running');
       hilog.info(0, 'CoreProbe', 'extension.running');
       await this.checkTun(client, system);
     } finally {
@@ -336,10 +224,10 @@ export class EngineCheck {
   }
 
   async run(cacheDir: string, system?: SystemTunnel): Promise<void> {
-    if (checking || !cacheDir || !this.active() || (this.lease && !system)) {
+    if (!cacheDir || !this.active() || (this.lease && !system)) {
       throw new Error('Diagnostic unavailable');
     }
-    checking = true;
+    claimEngine();
     let client: CoreClient | undefined;
     try {
       client = new CoreClient();
@@ -361,7 +249,7 @@ export class EngineCheck {
       throw new Error('Core check failed');
     } finally {
       client?.close();
-      checking = false;
+      releaseEngine();
     }
   }
 }

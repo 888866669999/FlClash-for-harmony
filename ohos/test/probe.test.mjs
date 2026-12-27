@@ -51,14 +51,15 @@ function setup({ launch, stop, register, startError } = {}) {
     return exports;
   }
   modules['./ProbeChannel'] = load(channel);
-  const { coreProbe: probe, ProbeState } = load(controller);
+  const { coreProbe: probe, ProbeKind, ProbeState } = load(controller);
   probe.attach(value => { state = ProbeState[value]; });
   return {
     probe, starts, stops, sent, challenge, ...modules['./ProbeChannel'].Signal,
     get state() { return state; },
     get subscription() { return subscription; },
     get request() { return starts.at(-1).parameters.request; },
-    async start(name = bundle, system = false) { probe.start(name, system); await flush(); },
+    async start(name = bundle, system = false) { probe.start(name, system ? ProbeKind.Tunnel : ProbeKind.Loopback); await flush(); },
+    async trial() { probe.start(bundle, ProbeKind.Trial); await flush(); },
     deny() { authorization(false); },
     get unregistered() { return unregistered; },
     send(code, overrides = {}) {
@@ -258,6 +259,40 @@ for (const [expected, options] of [
     await flush();
     assert.equal(x.state, expected);
     assert.equal(x.starts.length, 1);
+    x.checkClosed();
+  });
+}
+
+test('trial waits for a matching challenge and extension shutdown, not another probe result', async () => {
+  const stop = Promise.withResolvers();
+  const x = setup({ stop: () => stop.promise });
+  await x.trial();
+  x.send(x.Ready);
+  assert.equal(x.state, 'TrialChecking');
+  assert.deepEqual(x.sent.map(e => e.code), [x.RunTrial]);
+  for (const code of [x.Passed, x.Failed, x.TunnelPassed, x.ServiceReady]) x.send(code);
+  x.send(x.TrialPassed, { parameters: { challenge: randomUUID() } });
+  assert.equal(x.state, 'TrialChecking');
+  x.send(x.TrialPassed);
+  assert.equal(x.state, 'Stopping');
+  await x.trial();
+  assert.equal(x.starts.length, 1);
+  stop.resolve();
+  await flush();
+  assert.equal(x.state, 'TrialPassed');
+  x.checkClosed();
+});
+
+for (const result of ['TrialFailed', 'StopFailed', 'Idle', 'TimedOut']) {
+  test(`configuration trial cannot report success after ${result}`, async () => {
+    const x = setup({ stop: () => result === 'StopFailed' ? Promise.reject(new Error()) : undefined });
+    await x.trial();
+    x.send(x.Ready);
+    if (result === 'TimedOut') x.expire(10000);
+    else if (result === 'Idle') x.probe.cancel();
+    else x.send(result === 'StopFailed' ? x.TrialPassed : x.TrialFailed);
+    await flush();
+    assert.equal(x.state, result);
     x.checkClosed();
   });
 }

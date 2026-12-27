@@ -57,7 +57,7 @@ export function helloParams(): HelloParams {
   return { protocol: { min: 1, max: 1 }, client: { name: 'FlClash', version: bridge.version } };
 }
 
-export function validateHello(value: Object): EngineStatus {
+export function validateHello(value: Object, extraMethods: string[] = []): EngineStatus {
   const result = value as HelloResult;
   const platform = result.platform;
   if (result.protocol !== 1 || !platform || platform.os !== 'ohos' || platform.privileged !== false) {
@@ -70,7 +70,7 @@ export function validateHello(value: Object): EngineStatus {
   if (!Array.isArray(result.methods)) {
     throw new Error('Missing Concord method list');
   }
-  for (const method of requiredMethods) {
+  for (const method of requiredMethods.concat(extraMethods)) {
     if (!result.methods.includes(method)) {
       throw new Error('Concord does not support ' + method);
     }
@@ -84,8 +84,8 @@ export class CoreClient {
   private closed: boolean = false;
   private offline: boolean = false;
 
-  async hello(): Promise<EngineStatus> {
-    return validateHello(await this.call('core.hello', helloParams()));
+  async hello(extraMethods: string[] = []): Promise<EngineStatus> {
+    return validateHello(await this.call('core.hello', helloParams()), extraMethods);
   }
 
   async call(method: string, params: Object = emptyParams): Promise<Object> {

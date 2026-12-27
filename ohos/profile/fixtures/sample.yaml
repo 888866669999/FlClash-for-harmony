@@ -1,0 +1,14 @@
+proxies:
+  - name: Remote
+    type: vmess
+    network: tcp
+    server: 192.0.2.1
+    port: 443
+    uuid: 00112233-4455-4677-8899-aabbccddeeff
+    cipher: auto
+    alterId: 0
+    tls: true
+proxy-groups:
+  - {name: Original, type: select, proxies: [Remote]}
+rules:
+  - MATCH,DIRECT

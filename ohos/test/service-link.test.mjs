@@ -106,6 +106,7 @@ function setup(options = {}) {
     '@kit.NetworkKit': { vpnExtension, VpnExtensionAbility: class {} },
     '@kit.BasicServicesKit': { commonEventManager: events, systemDateTime: clock },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
+    './ApplyTransaction': {},
     './EngineCheck': { EngineCheck },
     './SystemTunnel': { SystemTunnel: class { constructor(context) { this.context = context; } } },
   });
@@ -123,14 +124,14 @@ function setup(options = {}) {
     return ability;
   }
   function page() {
-    const { coreProbe, ProbeState } = x.load('diagnostic/CoreProbe');
+    const { coreProbe, ProbeKind, ProbeState } = x.load('diagnostic/CoreProbe');
     function changed(state, checks) { changes.push([ProbeState[state], checks]); }
     const show = () => coreProbe.attach(changed, filesDir);
     show();
     return {
       show, hide: () => coreProbe.detach(changed), back: () => coreProbe.cancelDiagnostic(),
-      start: () => coreProbe.start(bundle, false, true), stop: () => coreProbe.cancel(),
-      diagnostic: () => coreProbe.start(bundle, true),
+      start: () => coreProbe.start(bundle, ProbeKind.Service), stop: () => coreProbe.cancel(),
+      diagnostic: () => coreProbe.start(bundle, ProbeKind.Tunnel),
     };
   }
   const ui = page();

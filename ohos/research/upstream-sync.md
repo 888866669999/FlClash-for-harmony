@@ -146,6 +146,7 @@ git submodule status --recursive
 2. 需要更新时，在可回退的干净同步分支上，将 `concord/Cargo.lock` **复制到** `ohos/profile/Cargo.lock` 作为解析起点，不反向写入上游。执行 `cargo +1.100.0 tree --offline --manifest-path ohos/profile/Cargo.toml --depth 1` 让 Cargo 裁剪并补齐独立锁。工具链跟随目标提交；缓存不足先补齐准确版本。不要手改锁条目或直接对整仓 `cargo update`。
 3. 按 `(name, version, source, checksum)` 逐条比较两把锁，单独审核新增项、多版本和 path 补丁。用 `cargo tree --locked -e features` 分别查看两个 manifest 的有效特性。确认子模块未改动，此后测试和构建都用 `--locked`。
 4. 跑[派生与完整加载金样](../profile/src/candidate_tests.rs)，覆盖行内/分行规则、显式 `GLOBAL`、空组回退、TLS 和禁止的副作用。再测[存储事务](../profile/src/store_tests.rs)和[桥回复](../test/profile-store.test.mjs)，串行重建双 ABI 普通包及实验包，复查桥大小、依赖与权限。更新前后的金样不一致时先查上游语义，不能直接刷新期望。
+5. 对照 [`host_text` / `profile_digest`](../../concord/crates/engine/src/apply/profile.rs)、[`HOST_OWNED_KEYS`](../../concord/crates/engine/src/views.rs) 和[默认字段](../../concord/crates/config/src/keys.rs)，复核[样例摘要](../profile/src/journal.rs)的默认值注入、移除顺序和 YAML 序列化。`config.apply` 的 `digest` 不是源文件哈希。跑[两份样例的固定回执](../profile/src/journal_tests.rs)和[异常回复测试](../test/apply-transaction.test.mjs)，再用实际 OHOS 核心重跑 A → B → A。若不匹配，先查语义及旧 `good` 的恢复能力，不能直接更新摘要或放宽核对。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 

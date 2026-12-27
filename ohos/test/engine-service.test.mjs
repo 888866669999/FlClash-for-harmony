@@ -177,6 +177,7 @@ function setup(options = {}) {
   };
   const x = sandbox(modules);
   modules['../service/TunnelCoordinator'] = x.modules['./TunnelCoordinator'];
+  x.load('extension/Configuration');
   const { EngineCheck } = x.load('extension/EngineCheck');
   const service = new x.TunnelCoordinator('service-A', async lease => {
     const active = () => lease.active();

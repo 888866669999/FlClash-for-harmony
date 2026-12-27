@@ -8,6 +8,9 @@ publish = false
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+apply-lab = []
+
 [dependencies]
 concord-config = { path = "../../concord/crates/config" }
 granit-parser = { version = "=2.0.0", default-features = false, features = ["std", "error_messages"] }

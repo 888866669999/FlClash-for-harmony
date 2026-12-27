@@ -32,7 +32,17 @@ export enum ProbeState {
   ServiceComplete,
   ServiceLost,
   ServiceFailed,
-  LaunchPending
+  LaunchPending,
+  TrialChecking,
+  TrialPassed,
+  TrialFailed
+}
+
+export enum ProbeKind {
+  Loopback,
+  Tunnel,
+  Service,
+  Trial
 }
 
 class Attempt {
@@ -40,8 +50,7 @@ class Attempt {
   readonly channel: ProbeChannel;
   readonly observer: vpnExtension.VpnObserver = vpnExtension.createVpnObserver();
   readonly want: Want;
-  readonly system: boolean;
-  readonly service: boolean;
+  readonly kind: ProbeKind;
   pending?: ProbeState;
   launch?: Promise<void>;
   started: boolean = false;
@@ -50,9 +59,8 @@ class Attempt {
   challenge: string = '';
   timer: number = -1;
 
-  constructor(bundle: string, system: boolean, service: boolean) {
-    this.service = service;
-    this.system = system;
+  constructor(bundle: string, kind: ProbeKind) {
+    this.kind = kind;
     this.channel = new ProbeChannel(bundle, this.request);
     this.want = { bundleName: bundle, abilityName: EXTENSION, parameters: { request: this.request } };
   }
@@ -95,8 +103,8 @@ class CoreProbe {
     this.listener?.(state, checks);
   }
 
-  start(bundle: string, system: boolean = false, service: boolean = false): void {
-    if (this.active || this.link || !this.listener || (service && (!this.directory || system))) {
+  start(bundle: string, kind: ProbeKind = ProbeKind.Loopback): void {
+    if (this.active || this.link || !this.listener || (kind === ProbeKind.Service && !this.directory)) {
       return;
     }
     if (!canIUse('SystemCapability.Communication.NetManager.Vpn')) {
@@ -105,7 +113,7 @@ class CoreProbe {
     }
     let attempt: Attempt;
     try {
-      attempt = new Attempt(bundle, system, service);
+      attempt = new Attempt(bundle, kind);
     } catch {
       this.update(ProbeState.StartFailed);
       return;
@@ -117,7 +125,7 @@ class CoreProbe {
   }
 
   cancelDiagnostic(): void {
-    if (this.active && !this.active.service) {
+    if (this.active && this.active.kind !== ProbeKind.Service) {
       this.cancel();
     }
   }
@@ -171,7 +179,7 @@ class CoreProbe {
       this.tryRun(attempt);
     } else if (challenge !== attempt.challenge || !attempt.challenge) {
       return;
-    } else if (attempt.service && this.state === ProbeState.ServiceConnect) {
+    } else if (attempt.kind === ProbeKind.Service && this.state === ProbeState.ServiceConnect) {
       if (code === Signal.ServiceReady) {
         this.unsubscribe(attempt);
         this.active = undefined;
@@ -179,12 +187,16 @@ class CoreProbe {
       } else if (code === Signal.ServiceUnavailable) {
         this.finish(attempt, ProbeState.StartFailed);
       }
-    } else if (attempt.system && (this.state === ProbeState.TunnelChecking || attempt.pending !== undefined)) {
+    } else if (attempt.kind === ProbeKind.Tunnel && (this.state === ProbeState.TunnelChecking || attempt.pending !== undefined)) {
       if (code === Signal.TunnelPassed || code === Signal.TunnelFailed || code === Signal.TunnelStopFailed) {
         const result = code === Signal.TunnelPassed ? ProbeState.TunnelPassed : ProbeState.TunnelFailed;
         const finalState = code === Signal.TunnelStopFailed ? ProbeState.TunnelStopFailed : (attempt.pending ?? result);
         attempt.pending = undefined;
         this.beginStop(attempt, finalState);
+      }
+    } else if (this.state === ProbeState.TrialChecking) {
+      if (code === Signal.TrialPassed || code === Signal.TrialFailed) {
+        this.finish(attempt, code === Signal.TrialPassed ? ProbeState.TrialPassed : ProbeState.TrialFailed);
       }
     } else if (this.state === ProbeState.Checking) {
       if (code === Signal.Passed || code === Signal.Failed) {
@@ -200,14 +212,20 @@ class CoreProbe {
     }
     clearTimeout(attempt.timer);
     attempt.timer = setTimeout(() => this.finish(attempt, ProbeState.TimedOut), 10000);
-    if (attempt.service) {
+    if (attempt.kind === ProbeKind.Service) {
       this.update(ProbeState.ServiceConnect);
       attempt.channel.send(Signal.PrepareService, attempt.challenge)
         .catch(() => this.finish(attempt, ProbeState.StartFailed));
       return;
     }
-    this.update(attempt.system ? ProbeState.TunnelChecking : ProbeState.Checking);
-    attempt.channel.send(attempt.system ? Signal.RunTunnel : Signal.Run, attempt.challenge)
+    if (attempt.kind === ProbeKind.Trial) {
+      this.update(ProbeState.TrialChecking);
+      attempt.channel.send(Signal.RunTrial, attempt.challenge)
+        .catch(() => this.finish(attempt, ProbeState.TrialFailed));
+      return;
+    }
+    this.update(attempt.kind === ProbeKind.Tunnel ? ProbeState.TunnelChecking : ProbeState.Checking);
+    attempt.channel.send(attempt.kind === ProbeKind.Tunnel ? Signal.RunTunnel : Signal.Run, attempt.challenge)
       .catch(() => this.finish(attempt, ProbeState.Failed));
   }
 

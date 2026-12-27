@@ -1,5 +1,7 @@
 mod candidate;
 mod inspect;
+#[cfg(any(test, feature = "apply-lab"))]
+mod journal;
 mod store;
 
 use candidate::Reason;
@@ -55,6 +57,61 @@ pub unsafe extern "C" fn flclash_profile(
     output: *mut u8,
     capacity: usize,
 ) -> usize {
+    unsafe {
+        invoke(
+            root,
+            operation,
+            expected,
+            input,
+            length,
+            output,
+            capacity,
+            |root, op, rev, bytes| response(store::transact(root, op, rev, bytes)),
+        )
+    }
+}
+
+#[cfg(feature = "apply-lab")]
+/// # Safety
+/// The same buffer contract as `flclash_profile` applies, with 64 bytes of output space.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn flclash_profile_trial(
+    root: *const c_char,
+    operation: *const c_char,
+    expected: u32,
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> usize {
+    if capacity < 64 || length > 101 {
+        return 0;
+    }
+    unsafe {
+        invoke(
+            root,
+            operation,
+            expected,
+            input,
+            length,
+            output,
+            capacity,
+            |root, op, rev, bytes| journal::request(root, op, rev, bytes).unwrap_or_default(),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn invoke(
+    root: *const c_char,
+    operation: *const c_char,
+    expected: u32,
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+    run: impl FnOnce(&Path, &str, u32, &[u8]) -> String + std::panic::UnwindSafe,
+) -> usize {
     if root.is_null()
         || operation.is_null()
         || output.is_null()
@@ -76,7 +133,7 @@ pub unsafe extern "C" fn flclash_profile(
         } else {
             unsafe { std::slice::from_raw_parts(input, length) }
         };
-        let result = response(store::transact(Path::new(root), operation, expected, bytes));
+        let result = run(Path::new(root), operation, expected, bytes);
         if result.len() > capacity {
             return 0;
         }

@@ -1,6 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import bridge from 'libflclash_bridge.so';
-import { coreProbe, ProbeState } from '../diagnostic/CoreProbe';
+import { coreProbe, ProbeKind, ProbeState } from '../diagnostic/CoreProbe';
 import { brand, Destination, Workspace } from './Workspace';
 
 function probeInfo(): Resource {
@@ -19,22 +19,50 @@ export struct ProbeView {
   @Event review: () => void = () => {};
   @Local state: ProbeState = ProbeState.Idle;
   @Local checks: number = 0;
+  private revealPending: boolean = false;
+  private readonly revealStatus = (): void => {
+    this.cancelReveal();
+    const context = this.getUIContext();
+    const view = this.scroller.getFrameNode();
+    const status = context.getFrameNodeById('probe-status');
+    if (!view || !status) {
+      return;
+    }
+    const top = status.getPositionToWindow().y - view.getPositionToWindow().y;
+    const height = context.px2vp(status.getMeasuredSize().height);
+    const viewport = context.px2vp(view.getMeasuredSize().height);
+    if (top < 0 || top + height > viewport) {
+      this.scroller.scrollBy(0, top - 8);
+    }
+  };
   private readonly changed = (state: ProbeState, checks: number): void => {
+    if (state !== this.state && state !== ProbeState.Idle && !this.revealPending) {
+      this.revealPending = true;
+      this.getUIContext().getUIObserver().on('didLayout', this.revealStatus);
+    }
     this.checks = checks;
     this.state = state;
   };
+
+  private cancelReveal(): void {
+    if (this.revealPending) {
+      this.getUIContext().getUIObserver().off('didLayout', this.revealStatus);
+      this.revealPending = false;
+    }
+  }
 
   aboutToAppear(): void {
     coreProbe.attach(this.changed, bridge.serviceLab ? this.filesDir : '');
   }
 
   aboutToDisappear(): void {
+    this.cancelReveal();
     coreProbe.detach(this.changed);
   }
 
   @Computed
   get busy(): boolean {
-    return this.state === ProbeState.Waiting || this.state === ProbeState.Checking ||
+    return this.state === ProbeState.TrialChecking || this.state === ProbeState.Waiting || this.state === ProbeState.Checking ||
       this.state === ProbeState.Stopping || this.state === ProbeState.TunnelChecking ||
       this.state === ProbeState.ServiceConnect || this.state === ProbeState.ServicePrepare ||
       this.state === ProbeState.ServiceAttach || this.state === ProbeState.ServiceRun ||
@@ -49,6 +77,12 @@ export struct ProbeView {
   @Computed
   get message(): Resource {
     switch (this.state) {
+      case ProbeState.TrialChecking:
+        return $r('app.string.trial_checking');
+      case ProbeState.TrialPassed:
+        return $r('app.string.trial_passed');
+      case ProbeState.TrialFailed:
+        return $r('app.string.trial_failed');
       case ProbeState.ServiceConnect:
         return $r('app.string.service_connect');
       case ProbeState.ServicePrepare:
@@ -105,7 +139,7 @@ export struct ProbeView {
 
   @Computed
   get passed(): boolean {
-    return this.state === ProbeState.Passed || this.state === ProbeState.TunnelPassed ||
+    return this.state === ProbeState.TrialPassed || this.state === ProbeState.Passed || this.state === ProbeState.TunnelPassed ||
       this.state === ProbeState.ServiceComplete || this.state === ProbeState.ServiceRun;
   }
 
@@ -145,6 +179,7 @@ export struct ProbeView {
         .layoutWeight(1)
         .fontColor(this.statusColor)
     }
+    .id('probe-status')
     .alignItems(VerticalAlign.Top)
     .width('100%')
   }
@@ -174,7 +209,7 @@ export struct ProbeView {
         .buttonStyle(ButtonStyleMode.NORMAL)
         .fontColor($r('app.color.accent'))
         .enabled(!this.pending)
-        .onClick(() => coreProbe.start(this.bundle, true))
+        .onClick(() => coreProbe.start(this.bundle, ProbeKind.Tunnel))
       if (bridge.serviceLab) {
         Button($r('app.string.service_start'))
           .width('100%')
@@ -182,7 +217,19 @@ export struct ProbeView {
           .buttonStyle(ButtonStyleMode.NORMAL)
           .fontColor($r('app.color.accent'))
           .enabled(!this.pending)
-          .onClick(() => coreProbe.start(this.bundle, false, true))
+          .onClick(() => coreProbe.start(this.bundle, ProbeKind.Service))
+        Button($r('app.string.trial_start'))
+          .width('100%')
+          .height(48)
+          .buttonStyle(ButtonStyleMode.NORMAL)
+          .fontColor($r('app.color.accent'))
+          .enabled(!this.pending)
+          .onClick(() => coreProbe.start(this.bundle, ProbeKind.Trial))
+        Text($r('app.string.trial_info'))
+          .fontSize(13)
+          .lineSpacing(LengthMetrics.vp(3))
+          .fontColor($r('app.color.secondary_text'))
+          .width('100%')
       }
     }
     Column() {

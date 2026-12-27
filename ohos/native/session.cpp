@@ -359,6 +359,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"profile", nullptr, Profile, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"open", nullptr, Open, nullptr, nullptr, nullptr, napi_default, nullptr},
 #if FLCLASH_SERVICE_LAB
+        {"profileTrial", nullptr, ProfileTrial, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openServiceStream", nullptr, OpenServiceStream, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"listenControl", nullptr, ListenControl, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readControlResult", nullptr, ReadControlResult, nullptr, nullptr, nullptr, napi_default, nullptr},

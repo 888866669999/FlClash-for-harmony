@@ -42,7 +42,7 @@ struct Store {
     previous: Vec<u8>,
 }
 
-fn private_file() -> OpenOptions {
+pub(crate) fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
@@ -50,7 +50,7 @@ fn private_file() -> OpenOptions {
     options
 }
 
-fn discard_temp(path: &Path) -> io::Result<()> {
+pub(crate) fn discard_temp(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         result => result,
@@ -108,17 +108,7 @@ impl Store {
         }
         data.extend_from_slice(&self.current);
         data.extend_from_slice(&self.previous);
-        let mut file = private_file().create_new(true).open(temp)?;
-        file.write_all(&data)?;
-        file.write_all(&Sha256::digest(&data))?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(temp, path)?;
-        #[cfg(unix)]
-        File::open(directory)?.sync_all()?;
-        #[cfg(not(unix))]
-        let _ = directory;
-        Ok(())
+        replace_checked(directory, path, temp, &data)
     }
 
     fn update(&mut self, operation: &str, expected: u32, input: &[u8]) -> Result<Summary, Failure> {
@@ -178,12 +168,33 @@ impl Store {
     }
 }
 
-pub(crate) fn transact(
+pub(crate) fn sync_dir(directory: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(directory)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
+pub(crate) fn replace_checked(
+    directory: &Path,
+    path: &Path,
+    temp: &Path,
+    data: &[u8],
+) -> io::Result<()> {
+    let mut file = private_file().create_new(true).open(temp)?;
+    file.write_all(data)?;
+    file.write_all(&Sha256::digest(data))?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(temp, path)?;
+    sync_dir(directory)
+}
+
+pub(crate) fn open_directory(
     root: &Path,
-    operation: &str,
-    expected: u32,
-    input: &[u8],
-) -> Result<Summary, Failure> {
+    name: &str,
+) -> Result<(std::path::PathBuf, File), Failure> {
     if !root.is_absolute()
         || root.file_name().is_none_or(|name| name != "files")
         || !root
@@ -192,14 +203,13 @@ pub(crate) fn transact(
     {
         return Err(Failure::Storage);
     }
-    let directory = root.join("profiles");
+    let directory = root.join(name);
     let builder = &mut DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
     match builder.create(&directory) {
         Ok(()) => {
-            #[cfg(unix)]
-            File::open(root)?.sync_all()?;
+            sync_dir(root)?;
         }
         Err(e)
             if e.kind() == ErrorKind::AlreadyExists && directory.symlink_metadata()?.is_dir() => {}
@@ -209,6 +219,16 @@ pub(crate) fn transact(
         .create(true)
         .truncate(false)
         .open(directory.join("store.lock"))?;
+    Ok((directory, lock))
+}
+
+pub(crate) fn transact(
+    root: &Path,
+    operation: &str,
+    expected: u32,
+    input: &[u8],
+) -> Result<Summary, Failure> {
+    let (directory, lock) = open_directory(root, "profiles")?;
     lock.lock()?;
     let path = directory.join("draft");
     let temp = directory.join("draft.tmp");

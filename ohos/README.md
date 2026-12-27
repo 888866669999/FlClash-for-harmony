@@ -9,8 +9,8 @@
 | --- | --- | --- |
 | x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
 | ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
-| ARM64 `-ServiceLab` | 诊断及「测试本机隧道 60 秒」等实验入口 | MatePad 真机连续 10 轮，验证跨进程控制、重复收发、页面重建和回收。 |
-| x86_64 `-ServiceLab` | 诊断及「测试本机隧道 60 秒」等实验入口 | 仅用于复现启动无回应、取消与超时。独立测试包另验控制通道和进程内核心收发。 |
+| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 10 轮限时隧道；另在扩展中验证内置样例 A → B → A，不启动隧道。 |
+| x86_64 `-ServiceLab` | 同上 | 验证窗口布局、启动无回应、取消与超时。独立沙箱另验进程内核心收发和配置回执丢失后的恢复。 |
 
 构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
 
@@ -18,7 +18,7 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 已实现离线草稿、单步恢复和受限测试配置的离线检查，尚未交给扩展验证或应用。R3 将验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持离线草稿、单步恢复和受限检查；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 将验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -82,7 +82,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
    只对本次 dev 构建的 `age` 和 `rust-embed` 禁用调试断言，让翻译随库嵌入，而不是运行时读取构建机文件。
 2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入。`build/ohos/<abi>/` 中的 `libconcord.so` 和
    `libflclash_bridge.so` 必须成对打包。Cargo 原始产物名为 `libconcord_ohos.so`，但 SONAME 是 `libconcord.so`。
-   桥内的 4 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
+   桥内的 5 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
 3. [资源准备](prepare.mjs)核对客户端版本，从 [声明版本](../lib/common/constant.dart)和[中英文 ARB](../arb/) 生成声明，
    复制图标及选定架构的库。生成文件不入库；换架构会移除 `entry/libs` 中另一架构的这两份库，不删除已输出的 HAP。
 4. ohpm 解析本地类型依赖，Hvigor 编译并打包 debug HAP，再执行 CodeLinter。脚本拒绝非空签名配置，校验包内版本、
@@ -131,7 +131,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 
 ### 三端离线复测（API 26，2026-12-27）
 
-以下均为依赖对齐后同一份 x86_64 普通包，使用系统选择器和合成 YAML。三个模拟器均从空态导入，检查通过后换入自引用组，检查报错，恢复上一版并重新检查通过。确认删除后回到空态，核对外部原件未被修改，再单独清理测试文件。**本次未在 MatePad 真机安装这一版，未使用真实订阅。**
+以下均为依赖对齐后同一份 x86_64 普通包，使用系统选择器和合成 YAML。三个模拟器均从空态导入，检查通过后换入自引用组，检查报错，恢复上一版并重新检查通过。确认删除后回到空态，核对外部原件未被修改，再单独清理测试文件。**这次草稿复测只在模拟器进行，未使用真实订阅。**
 
 | 模拟器 | 额外检查与结果（尺寸为 px） |
 | --- | --- |
@@ -150,13 +150,32 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 
 完整加载比节点解析多约 3 MiB，且不能代替运行中核心的验证。普通包采用节点解析，完整加载留在[主机测试](profile/src/candidate_tests.rs)，按 `Platform::Ohos` 检查无警告、无隔离或拒绝组、无隐式直连、无额外入站和下载源。Windows 上对 241 字节合成输入各测 1,000 次，两个实验版本的 p50/p95 分别为 44/48 和 142/210 微秒；984,241 字节输入各测 12 次，分别为 18,576/19,444 和 18,279/19,175 微秒。大输入样本少，这些数字不代表设备响应时间。
 
-[对齐依赖](research/upstream-sync.md#离线解析库的独立锁)后，普通包与 `f850d25` 对比：ARM64 桥 1,425,048 字节（+668,536），未签名 HAP 79,495,581 字节（+677,571）；x86_64 桥 1,502,888 字节（+707,160），未签名 HAP 83,593,049 字节（+716,195）。两种架构的普通包和实验包均通过构建和包检查。主机回归：Node 253/253、Rust 34/34、Clippy 无警告，Flutter 静态分析和 9 项本地化相关测试通过。
+[对齐依赖](research/upstream-sync.md#离线解析库的独立锁)后，`44e077f` 的普通包与 `f850d25` 对比：ARM64 桥 1,425,048 字节（+668,536），未签名 HAP 79,495,581 字节（+677,571）；x86_64 桥 1,502,888 字节（+707,160），未签名 HAP 83,593,049 字节（+716,195）。两种架构的普通包和实验包均通过构建和包检查。主机回归：Node 253/253、Rust 34/34、Clippy 无警告，Flutter 静态分析和 9 项本地化相关测试通过。
 
 ### 草稿存储复测（API 26 平板，2026-12-27）
 
 - 按正常流程阅读声明、复述并确认，普通包重启进入本地配置；查看声明后返回配置页。系统选择器取消不写入。
 - 导入两份合成文件，当前页统计从 `1/0/0` 更新为 `2/1/2`。重复键、坏 YAML、超限文件均不改变当前版；相同文件不丢失上一版。恰好 2 MiB 的文件导入成功。
 - 覆盖安装同一构建并重新启动后仍可恢复，恢复后统计即时更新为 `2/1/2`，不再提供二次恢复。取消删除保留草稿，确认删除回到空态；外部文件仍在。测试结束后另行移除了合成夹具。
+
+## R2 实验包配置回退
+
+在 `-ServiceLab` 的诊断页点「测试配置回退」。需要系统允许启动 VPN 扩展，但此项**不调用 `engine.start`、不创建系统隧道、不访问节点**。只测试[内置样例](profile/fixtures/sample.yaml)，不打开 `filesDir/profiles`，不改变草稿。普通包隐藏入口，扩展拒绝请求，原生桥不注册 `profileTrial`。
+
+1. [扩展事务](entry/src/main/ets/extension/ApplyTransaction.ets)与原有诊断共用引擎互斥，握手确认引擎空闲且支持 `proxy.groups`。[实验日志](profile/src/journal.rs)在扩展的 `filesDir/profile-trial` 中持有文件锁，按本次随机标识拒绝过期操作。只从样例重新派生 A 和 B，端口分别为 443 和 8443。文件已存在时逐字节比对，不覆盖异常内容。
+2. 新候选先记为 `pending`。对同一文件串行执行[验证和应用](entry/src/main/ets/extension/Configuration.ets)，要求 `issues`、`warnings` 为空，无 `compose`，且回执 `digest` 与预期一致。该摘要基于 Concord 的 [`host_text`](../concord/crates/engine/src/apply/profile.rs)，会解析默认值、移除宿主字段再序列化，并非直接散列文件。
+3. 核对 `config.general` 没有回退、监听、LAN、TUN、GEO 来源或已保存选择；核对两条规则、`configured` 无故障快照，以及 `GLOBAL` 只包含并选中 `TEST-NODE`、空组回退 `REJECT`。通过后才将 A 确认为 `good`。B 必须通过相同检查且摘要不同，再**故意拒绝提交 B**，重新应用并复验原 A。只有这条完整路径才算通过。
+4. 明确失败时，即使成功恢复 A 仍报失败。失联时不再并发下发配置；保留未确认记录，下次打开有 `good` 时先复验它。首次 A 未确认时只能重试 A。记录经校验和、临时文件、同步和改名落盘，不把核心的 `accepted.json` 当作可用版本。恢复失败不能报成功。页面收到匹配的结果并等到停止扩展的系统调用完成后才显示通过；扩展销毁另行观察。
+
+### 配置回退实测（API 26，2026-12-27）
+
+| 环境 | 观察结果 |
+| --- | --- |
+| MatePad 真机 · ARM64 | 已授权，全屏 2800 × 1840。重复完成 A → B → A，穿插一次核心回显也通过。最终实验包再次通过；能观察到扩展销毁，检查后仅主进程在，未见系统 TUN。同签覆盖回普通包，两个实验入口均消失，核心回显通过。 |
+| 手机模拟器 · 独立无权限沙箱 | 使用实验版原生库和同一事务代码。冷启动从无记录到 `good=A`；下一轮真实核心已接受 B，在交给事务前丢弃成功回执，得到失败且 `good=A, pending=B`。保留数据覆盖重开后先恢复 A，再通过完整回退，最终 `good=A, pending=空`。这是回执故障注入，不是断电、进程强杀或模拟器 VPN 成功。 |
+| 手机、PC 模拟器 · 实验包 | 手机竖横屏往返；PC 从 2090 × 1394 拖至 1366 × 1000 单列、1368 × 1000 双列、2050 × 723 矮窗和 608 × 456 最小窗。修正状态提示被裁切后，最小窗用两次 Page Down 或触控滑动均能点击实验按钮、看到完整等待提示及取消按钮。取消后系统未回应，提示完整，重复启动禁用。 |
+
+主机回归：Node 308/308、Rust 默认及全特性各 38/38、Clippy 无警告；Flutter 静态分析和 9 项本地化相关测试通过。沙箱故障注入不包含在主机回归中。
 
 ## ARM64 普通包与实验包的一次性检查
 
@@ -292,13 +311,14 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查、并发和损坏恢复保护](profile/src/store_tests.rs)以及 YAML 边界。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查、并发和损坏恢复保护](profile/src/store_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。
 另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell
 $env:HARMONY_CLI_HOME = $cli
 & "$cli/tool/node/node.exe" --test ohos/test/*.test.mjs
 cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-dir build/ohos/profile
+cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-dir build/ohos/profile --all-features
 ~~~
 
 ## 后续实现顺序与验收条件
@@ -319,7 +339,7 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
 
 ### 2. 打通一份本地 YAML 的完整连接与停止
 
-下一步在扩展侧核对期望的草稿修订，复用[受限派生器](profile/src/candidate.rs)生成一份私有、不可变的候选文件。只对同一文件执行 `config.validate` 和 `config.apply`，不能以页面的离线检查结果代替核心验证。单独保存上次良好版本及其指针，不与可恢复的上一份草稿混用。
+下一步先用合成草稿核实 UI 与扩展的私有目录可见性。仅在明确请求下交付期望修订；扩展持锁核对修订并[重新派生](profile/src/candidate.rs)不可变候选。不能共读时须先验证私有传输通道，不经公共事件传原文或路径。沿用实验中的同文件校验、应用和回读，补测换稿、删除、迟到回执和进程中断。可用版本指针与草稿撤销分开，落实凭据保护和备份边界后再处理真实数据。
 
 1. 扩展内持久会话先 `core.hello`，再 `core.init({home})`。使用私有目录，按需复制 [GEOIP 与 GEOSITE](../assets/data/)。
    配置和核心保存的已接受配置都可能含凭据，不输出原文，不放公共目录。

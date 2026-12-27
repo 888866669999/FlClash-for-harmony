@@ -101,6 +101,26 @@
       "value": "HarmonyOS emulators do not support VPNs. Use these developer checks to test failed starts, cancellation and timeouts, not tunnel traffic."
     },
     {
+      "name": "trial_start",
+      "value": "Test profile rollback"
+    },
+    {
+      "name": "trial_info",
+      "value": "Uses built-in samples only. Your profiles stay private and no tunnel starts."
+    },
+    {
+      "name": "trial_checking",
+      "value": "Applying two samples and checking the rollback…"
+    },
+    {
+      "name": "trial_passed",
+      "value": "Rollback verified. The core restored sample A after applying B."
+    },
+    {
+      "name": "trial_failed",
+      "value": "Could not verify rollback. Your draft was not changed."
+    },
+    {
       "name": "service_start",
       "value": "Test local tunnel for 60 seconds"
     },

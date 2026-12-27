@@ -15,7 +15,10 @@ export enum Signal {
   TunnelStopFailed,
   PrepareService,
   ServiceReady,
-  ServiceUnavailable
+  ServiceUnavailable,
+  RunTrial,
+  TrialPassed,
+  TrialFailed
 }
 
 export class ProbeChannel {

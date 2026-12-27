@@ -9,8 +9,13 @@
 extern "C" size_t flclash_profile(const char* root, const char* operation, uint32_t expected,
                                   const uint8_t* input, size_t length, uint8_t* output, size_t capacity);
 
+#if FLCLASH_SERVICE_LAB
+extern "C" decltype(flclash_profile) flclash_profile_trial;
+#endif
+
 namespace {
 struct Task {
+    decltype(&flclash_profile) run = flclash_profile;
     char directory[1025]{};
     char operation[16]{};
     uint32_t expected = 0;
@@ -36,8 +41,8 @@ bool String(napi_env env, napi_value value, char (&out)[N]) {
 
 void Execute(napi_env, void* data) noexcept {
     auto& task = *static_cast<Task*>(data);
-    task.length = flclash_profile(task.directory, task.operation, task.expected, task.bytes.data(),
-                                  task.bytes.size(), task.response, sizeof(task.response));
+    task.length = task.run(task.directory, task.operation, task.expected, task.bytes.data(),
+                           task.bytes.size(), task.response, sizeof(task.response));
 }
 
 void Complete(napi_env env, napi_status status, void* data) {
@@ -53,24 +58,32 @@ void Complete(napi_env env, napi_status status, void* data) {
         napi_reject_deferred(env, task->deferred, result);
     }
 }
-}  // namespace
 
-napi_value Profile(napi_env env, napi_callback_info info) try {
+napi_value Schedule(napi_env env, napi_callback_info info, decltype(&flclash_profile) run) try {
     size_t count = 4, length = 0;
     napi_value args[4], name, promise;
     auto task = std::make_unique<Task>();
     double revision = 0;
-    void* input = nullptr;
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 4 ||
         !String(env, args[0], task->directory) || !String(env, args[1], task->operation) ||
         napi_get_value_double(env, args[2], &revision) != napi_ok || !std::isfinite(revision) ||
-        revision < 0 || revision > UINT32_MAX || std::trunc(revision) != revision ||
-        napi_get_arraybuffer_info(env, args[3], &input, &length) != napi_ok || length > 2 * 1024 * 1024 ||
-        (length && !input)) return Fail(env);
+        revision < 0 || revision > UINT32_MAX || std::trunc(revision) != revision) return Fail(env);
     task->expected = static_cast<uint32_t>(revision);
-    if (length) {
-        const auto* bytes = static_cast<const uint8_t*>(input);
-        task->bytes.assign(bytes, bytes + length);
+    task->run = run;
+    if (run == flclash_profile) {
+        void* input = nullptr;
+        if (napi_get_arraybuffer_info(env, args[3], &input, &length) != napi_ok || length > 2 * 1024 * 1024 ||
+            (length && !input)) return Fail(env);
+        if (length) {
+            const auto* bytes = static_cast<const uint8_t*>(input);
+            task->bytes.assign(bytes, bytes + length);
+        }
+#if FLCLASH_SERVICE_LAB
+    } else {
+        char ticket[102]{};
+        if (!String(env, args[3], ticket)) return Fail(env);
+        task->bytes.assign(ticket, ticket + std::char_traits<char>::length(ticket));
+#endif
     }
     if (napi_create_string_utf8(env, "FlClash.profile", NAPI_AUTO_LENGTH, &name) != napi_ok ||
         napi_create_promise(env, &task->deferred, &promise) != napi_ok) return Fail(env);
@@ -84,3 +97,14 @@ napi_value Profile(napi_env env, napi_callback_info info) try {
 } catch (...) {
     return Fail(env);
 }
+}  // namespace
+
+napi_value Profile(napi_env env, napi_callback_info info) {
+    return Schedule(env, info, flclash_profile);
+}
+
+#if FLCLASH_SERVICE_LAB
+napi_value ProfileTrial(napi_env env, napi_callback_info info) {
+    return Schedule(env, info, flclash_profile_trial);
+}
+#endif

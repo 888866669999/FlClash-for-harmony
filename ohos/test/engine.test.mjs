@@ -6,6 +6,7 @@ import { compile } from './ets.mjs';
 const schema = JSON.parse(readFileSync(new URL('../../concord/schema/api.json', import.meta.url)));
 const methods = schema.methods.map(entry => entry.name);
 const loadClient = compile('extension/CoreClient');
+const loadConfig = compile('extension/Configuration');
 const loadCheck = compile('extension/EngineCheck');
 const loadSystem = compile('extension/SystemTunnel');
 const cache = '/private/缓存 "1"';
@@ -202,6 +203,7 @@ function setup({
   } } };
   loadSystem(api, key => modules[key], undefined, fn => queueMicrotask(fn));
   const tunnel = system && new api.SystemTunnel(system.context, () => active);
+  loadConfig(modules['./Configuration'] = {}, key => modules[key]);
   loadCheck(check, key => modules[key]);
   return {
     requests, files, sessions, stages, packets,

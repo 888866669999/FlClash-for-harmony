@@ -27,6 +27,7 @@ export interface LocalControl {
 interface FlClashBridge {
   readonly emulatorBuild: boolean;
   readonly serviceLab: boolean;
+  profileTrial(filesDir: string, operation: string, revision: number, ticket: string): Promise<string>;
   profile(filesDir: string, operation: string, expected: number, input: ArrayBuffer): Promise<string>;
   openServiceStream(receive: (frame: string) => void): ServiceStream;
   listenControl(filesDir: string): LocalControl;
