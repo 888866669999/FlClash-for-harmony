@@ -3,9 +3,10 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import bridge from 'libflclash_bridge.so';
 import { LinkState, ServiceLink } from '../service/ServiceLink';
 import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
-import { EXTENSION, ProbeChannel, Signal } from './ProbeChannel';
+import { EXTENSION, ProbeChannel, Signal, trialRevision } from './ProbeChannel';
 
 export enum ProbeState {
   Idle,
@@ -57,6 +58,8 @@ class Attempt {
   requested: boolean = false;
   inFlight: boolean = false;
   challenge: string = '';
+  revision: number = 0;
+  cancelled: boolean = false;
   timer: number = -1;
 
   constructor(bundle: string, kind: ProbeKind) {
@@ -134,12 +137,35 @@ class CoreProbe {
     if (this.link) {
       this.link.stop();
     } else if (this.active) {
+      this.active.cancelled = true;
       this.finish(this.active, ProbeState.Idle);
     }
   }
 
+  private async prepareTrial(attempt: Attempt): Promise<number> {
+    if (!bridge.serviceLab || !this.directory) {
+      return 0;
+    }
+    try {
+      const result: Promise<string> = bridge.profileTrial(this.directory, 'prepare', 0, attempt.request);
+      return trialRevision(await result);
+    } catch {
+      return 0;
+    }
+  }
+
   private async launch(attempt: Attempt): Promise<void> {
-    await attempt.channel.listen((code, challenge) => this.receive(attempt, code, challenge));
+    if (attempt.kind === ProbeKind.Trial) {
+      attempt.revision = await this.prepareTrial(attempt);
+      if (this.active !== attempt) {
+        return;
+      }
+      if (!attempt.revision) {
+        this.finish(attempt, ProbeState.TrialFailed);
+        return;
+      }
+    }
+    await attempt.channel.listen((code, challenge, revision) => this.receive(attempt, code, challenge, revision));
     if (this.active !== attempt || this.state !== ProbeState.Waiting) {
       return;
     }
@@ -170,7 +196,7 @@ class CoreProbe {
     this.tryRun(attempt);
   }
 
-  private receive(attempt: Attempt, code: number, challenge: string): void {
+  private receive(attempt: Attempt, code: number, challenge: string, revision: number): void {
     if (this.active !== attempt) {
       return;
     }
@@ -194,7 +220,7 @@ class CoreProbe {
         attempt.pending = undefined;
         this.beginStop(attempt, finalState);
       }
-    } else if (this.state === ProbeState.TrialChecking) {
+    } else if (this.state === ProbeState.TrialChecking && revision === attempt.revision) {
       if (code === Signal.TrialPassed || code === Signal.TrialFailed) {
         this.finish(attempt, code === Signal.TrialPassed ? ProbeState.TrialPassed : ProbeState.TrialFailed);
       }
@@ -220,7 +246,7 @@ class CoreProbe {
     }
     if (attempt.kind === ProbeKind.Trial) {
       this.update(ProbeState.TrialChecking);
-      attempt.channel.send(Signal.RunTrial, attempt.challenge)
+      attempt.channel.send(Signal.RunTrial, attempt.challenge, attempt.revision)
         .catch(() => this.finish(attempt, ProbeState.TrialFailed));
       return;
     }
@@ -325,10 +351,29 @@ class CoreProbe {
       }
       await vpnExtension.stopVpnExtensionAbility(attempt.want);
       const late = this.state === ProbeState.StopPending && result !== ProbeState.TunnelStopFailed;
+      if (!late && result === ProbeState.TrialPassed) {
+        await this.verifyTrial(attempt);
+        return;
+      }
       this.complete(attempt, late ? ProbeState.TimedOut : result);
     } catch {
       this.complete(attempt, failure);
     }
+  }
+
+  private async verifyTrial(attempt: Attempt): Promise<void> {
+    clearTimeout(attempt.timer);
+    attempt.timer = setTimeout(() => this.complete(attempt, ProbeState.TimedOut), 5000);
+    let result = ProbeState.TrialFailed;
+    try {
+      const reply: Promise<string> = bridge.profileTrial(this.directory, 'verify', attempt.revision, attempt.request);
+      if (await reply === 'ok') {
+        result = ProbeState.TrialPassed;
+      }
+    } catch {
+      hilog.warn(0, 'CoreProbe', 'probe.handoff_changed');
+    }
+    this.complete(attempt, attempt.cancelled ? ProbeState.Idle : result);
   }
 
   private complete(attempt: Attempt, result: ProbeState): void {

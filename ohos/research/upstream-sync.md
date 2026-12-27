@@ -147,6 +147,7 @@ git submodule status --recursive
 3. 按 `(name, version, source, checksum)` 逐条比较两把锁，单独审核新增项、多版本和 path 补丁。用 `cargo tree --locked -e features` 分别查看两个 manifest 的有效特性。确认子模块未改动，此后测试和构建都用 `--locked`。
 4. 跑[派生与完整加载金样](../profile/src/candidate_tests.rs)，覆盖行内/分行规则、显式 `GLOBAL`、空组回退、TLS 和禁止的副作用。再测[存储事务](../profile/src/store_tests.rs)和[桥回复](../test/profile-store.test.mjs)，串行重建双 ABI 普通包及实验包，复查桥大小、依赖与权限。更新前后的金样不一致时先查上游语义，不能直接刷新期望。
 5. 对照 [`host_text` / `profile_digest`](../../concord/crates/engine/src/apply/profile.rs)、[`HOST_OWNED_KEYS`](../../concord/crates/engine/src/views.rs) 和[默认字段](../../concord/crates/config/src/keys.rs)，复核[样例摘要](../profile/src/journal.rs)的默认值注入、移除顺序和 YAML 序列化。`config.apply` 的 `digest` 不是源文件哈希。跑[两份样例的固定回执](../profile/src/journal_tests.rs)和[异常回复测试](../test/apply-transaction.test.mjs)，再用实际 OHOS 核心重跑 A → B → A。若不匹配，先查语义及旧 `good` 的恢复能力，不能直接更新摘要或放宽核对。
+6. 回归[交付锁与异常退出](../profile/src/journal_tests.rs)、[修订与替换](../profile/src/store_tests.rs)及[页面和扩展握手](../test/service-link.test.mjs)。保留旧 `FCP1` 合成草稿、`FCJ1` 记录与 A 文件做同签升级，确认换请求后能先恢复 A；重新派生 B 不应把请求注释带入配置或改变金样摘要。另测两进程目录不可见、旧回执、丢 B 回执和停止后换稿，失败均不得报通过。普通包需确认桥不导出 `profileTrial`，实验目录与个人草稿互不依赖。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 

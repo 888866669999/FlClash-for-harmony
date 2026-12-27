@@ -1,4 +1,3 @@
-import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { CoreClient } from './CoreClient';
@@ -43,10 +42,11 @@ function verifyGroups(value: Groups): void {
 
 export class ApplyTransaction {
   private readonly active: () => boolean;
-  private readonly ticket: string = util.generateRandomUUID(false);
+  private readonly ticket: string;
   private stage: string = 'open';
 
-  constructor(active: () => boolean) {
+  constructor(active: () => boolean, ticket: string) {
+    this.ticket = ticket;
     this.active = active;
   }
 
@@ -113,7 +113,7 @@ export class ApplyTransaction {
     this.enter('done');
   }
 
-  async run(root: string): Promise<void> {
+  async run(root: string, revision: number): Promise<void> {
     if (!bridge.serviceLab || !root || !this.active()) {
       throw new Error('Trial unavailable');
     }
@@ -127,11 +127,12 @@ export class ApplyTransaction {
         throw new Error('Engine is not idle');
       }
       this.enter('journal');
-      const good = await this.journal(root, 'open', 0);
+      const good = await this.journal(root, 'open', revision);
       opened = true;
       if (good !== '0' && good !== '1') {
         throw new Error('Invalid journal');
       }
+      hilog.info(0, 'CoreProbe', 'trial.handoff');
       this.enter('init');
       await initialize(client, root + '/profile-trial');
       await this.exercise(client, root, good === '1');

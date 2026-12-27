@@ -21,6 +21,18 @@ export enum Signal {
   TrialFailed
 }
 
+function isTrial(code: number): boolean {
+  return code === Signal.RunTrial || code === Signal.TrialPassed || code === Signal.TrialFailed;
+}
+
+export function trialRevision(raw: string | undefined): number {
+  if (typeof raw !== 'string' || !raw.length || raw.length > 10) {
+    return 0;
+  }
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 && value <= 4294967295 && String(value) === raw ? value : 0;
+}
+
 export class ProbeChannel {
   private readonly bundle: string;
   private readonly request: string;
@@ -39,7 +51,7 @@ export class ProbeChannel {
     this.subscriber = events.createSubscriberSync({ events: [this.name], publisherBundleName: bundle });
   }
 
-  async listen(receive: (code: number, challenge: string) => void): Promise<void> {
+  async listen(receive: (code: number, challenge: string, revision: number) => void): Promise<void> {
     try {
       await events.subscribeToEvent(this.subscriber, (event: events.CommonEventData) => {
         // The system filters the publisher at subscription. API 26 may omit its name on delivery.
@@ -49,8 +61,10 @@ export class ProbeChannel {
           return;
         }
         const challenge = event.parameters?.['challenge'] as string | undefined;
-        if (typeof challenge === 'string' && challenge.length === 36) {
-          receive(event.code ?? 0, challenge);
+        const code = event.code ?? 0;
+        const revision = isTrial(code) ? trialRevision(event.parameters?.['revision'] as string | undefined) : 0;
+        if (typeof challenge === 'string' && challenge.length === 36 && (!isTrial(code) || revision !== 0)) {
+          receive(code, challenge, revision);
         }
       });
     } catch {
@@ -62,9 +76,16 @@ export class ProbeChannel {
     }
   }
 
-  send(code: Signal, challenge: string): Promise<void> {
+  send(code: Signal, challenge: string, revision: number = 0): Promise<void> {
+    const parameters: Record<string, string> = { 'challenge': challenge };
+    if (isTrial(code)) {
+      if (!trialRevision(String(revision))) {
+        return Promise.reject(new Error('Invalid trial revision'));
+      }
+      parameters['revision'] = String(revision);
+    }
     const options: events.CommonEventPublishData = {
-      bundleName: this.bundle, data: this.request, code, parameters: { challenge }
+      bundleName: this.bundle, data: this.request, code, parameters
     };
     return new Promise<void>((resolve, reject) => {
       if (this.closed) {

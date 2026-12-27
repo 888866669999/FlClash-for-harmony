@@ -43,7 +43,7 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
     const channel = new ProbeChannel(this.context.applicationInfo.name, request);
     this.channel = channel;
     const challenge = util.generateRandomUUID(false);
-    await channel.listen((code, answer) => {
+    await channel.listen((code, answer, revision) => {
       if (this.channel !== channel || answer !== challenge) {
         return;
       }
@@ -52,7 +52,7 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
       }
       if (!this.consumed && code === Signal.RunTrial) {
         this.consumed = true;
-        this.trial(channel, challenge).catch(() => this.stop());
+        this.trial(channel, challenge, request, revision).catch(() => this.stop());
         return;
       }
       if (!this.consumed && code === Signal.PrepareService) {
@@ -79,19 +79,19 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
-  private async trial(channel: ProbeChannel, challenge: string): Promise<void> {
+  private async trial(channel: ProbeChannel, challenge: string, request: string, revision: number): Promise<void> {
     const active = (): boolean => this.channel === channel && !this.cancelled;
     let result = Signal.TrialFailed;
     try {
       if (bridge.serviceLab) {
-        await new ApplyTransaction(active).run(this.context.filesDir);
+        await new ApplyTransaction(active, request).run(this.context.filesDir, revision);
         result = Signal.TrialPassed;
       }
     } catch {
       hilog.warn(0, 'CoreProbe', 'extension.trial_failed');
     }
     if (active()) {
-      await channel.send(result, challenge);
+      await channel.send(result, challenge, revision);
     }
   }
 

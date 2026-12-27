@@ -10,7 +10,12 @@ const event = `${bundle}.CORE_PROBE`;
 const channel = compile('diagnostic/ProbeChannel');
 const controller = compile('diagnostic/CoreProbe');
 
-function setup({ launch, stop, register, startError } = {}) {
+const directory = '/private/files';
+const revision = '4294967295';
+
+function setup({ launch, stop, register, startError, lab = true, prepare = () => revision,
+  verify = () => 'ok', filesDir = directory } = {}) {
+  const handoff = [];
   const starts = [], stops = [], sent = [], timers = new Map();
   const challenge = randomUUID();
   let state, listener, subscription, authorization;
@@ -37,6 +42,20 @@ function setup({ launch, stop, register, startError } = {}) {
     stopVpnExtensionAbility(want) { stops.push(want); return Promise.resolve(stop?.()); },
   };
   const modules = {
+    '../service/ServiceLink': {
+      LinkState: { Closed: 0 },
+      ServiceLink: class {
+        constructor(directory, changed) { this.changed = changed; }
+        observe() { this.changed(0); }
+      },
+    },
+    'libflclash_bridge.so': { default: {
+      serviceLab: lab,
+      async profileTrial(...args) {
+        handoff.push(args);
+        return args[1] === 'prepare' ? prepare() : verify();
+      },
+    } },
     '@kit.ArkTS': { util: { generateRandomUUID: () => randomUUID() } },
     '@kit.BasicServicesKit': { commonEventManager: events },
     '@kit.NetworkKit': { vpnExtension: vpn },
@@ -52,9 +71,10 @@ function setup({ launch, stop, register, startError } = {}) {
   }
   modules['./ProbeChannel'] = load(channel);
   const { coreProbe: probe, ProbeKind, ProbeState } = load(controller);
-  probe.attach(value => { state = ProbeState[value]; });
+  const changed = value => { state = ProbeState[value]; };
+  probe.attach(changed, filesDir);
   return {
-    probe, starts, stops, sent, challenge, ...modules['./ProbeChannel'].Signal,
+    probe, starts, stops, sent, challenge, handoff, detach: () => probe.detach(changed), ...modules['./ProbeChannel'].Signal,
     get state() { return state; },
     get subscription() { return subscription; },
     get request() { return starts.at(-1).parameters.request; },
@@ -63,7 +83,9 @@ function setup({ launch, stop, register, startError } = {}) {
     deny() { authorization(false); },
     get unregistered() { return unregistered; },
     send(code, overrides = {}) {
-      listener({ event, data: this.request, code, parameters: { challenge }, ...overrides });
+      const trial = code === this.TrialPassed || code === this.TrialFailed;
+      const parameters = trial ? { challenge, revision } : { challenge };
+      listener({ event, data: this.request, code, parameters, ...overrides });
     },
     expire(ms) {
       const entry = [...timers].find(([, delay]) => delay === ms);
@@ -201,6 +223,7 @@ for (const [action, response, result] of [
     if (response) x.send(x[response]); else x.expire(5000);
     await flush();
     assert.equal(x.state, result);
+    assert.equal(x.handoff.length, 0);
     x.checkClosed();
   });
 }
@@ -269,17 +292,27 @@ test('trial waits for a matching challenge and extension shutdown, not another p
   await x.trial();
   x.send(x.Ready);
   assert.equal(x.state, 'TrialChecking');
-  assert.deepEqual(x.sent.map(e => e.code), [x.RunTrial]);
+  assert.deepEqual(x.handoff, [[directory, 'prepare', 0, x.request]]);
+  assert.deepEqual(x.starts[0].parameters, { request: x.request });
+  assert.deepEqual(x.sent, [{ event, bundleName: bundle, data: x.request, code: x.RunTrial,
+    parameters: { challenge: x.challenge, revision } }]);
   for (const code of [x.Passed, x.Failed, x.TunnelPassed, x.ServiceReady]) x.send(code);
-  x.send(x.TrialPassed, { parameters: { challenge: randomUUID() } });
+  x.send(x.TrialPassed, { parameters: { challenge: randomUUID(), revision } });
+  x.send(x.TrialPassed, { data: randomUUID() });
+  for (const bad of [undefined, 4294967295, '2', '4294967296', '04294967295', [revision], '0', '-1']) {
+    x.send(x.TrialPassed, { parameters: { challenge: x.challenge, revision: bad } });
+    x.send(x.TrialFailed, { parameters: { challenge: x.challenge, revision: bad } });
+  }
   assert.equal(x.state, 'TrialChecking');
   x.send(x.TrialPassed);
   assert.equal(x.state, 'Stopping');
   await x.trial();
   assert.equal(x.starts.length, 1);
+  assert.equal(x.handoff.length, 1);
   stop.resolve();
   await flush();
   assert.equal(x.state, 'TrialPassed');
+  assert.deepEqual(x.handoff[1], [directory, 'verify', Number(revision), x.request]);
   x.checkClosed();
 });
 
@@ -293,6 +326,72 @@ for (const result of ['TrialFailed', 'StopFailed', 'Idle', 'TimedOut']) {
     else x.send(result === 'StopFailed' ? x.TrialPassed : x.TrialFailed);
     await flush();
     assert.equal(x.state, result);
+    assert.equal(x.handoff.length, 1);
+    x.checkClosed();
+  });
+}
+
+test('no extension launch when the handoff is disabled, unavailable or malformed', async () => {
+  for (const options of [{ lab: false }, { filesDir: '' }, { prepare: () => Promise.reject(new Error()) },
+    ...['', '0', '01', '1e3', '+4', ' 3', '123\n', '4294967296', '1.5', 1, ['1'], null].map(raw => ({ prepare: () => raw }))]) {
+    const x = setup(options);
+    await x.trial();
+    assert.equal(x.state, 'TrialFailed');
+    assert.equal(x.handoff.length, options.lab === false || options.filesDir === '' ? 0 : 1);
+    assert.deepEqual([x.starts.length, x.sent.length, x.subscription], [0, 0, undefined]);
+    x.checkClosed();
+  }
+});
+
+for (const action of ['cancel', 'detach', 'timeout']) {
+  test(`a late prepare cannot launch after ${action}`, async () => {
+    const late = Promise.withResolvers();
+    const x = setup({ prepare: () => late.promise });
+    await x.trial();
+    assert.equal(x.state, 'Waiting');
+    if (action === 'timeout') x.expire(60000);
+    else if (action === 'detach') x.detach();
+    else x.probe.cancel();
+    late.resolve('1');
+    await flush();
+    assert.deepEqual([x.starts.length, x.sent.length, x.subscription], [0, 0, undefined]);
+    if (action !== 'detach') assert.equal(x.state, action === 'timeout' ? 'TimedOut' : 'Idle');
+    x.checkClosed();
+  });
+}
+
+for (const reason of ['changed', 'rejected', 'cancel', 'timeout', 'slow stop']) {
+  test(`handoff verification after TrialPassed: ${reason}`, async () => {
+    const gate = Promise.withResolvers(), stop = Promise.withResolvers();
+    const x = setup({ verify: () => gate.promise, stop: () => stop.promise });
+    await x.trial();
+    x.send(x.Ready);
+    x.send(x.TrialPassed);
+    if (reason === 'slow stop') x.expire(5000);
+    stop.resolve();
+    await flush();
+    if (reason === 'slow stop') {
+      assert.equal(x.state, 'TimedOut');
+      assert.equal(x.handoff.length, 1);
+    } else {
+      assert.equal(x.state, 'Stopping');
+      assert.equal(x.handoff.length, 2);
+      if (reason === 'timeout') {
+        x.expire(5000);
+        assert.equal(x.state, 'TimedOut');
+        await x.start();
+        gate.resolve('ok');
+        await flush();
+        assert.equal(x.state, 'Waiting');
+        x.probe.cancel();
+      } else if (reason === 'cancel') {
+        x.probe.cancel();
+        gate.resolve('ok');
+      } else if (reason === 'rejected') gate.reject(new Error());
+      else gate.resolve('stale');
+      await flush();
+      assert.equal(x.state, ['cancel', 'timeout'].includes(reason) ? 'Idle' : 'TrialFailed');
+    }
     x.checkClosed();
   });
 }

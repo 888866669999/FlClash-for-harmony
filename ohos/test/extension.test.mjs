@@ -34,8 +34,8 @@ function setup(options = {}) {
   const modules = {
     'libflclash_bridge.so': { default: { serviceLab: options.lab === true } },
     './ApplyTransaction': { ApplyTransaction: class {
-      constructor(active) { this.active = active; }
-      async run(root) { await options.trial(root, this.active); }
+      constructor(active, owner) { Object.assign(this, { active, owner }); }
+      async run(root, revision) { await options.trial(root, this.active, this.owner, revision); }
     } },
     '@kit.AbilityKit': {},
     '@kit.ArkTS': { util: { generateRandomUUID(secure) { uuidArgs.push(secure); return secret; } } },
@@ -205,26 +205,33 @@ test('watchdog closes the channel, survives destroy failure and ignores late eve
 
 for (const mode of ['normal', 'run', 'failed', 'destroyed']) {
   test(`trial ${mode}: no tunnel, private directory only, one authenticated request`, async () => {
-    let count = 0;
-    const x = setup({ lab: mode !== 'normal', trial: async (root, active) => {
-      count++;
-      assert.equal(root, x.context.filesDir);
-      assert(active());
+    const calls = [];
+    const x = setup({ lab: mode !== 'normal', trial: async (root, active, owner, revision) => {
+      calls.push([root, active(), owner, revision]);
       if (mode === 'failed') throw new Error('untrusted details');
       if (mode === 'destroyed') { x.ability.onDestroy(); assert(!active()); }
     } });
     await x.open();
-    x.emit(x.Signal.RunTrial, { challenge: wrong });
-    assert.equal(count, 0);
-    x.emit(x.Signal.RunTrial);
-    x.emit(x.Signal.RunTrial);
+    const parameters = { challenge: secret, revision: '4294967295' };
+    x.emit(x.Signal.RunTrial, { ...parameters, challenge: wrong });
+    for (const revision of [undefined, 1, '', '0', '01', '1.0', ' 1', '-1', '4294967296']) {
+      x.emit(x.Signal.RunTrial, { challenge: secret, revision });
+    }
+    await flush();
+    assert.deepEqual(codes(x), [x.Signal.Ready]);
+    assert.deepEqual(calls, []);
+    x.emit(x.Signal.RunTrial, parameters);
+    x.emit(x.Signal.RunTrial, { ...parameters, revision: '1' });
     x.emit(x.Signal.RunTunnel);
     await flush();
-    assert.equal(count, mode === 'normal' ? 0 : 1);
+    assert.deepEqual(calls, mode === 'normal' ? [] : [[x.context.filesDir, true, request, 4294967295]]);
     assert.deepEqual([x.tunnels.length, x.runs.length], [0, 0]);
     const expected = mode === 'run' ? x.Signal.TrialPassed : x.Signal.TrialFailed;
     assert.deepEqual(codes(x), mode === 'destroyed' ? [x.Signal.Ready] : [x.Signal.Ready, expected]);
     assert(!JSON.stringify([x.logs, x.sent]).includes('untrusted details'));
-    if (mode !== 'destroyed') x.ability.onDestroy();
+    if (mode !== 'destroyed') {
+      assert.deepEqual(x.sent.at(-1).parameters, parameters);
+      x.ability.onDestroy();
+    }
   });
 }

@@ -1,3 +1,4 @@
+use crate::store::handoff::{self, Handoff, SOURCE};
 use crate::store::{
     Failure, discard_temp, open_directory, private_file, replace_checked, sync_dir,
 };
@@ -10,15 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use uuid::Uuid;
 
-const SOURCE: &str = include_str!("../fixtures/sample.yaml");
-
-fn fixture(revision: u8) -> Result<String, Failure> {
-    let input = match revision {
-        1 => SOURCE.to_owned(),
-        2 => SOURCE.replace("port: 443", "port: 8443"),
-        _ => return Err(Failure::Stale),
-    };
-    let (text, counts) = inspect::checked(input.as_bytes()).map_err(Failure::Invalid)?;
+fn derive(input: &[u8]) -> Result<String, Failure> {
+    let (text, counts) = inspect::checked(input).map_err(Failure::Invalid)?;
     candidate::derive(text, &counts).map_err(Failure::Candidate)
 }
 
@@ -73,7 +67,7 @@ impl Record {
 }
 
 struct Trial {
-    owner: Uuid,
+    handoff: Handoff,
     directory: PathBuf,
     _lock: File,
     record: Record,
@@ -82,12 +76,13 @@ struct Trial {
 }
 
 impl Trial {
-    fn open(root: &Path, owner: Uuid) -> Result<Self, Failure> {
+    fn open(root: &Path, owner: Uuid, expected: u32) -> Result<Self, Failure> {
+        let handoff = Handoff::acquire(root, owner, expected)?;
         let (directory, lock) = open_directory(root, "profile-trial")?;
         lock.try_lock().map_err(|_| Failure::Storage)?;
         let record = Record::read(&directory)?;
         Ok(Self {
-            owner,
+            handoff,
             directory,
             _lock: lock,
             record,
@@ -97,7 +92,11 @@ impl Trial {
     }
 
     fn sample(&self, revision: u8, create: bool) -> Result<String, Failure> {
-        let yaml = fixture(revision)?;
+        let yaml = match revision {
+            1 => derive(SOURCE.as_bytes())?,
+            2 => derive(&self.handoff.read()?)?,
+            _ => return Err(Failure::Stale),
+        };
         let path = self.directory.join(format!("sample-{revision}.yaml"));
         match read_exact_file(&path, yaml.len())? {
             Some(bytes) if bytes == yaml.as_bytes() => {}
@@ -195,15 +194,26 @@ pub(crate) fn request(
     if id.len() != 36 || owner.is_nil() {
         return Err(Failure::Stale);
     }
+    if op == "prepare" && revision == 0 && digest.is_none() {
+        return handoff::prepare(root, owner).map(|r| r.to_string());
+    }
+    if op == "verify" && digest.is_none() {
+        let trial = Trial::open(root, owner, revision)?;
+        if trial.record.good != 1 || trial.record.pending != 0 {
+            return Err(Failure::Stale);
+        }
+        trial.sample(1, false)?;
+        return Ok("ok".into());
+    }
     let mut active = ACTIVE.lock().map_err(|_| Failure::Storage)?;
-    if op == "open" && revision == 0 && digest.is_none() && active.is_none() {
-        let trial = Trial::open(root, owner)?;
+    if op == "open" && digest.is_none() && active.is_none() {
+        let trial = Trial::open(root, owner, revision)?;
         let good = trial.record.good;
         *active = Some(trial);
         return Ok(good.to_string());
     }
     let trial = active.as_mut().ok_or(Failure::Stale)?;
-    if trial.owner != owner || trial.directory.parent() != Some(root) {
+    if trial.handoff.owner != owner || trial.directory.parent() != Some(root) {
         return Err(Failure::Stale);
     }
     if op == "close" && revision == 0 && digest.is_none() {

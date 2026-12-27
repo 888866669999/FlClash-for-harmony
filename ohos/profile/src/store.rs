@@ -7,6 +7,10 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
+#[cfg(any(test, feature = "apply-lab"))]
+#[path = "handoff.rs"]
+pub(crate) mod handoff;
+
 const MAGIC: &[u8; 4] = b"FCP1";
 const HEADER: usize = 16;
 const HASH: usize = 32;
@@ -109,6 +113,30 @@ impl Store {
         data.extend_from_slice(&self.current);
         data.extend_from_slice(&self.previous);
         replace_checked(directory, path, temp, &data)
+    }
+
+    fn load(directory: &Path) -> Result<Self, Failure> {
+        discard_temp(&directory.join("draft.tmp"))?;
+        Self::read(&directory.join("draft"))
+    }
+
+    fn commit(
+        mut self,
+        directory: &Path,
+        operation: &str,
+        expected: u32,
+        input: &[u8],
+    ) -> Result<Summary, Failure> {
+        let revision = self.revision;
+        let summary = self.update(operation, expected, input)?;
+        let temp = directory.join("draft.tmp");
+        if summary.revision != revision
+            && let Err(e) = self.write(directory, &directory.join("draft"), &temp)
+        {
+            let _ = discard_temp(&temp);
+            return Err(e.into());
+        }
+        Ok(summary)
     }
 
     fn update(&mut self, operation: &str, expected: u32, input: &[u8]) -> Result<Summary, Failure> {
@@ -230,19 +258,7 @@ pub(crate) fn transact(
 ) -> Result<Summary, Failure> {
     let (directory, lock) = open_directory(root, "profiles")?;
     lock.lock()?;
-    let path = directory.join("draft");
-    let temp = directory.join("draft.tmp");
-    discard_temp(&temp)?;
-    let mut store = Store::read(&path)?;
-    let revision = store.revision;
-    let summary = store.update(operation, expected, input)?;
-    if summary.revision != revision
-        && let Err(e) = store.write(&directory, &path, &temp)
-    {
-        let _ = discard_temp(&temp);
-        return Err(e.into());
-    }
-    Ok(summary)
+    Store::load(&directory)?.commit(&directory, operation, expected, input)
 }
 
 #[cfg(test)]

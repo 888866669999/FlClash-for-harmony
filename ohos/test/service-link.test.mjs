@@ -13,6 +13,7 @@ function setup(options = {}) {
   let extension, socket, current, receipt = '', pending = false;
   const bridge = {
     serviceLab: options.lab ?? true,
+    profileTrial: options.profileTrial,
     listenControl(directory) {
       assert.equal(directory, filesDir);
       assert.equal(socket, undefined);
@@ -106,7 +107,7 @@ function setup(options = {}) {
     '@kit.NetworkKit': { vpnExtension, VpnExtensionAbility: class {} },
     '@kit.BasicServicesKit': { commonEventManager: events, systemDateTime: clock },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
-    './ApplyTransaction': {},
+    './ApplyTransaction': { ApplyTransaction: options.ApplyTransaction },
     './EngineCheck': { EngineCheck },
     './SystemTunnel': { SystemTunnel: class { constructor(context) { this.context = context; } } },
   });
@@ -132,6 +133,7 @@ function setup(options = {}) {
       show, hide: () => coreProbe.detach(changed), back: () => coreProbe.cancelDiagnostic(),
       start: () => coreProbe.start(bundle, ProbeKind.Service), stop: () => coreProbe.cancel(),
       diagnostic: () => coreProbe.start(bundle, ProbeKind.Tunnel),
+      trial: () => coreProbe.start(bundle, ProbeKind.Trial),
     };
   }
   const ui = page();
@@ -146,6 +148,33 @@ function setup(options = {}) {
     },
   };
 }
+
+test('same-bundle trial carries the prepared revision to the extension and verifies it only after stop', async () => {
+  const calls = [];
+  const x = setup({
+    async profileTrial(root, op, revision, owner) {
+      calls.push([root, op, revision, owner, x.stats.stops]);
+      return op === 'prepare' ? '2147483649' : 'ok';
+    },
+    ApplyTransaction: class {
+      constructor(active, owner) { this.owner = owner; }
+      async run(root, revision) { calls.push([root, 'apply', revision, this.owner, x.stats.stops]); }
+    },
+  });
+  await x.advance(0);
+  x.ui.trial(); x.ui.trial();
+  await x.advance(100);
+  assert.equal(x.state(), 'TrialPassed');
+  const owner = calls[0][3];
+  assert.equal(owner.length, 36);
+  assert.deepEqual(calls, [
+    [filesDir, 'prepare', 0, owner, 0],
+    [filesDir, 'apply', 2147483649, owner, 0],
+    [filesDir, 'verify', 2147483649, owner, 1],
+  ]);
+  assert.equal(x.stats.starts, 1);
+  assert.equal(x.stats.observers + x.stats.opens + x.stats.runs + x.listeners.size + x.timers.size, 0);
+});
 
 test('same-bundle handshake to service: ten serial runs, no competing diagnostic or leaking subscriptions', async () => {
   const x = setup();

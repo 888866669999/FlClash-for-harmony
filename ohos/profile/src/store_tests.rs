@@ -268,3 +268,54 @@ fn preview_is_bound_to_the_current_draft_and_never_writes_or_returns_the_candida
     assert_eq!(s.ffi("delete", 5, &[], 64), "6:0:0:0:0");
     assert_eq!(s.ffi("preview", 6, &[], 64), "stale");
 }
+
+#[test]
+fn handoff_rejects_restored_deleted_or_recreated_drafts_and_wrong_roots() {
+    use handoff::{Handoff, prepare};
+    use uuid::Uuid;
+    let root = Sandbox::new();
+    let a = Uuid::from_u128(1);
+    let b = Uuid::from_u128(2);
+    let dir = root.0.join("profile-handoff");
+    assert_eq!(prepare(&root.0, a).unwrap(), 1);
+    assert!(Handoff::acquire(&Sandbox::new().0, a, 1).is_err());
+    assert_eq!(prepare(&root.0, b).unwrap(), 2);
+    assert!(Handoff::acquire(&root.0, a, 1).is_err());
+    assert!(Handoff::acquire(&root.0, b, 1).is_err());
+    assert!(Handoff::acquire(&root.0, a, 2).is_err());
+    let change = |op, rev| {
+        Store::load(&dir)
+            .unwrap()
+            .commit(&dir, op, rev, &[])
+            .unwrap()
+            .revision
+    };
+    assert_eq!(change("restore", 2), 3);
+    assert!(Handoff::acquire(&root.0, a, 1).is_err());
+    assert!(Handoff::acquire(&root.0, a, 3).is_ok());
+    assert_eq!(change("delete", 3), 4);
+    assert!(Handoff::acquire(&root.0, a, 3).is_err());
+    assert!(Handoff::acquire(&root.0, a, 4).is_err());
+    assert_eq!(prepare(&root.0, a).unwrap(), 5);
+    assert!(Handoff::acquire(&root.0, a, 3).is_err());
+    fs::remove_file(dir.join("draft")).unwrap();
+    assert_eq!(prepare(&root.0, b).unwrap(), 1);
+    assert!(Handoff::acquire(&root.0, a, 1).is_err());
+    assert!(!root.0.join("profiles").exists());
+}
+
+#[test]
+fn a_valid_container_with_different_bytes_is_not_the_requested_fixture() {
+    let root = Sandbox::new();
+    let owner = uuid::Uuid::from_u128(42);
+    let rev = handoff::prepare(&root.0, owner).unwrap();
+    let dir = root.0.join("profile-handoff");
+    let file = dir.join("draft");
+    let mut draft = Store::load(&dir).unwrap();
+    draft.current = handoff::SOURCE.as_bytes().to_vec();
+    draft.write(&dir, &file, &dir.join("draft.tmp")).unwrap();
+    assert!(handoff::Handoff::acquire(&root.0, owner, rev).is_err());
+    fs::write(&file, b"broken").unwrap();
+    assert_eq!(handoff::prepare(&root.0, owner), Err(Failure::Corrupt));
+    assert_eq!(fs::read(&file).unwrap(), b"broken");
+}

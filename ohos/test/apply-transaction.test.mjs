@@ -8,6 +8,7 @@ const root = '/private/应用/files', home = `${root}/profile-trial`;
 const methods = JSON.parse(readFileSync(new URL('../../concord/schema/api.json', import.meta.url)))
   .methods.map(entry => entry.name);
 const A = 'a'.repeat(64), B = 'b'.repeat(64);
+const draftRevision = 987;
 const path = rev => `${home}/sample-${rev}.yaml`;
 const checks = ['config.validate', 'config.apply', 'config.general', 'rule.list', 'engine.state', 'proxy.groups'];
 
@@ -40,7 +41,7 @@ function resultFor(method, pass) {
   }
 }
 
-function setup({ lab = true, good = '0', journal, rpc, close } = {}) {
+function setup({ lab = true, good = '0', request = randomUUID(), revision = draftRevision, journal, rpc, close } = {}) {
   const trace = [], calls = [], entries = [], logs = [];
   let active = true, pass = 0;
   const bridge = {
@@ -79,8 +80,8 @@ function setup({ lab = true, good = '0', journal, rpc, close } = {}) {
   x.load('extension/CoreClient');
   const config = x.load('extension/Configuration');
   const { ApplyTransaction } = x.load('extension/ApplyTransaction');
-  const run = () => new ApplyTransaction(() => active).run(root);
-  return { run, config, trace, calls, entries, logs, cancel: () => { active = false; } };
+  const run = () => new ApplyTransaction(() => active, request).run(root, revision);
+  return { run, request, revision, config, trace, calls, entries, logs, cancel: () => { active = false; } };
 }
 
 for (const good of ['0', '1']) {
@@ -88,11 +89,17 @@ for (const good of ['0', '1']) {
     const x = setup({ good });
     await x.run();
     assert.deepEqual(x.trace, [
-      'connect', 'core.hello', 'open:0', 'core.init', good === '1' ? 'restore:1' : 'stage:1',
+      'connect', 'core.hello', `open:${x.revision}`, 'core.init', good === '1' ? 'restore:1' : 'stage:1',
       ...checks, 'confirm:1', 'stage:2', ...checks, 'restore:1', ...checks, 'confirm:1', 'disconnect', 'close:0',
     ]);
     const ticket = x.entries[0].input;
+    assert.equal(ticket, x.request);
     assert.equal(ticket.length, 36);
+    assert.deepEqual(x.entries.map(({ op, rev }) => `${op}:${rev}`), [
+      `open:${x.revision}`, good === '1' ? 'restore:1' : 'stage:1', 'confirm:1', 'stage:2',
+      'restore:1', 'confirm:1', 'close:0',
+    ]);
+    assert.equal(x.entries.filter(({ rev }) => rev === x.revision).length, 1);
     for (const { dir, op, input } of x.entries) {
       assert.equal(dir, root);
       assert.equal(input, op === 'confirm' ? `${ticket}:${A}` : ticket);
@@ -105,8 +112,44 @@ for (const good of ['0', '1']) {
         return method === 'config.apply' ? { source: { whole: profile } } : { profile };
       }));
     }
-    assert.deepEqual(x.logs.map(log => log[2]), ['trial.baseline', 'trial.veto', 'trial.restored']);
+    assert.deepEqual(x.logs.map(log => log[2]),
+      ['trial.handoff', 'trial.baseline', 'trial.veto', 'trial.restored']);
     assert(!JSON.stringify(x.logs).includes(ticket));
+    assert(!JSON.stringify(x.logs).includes(String(x.revision)));
+    x.config.claimEngine();
+    x.config.releaseEngine();
+  });
+}
+
+for (const [condition, fail, attemptsClose] of [
+  ['expired draft', () => { throw new Error('private data'); }, false],
+  ['missing draft', () => '', true],
+]) {
+  test(`${condition}: failed open leaves the core uninitialized and allows retry`, async () => {
+    let first = true;
+    const x = setup({
+      journal(op) {
+        if (op === 'open' && first) {
+          first = false;
+          return fail();
+        }
+      },
+    });
+    await assert.rejects(x.run(), /trial failed/);
+    assert.deepEqual(x.entries[0], { dir: root, op: 'open', rev: x.revision, input: x.request });
+    assert(!x.calls.some(({ method }) => ['core.init', 'config.validate', 'config.apply'].includes(method)));
+    assert(!x.logs.some(log => log[2] === 'trial.handoff'));
+    assert(!JSON.stringify(x.logs).includes('private data'));
+    const expectedEntries = [`open:${x.revision}`];
+    if (attemptsClose) {
+      expectedEntries.push('close:0');
+      assert.deepEqual(x.entries[1], { dir: root, op: 'close', rev: 0, input: x.request });
+    }
+    assert.deepEqual(x.entries.map(({ op, rev }) => `${op}:${rev}`), expectedEntries);
+    await x.run();
+    assert.equal(x.calls.filter(({ method }) => method === 'config.apply').length, 3);
+    assert.equal(x.logs.filter(log => log[2] === 'trial.handoff').length, 1);
+    assert.equal(x.trace.at(-1), 'close:0');
     x.config.claimEngine();
     x.config.releaseEngine();
   });
