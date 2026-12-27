@@ -1,14 +1,38 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 import { sandbox } from './service-fixture.mjs';
 
 const version = 'test-version';
-const requiredMethods = [
-  'core.init', 'config.validate', 'config.apply', 'config.general', 'rule.list',
-  'core.stats', 'engine.state', 'engine.start', 'tun.start', 'tun.stop', 'engine.stop',
-  'network.update',
-];
+const schema = JSON.parse(readFileSync(new URL('../../concord/schema/api.json', import.meta.url)));
+const requiredMethods = schema.methods.map(method => method.name);
+
+test('the pinned core exposes the connection stream and evidence fields consumed by the lab', () => {
+  const watch = schema.methods.find(method => method.name === 'connection.watch');
+  assert.equal(watch.kind, 'stream');
+  assert.equal(watch.params.$ref, '#/$defs/ConnectionWatchParams');
+  assert.equal(watch.snapshot.$ref, '#/$defs/ConnectionSnapshot');
+  assert.equal(watch.stream.policy, 'resync');
+  assert.equal(watch.stream.event.$ref, '#/$defs/ConnectionDelta');
+  const defs = schema.$defs;
+  assert.equal(defs.ConnectionWatchParams.properties.credit.format, 'uint32');
+  assert(defs.ConnectionWatchParams.properties.counters.type.includes('boolean'));
+  assert.equal(defs.ConnectionSnapshot.properties.connections.items.$ref, '#/$defs/ConnectionInfo');
+  const fields = defs.ConnectionDelta.properties;
+  assert.equal(fields.opened.items.$ref, '#/$defs/ConnectionInfo');
+  assert.equal(fields.closed.items.format, 'uint64');
+  assert.equal(fields.counters.items.$ref, '#/$defs/ConnectionCounter');
+  assert.equal(fields.ended.items.$ref, '#/$defs/ConnectionEnd');
+  for (const name of [
+    'id', 'start', 'network', 'sourceIp', 'sourcePort', 'destinationIp', 'destinationPort', 'remoteDestination',
+    'inboundType', 'chains', 'rule', 'ruleIndex', 'rulePayload', 'mitm', 'mitmRefused', 'failure', 'upload', 'download',
+  ]) assert(Object.hasOwn(defs.ConnectionInfo.properties, name), name);
+  for (const name of ['id', 'upload', 'download']) assert(defs.ConnectionCounter.required.includes(name));
+  for (const name of ['id', 'reason', 'endedAt']) assert(defs.ConnectionEnd.required.includes(name));
+  assert.equal(defs.ConnectionEnd.properties.reason.$ref, '#/$defs/ConnectionEndReason');
+  for (const reason of ['local', 'remote', 'finished']) assert(defs.ConnectionEndReason.enum.includes(reason));
+});
 
 function hello(overrides = {}) {
   return {
@@ -67,6 +91,7 @@ function setup() {
   };
   const x = sandbox({ 'libflclash_bridge.so': { default: bridge } });
   x.load('extension/CoreClient');
+  x.load('extension/ConnectionProof');
   const { ServiceClient } = x.load('extension/ServiceClient');
   const failures = [];
   const client = new ServiceClient(() => failures.push('failed'));
@@ -151,6 +176,7 @@ test('real validateHello and initial health checks reject before subscribing', a
     hello({ platform: { os: 'ohos', privileged: false, capabilities: ['host.protect'] } }),
     hello({ methods: requiredMethods.filter(method => method !== 'engine.state') }),
     hello({ methods: requiredMethods.filter(method => method !== 'network.update') }),
+    hello({ methods: requiredMethods.filter(method => method !== 'connection.watch') }),
     hello({ engine: { state: 'stopped' } }),
     hello({ engine: { state: 'running', faults: ['service'] } }),
   ];
@@ -502,3 +528,126 @@ for (const mode of ['invalid', 'error', 'refuse', 'throw', 'timeout', 'stop']) {
     assert.deepEqual(h.sent.at(-1).params, { id: 2 });
   });
 }
+
+const opened = { opened: [{
+  id: 1, start: 1711111110000, network: 'tcp', sourceIp: '192.0.2.1', sourcePort: 45001,
+  destinationIp: '192.0.2.2', destinationPort: 18080, inboundType: 'Tun', remoteDestination: '127.0.0.1',
+  chains: ['LOCAL-CHECK'], rule: 'IPCIDR', rulePayload: '192.0.2.2/32', ruleIndex: 0,
+  upload: 0, download: 0, mitm: false, mitmRefused: false,
+}] };
+const closed = {
+  closed: [1], counters: [{ id: 1, upload: 32, download: 32 }],
+  ended: [{ id: 1, reason: 'finished', endedAt: 1711111110010 }],
+};
+
+async function subscribe(h) {
+  await establish(h);
+  const wait = h.client.watchConnections();
+  assert.deepEqual(h.sent.at(-1), {
+    jsonrpc: '2.0', id: 4, method: 'connection.watch', params: { credit: 4, counters: false },
+  });
+  h.reply(4, { sub: 12, snapshot: { connections: [] } });
+  await wait;
+}
+
+function cancelled(h) {
+  assert.deepEqual(h.sent.filter(f => f.method === '$/cancel').map(f => f.params), [{ id: 4 }, { id: 2 }]);
+  assert.equal(h.closed, 1);
+  assert.equal(h.x.timers.size, 0);
+}
+
+test('engine, connections and network ACKs interleave with independent sequences, credit and cancellation', async () => {
+  const h = setup();
+  await subscribe(h);
+  await assert.rejects(h.client.watchConnections());
+  const update = h.client.updateNetwork([], false);
+  const receipt = Promise.withResolvers();
+  const proof = h.client.verifyProxy(() => receipt.promise);
+  h.event({ sub: 7, seq: 1, data: [status()] });
+  h.event({ sub: 12, seq: 1, data: [opened] });
+  h.reply(5, {});
+  await update;
+  h.event({ sub: 7, seq: 2, data: [status()] });
+  receipt.resolve(45001);
+  await flush();
+  h.event({ sub: 12, seq: 2, data: [closed] });
+  await proof;
+  assert.deepEqual(h.sent.filter(f => f.method === '$/credit').map(f => f.params),
+    [7, 12, 7, 12].map(sub => ({ sub, n: 1 })));
+  assert.deepEqual(h.failures, []);
+  h.client.close();
+  h.client.close();
+  cancelled(h);
+});
+
+test('no probe before the isolated connection snapshot or after a close', async () => {
+  const h = setup();
+  let ran = false;
+  const run = async () => { ran = true; return 45001; };
+  await assert.rejects(h.client.watchConnections());
+  await establish(h);
+  const watch = h.client.watchConnections();
+  await assert.rejects(h.client.verifyProxy(run));
+  h.event({ sub: 7, seq: 1, data: [status()] });
+  h.reply(4, { sub: 12, snapshot: { connections: [] } });
+  await watch;
+  h.client.close();
+  await assert.rejects(h.client.verifyProxy(run));
+  assert.equal(ran, false);
+  assert.deepEqual(h.failures, []);
+  cancelled(h);
+});
+
+test('a bad or late connection baseline cancels both subscriptions', async () => {
+  for (const reply of [
+    { sub: 0, snapshot: { connections: [] } }, { sub: 7, snapshot: { connections: [] } },
+    { sub: 1.5, snapshot: { connections: [] } }, { sub: 12 }, { sub: 12, snapshot: {} },
+    { sub: 12, snapshot: { connections: [{}] } }, 'early', 'timeout', 'close',
+  ]) {
+    const h = setup();
+    await establish(h);
+    const result = outcome(h.client.watchConnections());
+    if (reply === 'timeout') await h.x.advance(3000);
+    else if (reply === 'early') h.event({ sub: 12, seq: 1, data: [opened] });
+    else if (reply === 'close') h.client.close();
+    else h.reply(4, reply);
+    assert.equal((await result).ok, false);
+    assert.deepEqual(h.failures, reply === 'close' ? [] : ['failed']);
+    cancelled(h);
+  }
+});
+
+test('connection gaps, extra activity and invalid records stop the monitor without credit', async () => {
+  for (const batch of [
+    { seq: 2 }, { sub: 13 }, { sub: 0 }, { resync: true }, { dropped: 1 }, { data: [] },
+    { data: [status()] }, { data: [closed] }, { data: [opened, closed, opened] },
+    { data: [{ opened: [{ ...opened.opened[0], remoteDestination: '192.0.2.2' }] }] },
+    null,
+  ]) {
+    const h = setup();
+    await subscribe(h);
+    const probe = batch === null ? undefined : outcome(h.client.verifyProxy(async () => 45001));
+    h.event({ sub: 12, seq: 1, data: [opened], ...(batch ?? {}) });
+    if (probe) assert.equal((await probe).ok, false);
+    assert.deepEqual(h.failures, ['failed']);
+    assert(!h.sent.some(f => f.method === '$/credit'));
+    cancelled(h);
+  }
+});
+
+test('evidence timeout, late receipt, rejected credit and engine loss cannot confirm a transfer', async () => {
+  for (const failure of ['timeout', 'port', 'credit', 'engine', 'stop']) {
+    const h = setup();
+    await subscribe(h);
+    const proof = outcome(h.client.verifyProxy(async () => failure === 'port' ? 45000 : 45001));
+    await flush();
+    if (failure === 'credit') h.setSend(f => f.method !== '$/credit');
+    if (failure === 'timeout') await h.x.advance(1500);
+    if (failure === 'engine') h.event({ sub: 7, seq: 1, data: [status({ state: 'stopped' })] });
+    if (failure === 'stop') h.client.close();
+    h.event({ sub: 12, seq: 1, data: [opened, closed] });
+    assert.equal((await proof).ok, false);
+    assert.deepEqual(h.failures, failure === 'stop' ? [] : ['failed']);
+    cancelled(h);
+  }
+});

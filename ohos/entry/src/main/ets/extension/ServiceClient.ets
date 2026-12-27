@@ -1,5 +1,6 @@
 import bridge, { ServiceStream } from 'libflclash_bridge.so';
 import { EngineStatus, helloParams, validateHello } from './CoreClient';
+import { ConnectionDelta, ConnectionProof } from './ConnectionProof';
 
 interface Pending {
   resolve: (value: Object) => void;
@@ -10,7 +11,7 @@ interface Pending {
 interface Batch {
   sub: number;
   seq: number;
-  data: EngineStatus[];
+  data: Object[];
   dropped?: number;
   resync?: boolean;
 }
@@ -47,11 +48,38 @@ interface NetworkUpdate {
 
 interface Subscribe {
   credit: number;
+  counters?: boolean;
 }
 
-interface Watch {
+interface Watch<T> {
   sub: number;
-  snapshot: EngineStatus;
+  snapshot: T;
+}
+
+interface Connections {
+  connections: Object[];
+}
+
+class Subscription {
+  id: number = 0;
+  sub: number = 0;
+  seq: number = 0;
+
+  start(sub: number): void {
+    if (!Number.isSafeInteger(sub) || sub < 1) {
+      throw new Error('Invalid subscription');
+    }
+    this.sub = sub;
+  }
+
+  advance(batch: Batch): void {
+    if (!this.sub || batch.sub !== this.sub || batch.seq !== this.seq + 1 || !Number.isSafeInteger(batch.seq) ||
+      batch.resync !== undefined || (batch.dropped !== undefined && batch.dropped !== 0) ||
+      !Array.isArray(batch.data) || !batch.data.length) {
+      throw new Error('Incomplete subscription');
+    }
+    this.seq = batch.seq;
+  }
 }
 
 interface General {
@@ -70,9 +98,9 @@ export class ServiceClient {
   private readonly pending: Map<number, Pending> = new Map();
   private readonly early: Batch[] = [];
   private next: number = 1;
-  private watchId: number = 0;
-  private sub: number = 0;
-  private seq: number = 0;
+  private readonly engine: Subscription = new Subscription();
+  private readonly connections: Subscription = new Subscription();
+  private readonly proof: ConnectionProof = new ConnectionProof();
   private closed: boolean = false;
 
   constructor(failed: () => void) {
@@ -85,21 +113,21 @@ export class ServiceClient {
       throw new Error('Monitor already used');
     }
     try {
-      const hello = validateHello(await this.call('core.hello', helloParams()), ['network.update']);
+      const hello = validateHello(await this.call('core.hello', helloParams()), ['network.update', 'connection.watch']);
       if (!running(hello)) {
         throw new Error('Not running');
       }
-      this.watchId = this.next;
+      this.engine.id = this.next;
       const params: Subscribe = { credit: 4 };
       const empty: Record<string, Object> = {};
       const replies = await Promise.all([this.call('engine.state', params), this.call('config.general', empty)]);
-      const watch = replies[0] as Watch;
+      const watch = replies[0] as Watch<EngineStatus>;
       const config = replies[1] as General;
-      if (this.closed || !running(watch.snapshot) || !Number.isSafeInteger(watch.sub) || watch.sub < 1 ||
+      if (this.closed || !running(watch.snapshot) ||
         config.mode !== 'rule' || (config.fellBack !== undefined && config.fellBack !== false)) {
         throw new Error('Invalid snapshot');
       }
-      this.sub = watch.sub;
+      this.engine.start(watch.sub);
       for (const batch of this.early) {
         this.accept(batch);
       }
@@ -110,8 +138,39 @@ export class ServiceClient {
     }
   }
 
+  async watchConnections(): Promise<void> {
+    if (this.closed || !this.engine.sub || this.connections.id) {
+      throw new Error('Connection monitor unavailable');
+    }
+    this.connections.id = this.next;
+    try {
+      const params: Subscribe = { credit: 4, counters: false };
+      const watch = await this.call('connection.watch', params) as Watch<Connections>;
+      if (this.closed || watch.sub === this.engine.sub || !Array.isArray(watch.snapshot?.connections) ||
+        watch.snapshot.connections.length !== 0) {
+        throw new Error('Expected isolated connections');
+      }
+      this.connections.start(watch.sub);
+    } catch {
+      this.fail();
+      throw new Error('Could not establish connection monitor');
+    }
+  }
+
+  async verifyProxy(run: () => Promise<number | undefined>): Promise<void> {
+    if (this.closed || !this.connections.sub) {
+      throw new Error('Missing connection monitor');
+    }
+    try {
+      await this.proof.verify(run);
+    } catch {
+      this.fail();
+      throw new Error('Could not verify proxy');
+    }
+  }
+
   async updateNetwork(dnsServers: string[], interfaceChanged: boolean): Promise<void> {
-    if (!this.sub || this.closed) {
+    if (!this.engine.sub || this.closed) {
       throw new Error('Monitor not ready');
     }
     const params: NetworkUpdate = { dnsServers, interfaceChanged };
@@ -156,8 +215,8 @@ export class ServiceClient {
         throw new Error('Invalid response');
       }
       if (frame.method === '$/event' && frame.id === undefined && frame.result === undefined && frame.params &&
-        this.watchId !== 0) {
-        if (this.sub !== 0) {
+        this.engine.id !== 0) {
+        if (this.engine.sub !== 0) {
           this.accept(frame.params);
         } else if (this.early.length < 4) {
           this.early.push(frame.params);
@@ -181,13 +240,18 @@ export class ServiceClient {
   }
 
   private accept(batch: Batch): void {
-    if (batch.sub !== this.sub || batch.seq !== this.seq + 1 || batch.resync !== undefined ||
-      (batch.dropped !== undefined && batch.dropped !== 0) || !Array.isArray(batch.data) ||
-      !batch.data.length || !batch.data.every(running)) {
-      throw new Error('Stale or unhealthy engine stream');
+    if (batch.sub === this.engine.sub) {
+      this.engine.advance(batch);
+      if (!batch.data.every((item: Object) => running(item as EngineStatus))) {
+        throw new Error('Unhealthy engine stream');
+      }
+    } else {
+      this.connections.advance(batch);
+      for (const item of batch.data) {
+        this.proof.accept(item as ConnectionDelta);
+      }
     }
-    this.seq = batch.seq;
-    const credit: Credit = { sub: this.sub, n: 1 };
+    const credit: Credit = { sub: batch.sub, n: 1 };
     if (!this.send('$/credit', credit)) {
       throw new Error('Monitor closed');
     }
@@ -205,9 +269,12 @@ export class ServiceClient {
       return;
     }
     this.closed = true;
-    if (this.watchId) {
-      const cancel: Cancel = { id: this.watchId };
-      this.send('$/cancel', cancel);
+    this.proof.close();
+    for (const watch of [this.connections, this.engine]) {
+      if (watch.id) {
+        const cancel: Cancel = { id: watch.id };
+        this.send('$/cancel', cancel);
+      }
     }
     this.pending.forEach((pending: Pending) => {
       clearTimeout(pending.timer);

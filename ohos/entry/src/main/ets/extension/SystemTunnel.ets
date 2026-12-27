@@ -152,14 +152,15 @@ export class SystemTunnel {
     return true;
   }
 
-  async checkTraffic(client: CoreClient): Promise<void> {
+  async checkTraffic(client: CoreClient): Promise<number | undefined> {
+    let port: number | undefined;
     const before = await this.counters(client);
     if (!this.active()) {
       throw new Error('Tunnel check cancelled');
     }
     try {
       if (this.host) {
-        await this.host.checkProxy();
+        port = await this.host.checkProxy();
       } else {
         await client.checkProxy((fd: number, done: (ok: boolean) => void) => {
           this.protectCoreSocket(fd).then(done, () => done(false));
@@ -168,7 +169,7 @@ export class SystemTunnel {
     } catch (error) {
       const stage = (error as Error)?.message;
       if (['host', 'interface', 'addresses', 'missing', 'flags', 'ambiguous', 'device',
-        'readback', 'bind', 'random', 'connect', 'send', 'accept', 'handshake', 'upload', 'download',
+        'readback', 'bind', 'random', 'connect', 'source', 'send', 'accept', 'handshake', 'upload', 'download',
         'protect', 'detach'].includes(stage)) {
         hilog.error(0, 'CoreProbe', 'extension.proxy_failed.%{public}s', stage);
       } else {
@@ -189,6 +190,7 @@ export class SystemTunnel {
       throw new Error('Traffic did not cross the system tunnel');
     }
     hilog.info(0, 'CoreProbe', 'extension.proxy_verified');
+    return port;
   }
 
   destroy(): Promise<void> {

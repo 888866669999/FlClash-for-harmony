@@ -139,22 +139,37 @@ export class EngineCheck {
       hilog.info(0, 'CoreProbe', 'extension.tun_started');
       if (system) {
         await system.verify(client, this.lease);
+        if (this.lease) {
+          await this.maintain(client, system, this.lease);
+          return;
+        }
         this.enter('proxy');
         await system.checkTraffic(client);
       } else {
         await client.checkLoopback();
       }
-      this.enter('tun.state');
-      await verifyState(client, 'running');
-      this.enter('verified');
-      hilog.info(0, 'CoreProbe', system ? 'extension.vpn_verified' : 'extension.loopback');
-      if (this.lease && system) {
-        await this.maintain(client, system, this.lease);
-      }
+      await this.verified(client, system !== undefined);
     } finally {
       this.lease?.releasing();
       await this.stop(client, 'tun.stop');
     }
+  }
+
+  private async verified(client: CoreClient, system: boolean): Promise<void> {
+    this.enter('tun.state');
+    await verifyState(client, 'running');
+    this.enter('verified');
+    hilog.info(0, 'CoreProbe', system ? 'extension.vpn_verified' : 'extension.loopback');
+  }
+
+  private async verifyProxy(client: CoreClient, system: SystemTunnel, monitor: ServiceClient): Promise<void> {
+    this.enter('proxy');
+    if (client.route() !== 'tunnel') {
+      throw new Error('Lost test route');
+    }
+    await monitor.verifyProxy(() => system.checkTraffic(client));
+    this.enter('rule');
+    hilog.info(0, 'CoreProbe', 'extension.rule_verified');
   }
 
   private async maintain(client: CoreClient, system: SystemTunnel, lease: Lease): Promise<void> {
@@ -162,7 +177,12 @@ export class EngineCheck {
     let network: NetworkMonitor | undefined;
     lease.onStop(() => monitor.close());
     try {
+      this.enter('monitor');
       await monitor.watch();
+      this.enter('connections');
+      await monitor.watchConnections();
+      await this.verifyProxy(client, system, monitor);
+      await this.verified(client, true);
       this.enter('network');
       network = new NetworkMonitor(monitor, lease);
       await network.start();
@@ -170,13 +190,7 @@ export class EngineCheck {
       if (client.route() !== 'tunnel') {
         throw new Error('Lost test route');
       }
-      await lease.hold(async () => {
-        this.enter('repeat');
-        if (client.route() !== 'tunnel') {
-          throw new Error('Lost test route');
-        }
-        await system.checkTraffic(client);
-      });
+      await lease.hold(() => this.verifyProxy(client, system, monitor));
     } finally {
       lease.releasing();
       try {

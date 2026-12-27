@@ -159,6 +159,7 @@ git submodule status --recursive
 8. [运行目录](../profile/src/runtime.rs)与候选分开。核对 `core.init` 更换 home 的生效时机、[非提权调用的候选读取范围](../../concord/crates/platform/src/home/mod.rs)和[正文提交顺序](../../concord/crates/engine/src/engine/setup.rs)。重做 [B 已落盘但未确认的冷、暖重开试验](profile-storage.md#el4-运行目录与丢回执)：关会话不回收，旧进程持锁时拒绝第二个写者，新进程取得锁才回收；不能靠恢复 `accepted.json` 判定成功。SDK 升级还要检查页面与扩展的 EL4 路径、无降级、锁屏前已打开的文件与新打开文件。
 9. 对照[原版导出](../../lib/views/profiles/profiles.dart#L401)及命名规则，重跑[系统选择器边界](../test/profile-export.test.mjs)和[原件逐字节对比](../profile/src/store_tests.rs)。更新 SDK 后复核文件名、临时授权、取消和同名目标行为。回归[多份配置](../profile/src/collection_tests.rs)时，保留旧单份的上一版，经新增迁移后切换、重开、恢复、删除至空；确认切换与替换并发只提交一次，全库修订变化后旧导出失败。不能用届时选中的另一份、`good`、派生文件或 `accepted` 替代。
 10. [重命名](profile-storage.md#名称与上游对齐)同步时对照 `TextInputLimits.name`、`uniqueLabelFor`、`Profile` 导出名和数据库重名范围。核对中英文 `rename` / `save` ARB 键、`unicode-segmentation`、`FCI2` → `FCI3` 的读写、最大 UTF-8 字节数及 C++ / Rust 的输出空间。用带历史的单份和多份旧库测试首次命名、切换、改名、同名、旧请求拒绝和名称与正文独立恢复。
+11. 对照[核心协议](../../concord/schema/api.json)、[事件聚合](../../concord/crates/api/src/bus.rs)与[字段转换](../../concord/crates/api/src/convert.rs)，跑[订阅契约](../test/monitor.test.mjs)和[开闭核对](../test/connection-proof.test.mjs)。再用实际核心重跑[限时回显](../README.md#r3-本机规则命中验证)：`inboundType` 为 `Tun`、配置 `IP-CIDR` 在事件中为 `IPCIDR`，不能只按字段注释或配置名匹配。检查规则索引、源端口、代理链、`counters:false` 下结束记录与双向各 32 字节的末值；首答、丢批策略或结束语义变化时先定位差异，不放宽验收。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 

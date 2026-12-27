@@ -121,6 +121,10 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 
 **请求 `id` 与订阅 `sub` 不可互换。** 对照 [core_watch.dart](../../lib/core/api/core_watch.dart) 与 [Rust 会话](../../concord/crates/rpc/src/session.rs)：先用 `credit:0` 发起流请求，首答用 `id` 匹配并取得 `result.sub` 与可能存在的 `snapshot`。注册完分发器才发 `$/credit({sub,n})`，按 `sub` 找事件，处理后再补额度；取消则用原始 `$/cancel({id})`，即使首答解码失败也尝试取消。用故意不同的 `id` 和 `sub` 做测试，按会话代际丢弃旧事件。退订和重连显式释放；不为每次 UI 刷新新建长订阅。原诊断桥不支持这些语义。即使未来启用 UDS，也不能把所有写方法暴露给 UI 或网页。
 
+**限时本机实验是例外。** [扩展监控流](../entry/src/main/ets/extension/ServiceClient.ets)不是页面通用订阅器。`engine.state` 和 `connection.watch` 各用 `credit:4`，分别验证连续 `seq`，完整处理一批再给对应 `sub` 补 1，停止时分别按请求 `id` 取消。引擎注册期最多暂存 4 批。首个 TCP 探针前才订阅连接，要求空快照，设置 `counters:false` 跳过周期计数，但要求[关闭时的最终计数](../../concord/crates/api/src/bus.rs)。注册期或闲时出现连接、未知订阅、事件缺失、重同步、重复开闭都终止本轮，不重建订阅补证。普通一次性检查仍只用单请求桥。
+
+[核对器](../entry/src/main/ets/extension/ConnectionProof.ets)每次只等一个递增连接 ID，开闭可同批或分批。必须匹配原生客户端的端口、规则和代理链，无失败或中间人处理，最终各 32 字节，结束原因为 `local`、`remote` 或 `finished`。从回显与统计确认起最多再等 1.5 秒；取消会唤醒等待，但不能抢在仍在使用原生资源的工作之前回收。实测边界见[本机规则命中验证](../README.md#r3-本机规则命中验证)。
+
 ## 4. 私有路径、下载与信息边界
 
 `application/Context.d.ts:67–111` 提供运行时路径。下列为**建议逻辑布局**，不依赖本机或设备绝对目录。UI 与扩展能否共享特定文件、私有 socket、密钥访问组和锁必须单独验证。在验证前由扩展独占服务目录，UI 只持有逻辑 ID；不能把临时公共目录当中转站。

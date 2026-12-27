@@ -1,7 +1,7 @@
 export interface ServiceProtection {
   openSocketGuard(protect: (fd: number, done: (ok: boolean) => void) => void): void;
   checkSocketBatch(): Promise<void>;
-  checkServiceProxy(): Promise<void>;
+  checkServiceProxy(): Promise<number>;
   closeSocketGuard(): void;
   socketGuardDrained(): boolean;
 }

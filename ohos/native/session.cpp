@@ -125,6 +125,9 @@ struct Work {
     std::string message;
     std::string response;
     Action action = Action::Request;
+#if FLCLASH_SERVICE_LAB
+    uint16_t sourcePort = 0;
+#endif
     const char* failure = nullptr;
     bool success = false;
 };
@@ -149,7 +152,7 @@ void Execute(napi_env, void* data) noexcept {
                 work.success = session.service.CheckBatch(session.tunnel);
                 break;
             case Action::ServiceProxy:
-                work.failure = session.service.CheckProxy(session.proxy, session.tunnel.Interface());
+                work.failure = session.service.CheckProxy(session.proxy, session.tunnel.Interface(), work.sourcePort);
                 work.success = !work.failure;
                 break;
 #endif
@@ -157,6 +160,16 @@ void Execute(napi_env, void* data) noexcept {
     } catch (...) {
         work.success = false;
     }
+}
+
+napi_status Result(napi_env env, const Work& work, napi_value* value) {
+    if (work.action == Action::Request) {
+        return napi_create_string_utf8(env, work.response.data(), work.response.size(), value);
+    }
+#if FLCLASH_SERVICE_LAB
+    if (work.action == Action::ServiceProxy) return napi_create_uint32(env, work.sourcePort, value);
+#endif
+    return napi_get_undefined(env, value);
 }
 
 void Complete(napi_env env, napi_status status, void* data) {
@@ -171,9 +184,7 @@ void Complete(napi_env env, napi_status status, void* data) {
         if (inbox.closed) work->success = false;
     }
     napi_value value;
-    if (status == napi_ok && work->success &&
-        (request ? napi_create_string_utf8(env, work->response.data(), work->response.size(), &value)
-                 : napi_get_undefined(env, &value)) == napi_ok) {
+    if (status == napi_ok && work->success && Result(env, *work, &value) == napi_ok) {
         napi_resolve_deferred(env, work->deferred, value);
         return;
     }

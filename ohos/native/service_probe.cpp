@@ -39,11 +39,11 @@ bool ServiceProbe::CheckBatch(const TunnelProbe& tunnel) {
     return true;
 }
 
-const char* ServiceProbe::CheckProxy(ProxyProbe& proxy, const char* interfaceName) {
+const char* ServiceProbe::CheckProxy(ProxyProbe& proxy, const char* interfaceName, uint16_t& sourcePort) {
     if (!verified_) return "host";
     const auto before = guard_.Granted();
     *armed_ = true;
-    const auto failure = proxy.Check(interfaceName);
+    const auto failure = proxy.Check(interfaceName, &sourcePort);
     *armed_ = false;
     if (!failure && guard_.Granted() != before + 1) return "protect";
     return failure;

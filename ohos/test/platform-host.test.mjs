@@ -25,7 +25,7 @@ function setup(options = {}) {
       async checkServiceProxy() {
         events.push('proxy');
         if (!await this.protect(200 + checks)) throw new Error('protect');
-        ++checks;
+        return 45000 + ++checks;
       },
       closeSocketGuard() {
         events.push('close');
@@ -87,8 +87,11 @@ function setup(options = {}) {
     try {
       await tunnel.create(client);
       await tunnel.verify(client, lease);
-      await tunnel.checkTraffic(client);
-      await lease.hold(() => tunnel.checkTraffic(client));
+      let expectedPort = 45001;
+      assert.equal(await tunnel.checkTraffic(client), expectedPort);
+      await lease.hold(async () => {
+        assert.equal(await tunnel.checkTraffic(client), ++expectedPort);
+      });
     } finally {
       lease.releasing();
       try { await tunnel.destroy(); } catch { lease.uncertain(); }

@@ -167,7 +167,7 @@ void ProxyProbe::ReleaseSocket(int fd) {
     close(fd);
 }
 
-const char* ProxyProbe::Check(const char* interfaceName) noexcept {
+const char* ProxyProbe::Check(const char* interfaceName, uint16_t* sourcePort) noexcept {
     const int listener = listener_;
     if (listener < 0 || !interfaceName) return "interface";
     const Socket client(socket(AF_INET, SOCK_STREAM | kFlags, IPPROTO_TCP));
@@ -178,6 +178,13 @@ const char* ProxyProbe::Check(const char* interfaceName) noexcept {
     const std::string_view outbound(data.data(), 32), inbound(data.data() + 32, 32);
     const auto deadline = Clock::now() + std::chrono::seconds(2);
     if (!Connect(client.fd, deadline)) return "connect";
+    if (sourcePort) {
+        sockaddr_in local{};
+        socklen_t size = sizeof(local);
+        if (getsockname(client.fd, reinterpret_cast<sockaddr*>(&local), &size) != 0 || size != sizeof(local) ||
+            local.sin_family != AF_INET || ntohl(local.sin_addr.s_addr) != kTunnel || !local.sin_port) return "source";
+        *sourcePort = ntohs(local.sin_port);
+    }
     if (!Transfer(client.fd, outbound, true, deadline)) return "send";
     if (!Ready(listener, POLLIN, deadline)) return "accept";
     sockaddr_in remote{};
