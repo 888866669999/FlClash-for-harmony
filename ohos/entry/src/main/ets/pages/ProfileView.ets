@@ -26,6 +26,10 @@ function failure(code: string): Resource {
       return $r('app.string.profile_group');
     case 'corrupt':
       return $r('app.string.profile_corrupt');
+    case 'vault':
+      return $r('app.string.profile_vault');
+    case 'legacy':
+      return $r('app.string.profile_legacy');
     case 'file':
       return $r('app.string.profile_file');
     case 'stale':
@@ -117,7 +121,8 @@ export struct ProfileView {
     } catch (reason) {
       if (this.visible) {
         this.error = (reason as Error)?.message ?? 'storage';
-        if (this.error === 'stale' || this.error === 'storage' || this.error === 'corrupt') {
+        if (this.error === 'stale' || this.error === 'storage' || this.error === 'corrupt' ||
+          this.error === 'vault' || this.error === 'legacy') {
           this.draft = undefined;
         }
       }

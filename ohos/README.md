@@ -18,7 +18,7 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持离线草稿、单步恢复和受限检查；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 将验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密离线草稿](research/profile-storage.md)、单步恢复和受限检查；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 将验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -80,7 +80,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 1. [原生编译](build-native.mjs)读取 [Rust 版本](../concord/rust-toolchain.toml)和[客户端版本](../pubspec.yaml)，
    用 Cargo `--locked` 构建 `concord-ohos`，另按[独立锁文件](profile/Cargo.lock)构建离线解析静态库，链接到 C++17 桥内（`-Wl,-z,defs`）。默认 6 个 Cargo 作业，可设置 `CARGO_BUILD_JOBS`。
    只对本次 dev 构建的 `age` 和 `rust-embed` 禁用调试断言，让翻译随库嵌入，而不是运行时读取构建机文件。
-2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入。`build/ohos/<abi>/` 中的 `libconcord.so` 和
+2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入，包括 `libasset_ndk.z.so` 和 5 个 `OH_Asset_*` 符号。`build/ohos/<abi>/` 中的 `libconcord.so` 和
    `libflclash_bridge.so` 必须成对打包。Cargo 原始产物名为 `libconcord_ohos.so`，但 SONAME 是 `libconcord.so`。
    桥内的 5 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
 3. [资源准备](prepare.mjs)核对客户端版本，从 [声明版本](../lib/common/constant.dart)和[中英文 ARB](../arb/) 生成声明，
@@ -116,10 +116,10 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 
 1. [文件选择](entry/src/main/ets/profile/ProfileImport.ets)使用系统 `DocumentViewPicker`，一次一个 `.yaml` 或 `.yml`。拒绝可识别的远程 URI 和非常规文件，按实际读取的字节数限长，分块读取至多 2 MiB + 1 字节。关闭文件后不保存 URI，不新增存储权限，不改外部原件。
 2. [原生桥](native/profile_bridge.cpp)复制输入后使用 `napi_async_work`。独立 [Rust 预检](profile/src/inspect.rs)使用与当前 Concord 相同版本的 `granit-parser`，不启动引擎、扩展或下载任务。限单文档 UTF-8、2 MiB、24 层容器、10 万个解析事件、单标量 64 KiB。须有内联 `proxies`，节点和可选的 `proxy-groups` 元素须含非空 `name`、`type`，`rules` 元素须是非空标量。拒绝锚点、别名、显式标签、合并键、复合键、各层重复键及重名节点或组。按解码后的标量文本比较，不做隐式数值或布尔归并。
-3. [事务存储](profile/src/store.rs)在 `filesDir/profiles` 内加独占文件锁，校验期望修订号、长度、SHA-256 和两份文档。变更时写入同目录临时文件、同步、改名替换并同步目录；下次访问丢弃未提交的临时文件。相同字节不轮换，替换只保留上一版，恢复会丢弃当前版。确认删除后只留下不含正文的递增修订记录，旧操作不能覆盖后来的选择。
+3. [事务存储](profile/src/store.rs)独占 `filesDir/profiles` 的文件锁，核对期望修订号和两份文档。相同字节不轮换，替换只保留上一版，恢复会丢弃当前版。[写入](profile/src/vault.rs)时把两版一起加密，先持久化新文件，再由[系统关键资产服务](native/profile_asset.cpp)提交修订号和密钥。删除先提交不含密钥的空记录，再清理两槽。仅放回旧文件不会恢复已删除的草稿。
 4. [数据接口](entry/src/main/ets/profile/ProfileStore.ets)只接收固定错误码或修订号、节点/组/规则数及是否可恢复。[页面](entry/src/main/ets/pages/ProfileView.ets)始终标明「待核心验证」。预检不检查协议参数、规则含义或引用关系；其他字段即使通过结构检查也不会执行。**不得将原文直接送入 `config.apply`。**
 
-仅用合成文件测试。容器保存原文，摘要用于检测损坏，不是加密或防篡改机制。损坏时拒绝覆盖；尚无独立重置入口。导入真实凭据前还需验证系统安全存储、备份边界和故障恢复。此处的「上一版」不是核心上次成功运行的配置。
+**目前只用合成文件测试。** 安全存储不可用时不回退到明文。遇到旧开发版 `draft` 或 `draft.tmp` 时只提示，不读、不迁移、不覆盖；清除应用数据前务必确认外部原件仍在。损坏时拒绝覆盖，尚无独立重置入口。这里的「上一版」只用于撤销换稿，不是核心验证过的版本。见[草稿格式、故障恢复、三端实测与未验证范围](research/profile-storage.md)。
 
 ### 离线检查会做什么
 
@@ -131,7 +131,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 
 ### 三端离线复测（API 26，2026-12-27）
 
-以下均为依赖对齐后同一份 x86_64 普通包，使用系统选择器和合成 YAML。三个模拟器均从空态导入，检查通过后换入自引用组，检查报错，恢复上一版并重新检查通过。确认删除后回到空态，核对外部原件未被修改，再单独清理测试文件。**这次草稿复测只在模拟器进行，未使用真实订阅。**
+以下为接入系统关键资产服务前的界面回归，使用同一份 x86_64 普通包、系统选择器和合成 YAML。三个模拟器均从空态导入，检查通过后换入自引用组，检查报错，恢复上一版并重新检查通过。确认删除后回到空态，核对外部原件未被修改，再单独清理测试文件。**这次草稿复测只在模拟器进行，未使用真实订阅。**
 
 | 模拟器 | 额外检查与结果（尺寸为 px） |
 | --- | --- |
@@ -152,7 +152,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 
 [对齐依赖](research/upstream-sync.md#离线解析库的独立锁)后，`44e077f` 的普通包与 `f850d25` 对比：ARM64 桥 1,425,048 字节（+668,536），未签名 HAP 79,495,581 字节（+677,571）；x86_64 桥 1,502,888 字节（+707,160），未签名 HAP 83,593,049 字节（+716,195）。两种架构的普通包和实验包均通过构建和包检查。主机回归：Node 253/253、Rust 34/34、Clippy 无警告，Flutter 静态分析和 9 项本地化相关测试通过。
 
-### 草稿存储复测（API 26 平板，2026-12-27）
+### 早期草稿存储复测（接入关键资产服务前，API 26 平板，2026-12-27）
 
 - 按正常流程阅读声明、复述并确认，普通包重启进入本地配置；查看声明后返回配置页。系统选择器取消不写入。
 - 导入两份合成文件，当前页统计从 `1/0/0` 更新为 `2/1/2`。重复键、坏 YAML、超限文件均不改变当前版；相同文件不丢失上一版。恰好 2 MiB 的文件导入成功。
@@ -162,7 +162,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 
 在 `-ServiceLab` 的诊断页点「测试配置回退」。需要系统允许启动 VPN 扩展，但此项**不调用 `engine.start`、不创建系统隧道、不访问节点**。只测试[内置样例](profile/fixtures/sample.yaml)，不打开 `filesDir/profiles`，不改变个人草稿。普通包隐藏入口，扩展拒绝请求，原生桥不注册 `profileTrial`。
 
-1. [页面](entry/src/main/ets/diagnostic/CoreProbe.ets)在自己的 `filesDir/profile-handoff` 写入合成草稿 B（8443）。[交付模块](profile/src/handoff.rs)复用 `FCP1` 容器和原子替换逻辑。每次新请求在样例首行加入随机请求号注释，换一次修订；注释不进入派生配置。Want 只带请求号，[同包事件](entry/src/main/ets/diagnostic/ProbeChannel.ets)按请求和挑战值匹配，回退请求及结果另带非零 `u32` 十进制修订，不传路径或配置正文。
+1. [页面](entry/src/main/ets/diagnostic/CoreProbe.ets)在自己的 `filesDir/profile-handoff` 写入合成草稿 B（8443）。[交付模块](profile/src/handoff.rs)沿用 `FCP1` 明文加 SHA-256 的实验格式，只与加密草稿复用内部编码和文件替换逻辑，不共享密钥或文件。每次新请求在样例首行加入随机请求号注释，换一次修订；注释不进入派生配置。Want 只带请求号，[同包事件](entry/src/main/ets/diagnostic/ProbeChannel.ets)按请求和挑战值匹配，回退请求及结果另带非零 `u32` 十进制修订，不传路径或配置正文。
 2. [扩展事务](entry/src/main/ets/extension/ApplyTransaction.ets)与原有诊断共用引擎互斥，确认引擎空闲且支持 `proxy.groups`。从扩展自己的 `filesDir` 先锁 `profile-handoff`，核对修订和完整样例字节，再锁 [`profile-trial` 日志](profile/src/journal.rs)，持有到事务关闭。任何一把锁被占用都直接失败。A（443）从内置基线派生，B 从持锁草稿重新读取并派生，已有候选须逐字节一致。日志槽位 1、2 代表 A、B，不是草稿修订号。
 3. 新候选先记为 `pending`。对同一文件串行执行[验证和应用](entry/src/main/ets/extension/Configuration.ets)，要求 `issues`、`warnings` 为空，无 `compose`，且回执 `digest` 与预期一致。该摘要基于 Concord 的 [`host_text`](../concord/crates/engine/src/apply/profile.rs)，会解析默认值、移除宿主字段再序列化，并非直接散列文件。
 4. 核对 `config.general` 没有回退、监听、LAN、TUN、GEO 来源或已保存选择；核对两条规则、`configured` 无故障快照，以及 `GLOBAL` 只包含并选中 `TEST-NODE`、空组回退 `REJECT`。通过后才将 A 确认为 `good`。B 必须通过相同检查且摘要不同，再**故意拒绝提交 B**，重新应用并复验原 A。只有这条完整路径才算通过。
@@ -314,7 +314,7 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查、并发和损坏恢复保护](profile/src/store_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。
 另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell
@@ -342,7 +342,7 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
 
 ### 2. 打通一份本地 YAML 的完整连接与停止
 
-[合成草稿交付](#r2-实验包配置回退)已验证这台 MatePad 上两个进程能共读实验目录，不代表所有设备和存储区可共读。不能共读时拒绝应用，不经公共事件传配置。下一步先验证凭据保护、备份排除、锁屏后可用性与删除边界，覆盖草稿、候选和核心自行保存的副本。把已验证版本与草稿撤销分开管理，再开放用户明确选择的本地配置。
+[合成草稿交付](#r2-实验包配置回退)已验证这台 MatePad 上两个进程能共读实验目录，不代表所有设备和存储区可共读。不能共读时拒绝应用，不经公共事件传配置。下一步按[存储边界](research/profile-storage.md)补测带锁屏密码的设备和备份恢复，隔离可用版本与核心自行保存的副本。只有这些副本都能受控写入、恢复和回收后，才允许扩展接收用户明确选择的本地配置。
 
 1. 扩展内持久会话先 `core.hello`，再 `core.init({home})`。使用私有目录，按需复制 [GEOIP 与 GEOSITE](../assets/data/)。
    配置和核心保存的已接受配置都可能含凭据，不输出原文，不放公共目录。

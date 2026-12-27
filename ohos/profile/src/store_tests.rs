@@ -6,13 +6,13 @@ use std::sync::Barrier;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
-const A: &[u8] = b"proxies: [{name: n1, type: ss}, {name: n2, type: ss}]\nproxy-groups: [{name: g, type: select}]\nrules: [a, b]\n";
-const B: &[u8] = b"proxies: [{name: other, type: ss}]\n";
+pub(super) const A: &[u8] = b"proxies: [{name: n1, type: ss}, {name: n2, type: ss}]\nproxy-groups: [{name: g, type: select}]\nrules: [a, b]\n";
+pub(super) const B: &[u8] = b"proxies: [{name: other, type: ss}]\n";
 
-struct Sandbox(PathBuf);
+pub(super) struct Sandbox(PathBuf);
 
 impl Sandbox {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let base =
@@ -23,11 +23,15 @@ impl Sandbox {
         Self(files)
     }
 
-    fn draft(&self) -> PathBuf {
-        self.0.join("profiles/draft")
+    pub(super) fn dir(&self) -> PathBuf {
+        self.0.join("profiles")
     }
 
-    fn call(&self, operation: &str, expected: u32, input: &[u8]) -> String {
+    fn draft(&self, rev: u32) -> PathBuf {
+        self.dir().join(format!("draft.{}", rev % 2))
+    }
+
+    pub(super) fn call(&self, operation: &str, expected: u32, input: &[u8]) -> String {
         crate::response(transact(&self.0, operation, expected, input))
     }
 
@@ -63,15 +67,14 @@ fn replacement_retains_one_draft_and_restore_consumes_it() {
     assert_eq!(s.call("read", 0, &[]), "0:0:0:0:0");
     assert_eq!(s.call("import", 0, A), "1:2:1:2:0");
     assert_eq!(s.call("import", 1, B), "2:1:0:0:1");
-    let saved = fs::read(s.draft()).unwrap();
+    let saved = fs::read(s.draft(2)).unwrap();
     assert_eq!(s.call("import", 2, B), "2:1:0:0:1");
-    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    assert_eq!(fs::read(s.draft(2)).unwrap(), saved);
     assert_eq!(s.call("read", 0, &[]), "2:1:0:0:1");
     assert_eq!(s.call("restore", 2, &[]), "3:2:1:2:0");
     assert_eq!(s.call("restore", 3, &[]), "stale");
-    let stored = Store::read(&s.draft()).unwrap();
-    assert_eq!(stored.current, A);
-    assert!(stored.previous.is_empty());
+    assert_eq!(s.call("read", 0, &[]), "3:2:1:2:0");
+    assert_eq!(s.call("import", 3, A), "3:2:1:2:0");
 }
 
 #[test]
@@ -83,7 +86,7 @@ fn stale_writes_cannot_resurrect_a_deleted_draft() {
         assert_eq!(s.call(op, 1, data), "stale");
     }
     assert_eq!(s.call("delete", 2, &[]), "3:0:0:0:0");
-    assert_eq!(fs::read(s.draft()).unwrap().len(), HEADER + HASH);
+    assert!(!s.draft(1).exists() && !s.draft(2).exists());
     for rev in [0, 1, 2] {
         assert_eq!(s.call("import", rev, B), "stale");
     }
@@ -113,7 +116,7 @@ fn concurrent_imports_at_one_revision_have_one_winner() {
 fn orphaned_temp_is_never_promoted() {
     let s = Sandbox::new();
     s.call("import", 0, A);
-    let temp = s.draft().with_file_name("draft.tmp");
+    let temp = s.dir().join("draft.seal");
     for (op, input, reply) in [("read", &[][..], "1:2:1:2:0"), ("import", B, "2:1:0:0:1")] {
         fs::write(&temp, b"interrupted write").unwrap();
         assert_eq!(s.call(op, 1, input), reply);
@@ -125,40 +128,17 @@ fn orphaned_temp_is_never_promoted() {
 fn corrupt_and_oversize_containers_are_not_overwritten() {
     let s = Sandbox::new();
     s.call("import", 0, A);
-    let saved = fs::read(s.draft()).unwrap();
-    let mut bad_hash = saved.clone();
-    bad_hash[HEADER] ^= 1;
-    for data in [bad_hash, saved[..HEADER].to_vec(), vec![0; MAX_FILE + 1]] {
-        fs::write(s.draft(), &data).unwrap();
-        assert_eq!(s.ffi("import", 1, B, 64), "corrupt");
-        assert_eq!(fs::read(s.draft()).unwrap(), data);
-    }
-}
-
-#[test]
-fn even_with_valid_checksum_check_header_and_both_documents() {
-    let s = Sandbox::new();
-    s.call("import", 0, A);
-    s.call("import", 1, B);
-    let saved = fs::read(s.draft()).unwrap();
-    for (offset, value) in [
-        (0, 0),
-        (4, 0),
-        (4, 1),
-        (8, 0),
-        (8, MAX_BYTES as u32 + 1),
-        (12, MAX_BYTES as u32 + 1),
-        (12, 1),
-        (HEADER, 0),
-        (HEADER + B.len(), 0),
+    let saved = fs::read(s.draft(1)).unwrap();
+    let mut tampered = saved.clone();
+    tampered[HEADER] ^= 1;
+    for data in [
+        tampered,
+        saved[..HEADER].to_vec(),
+        vec![0; vault::MAX_FILE + 1],
     ] {
-        let mut payload = saved[..saved.len() - HASH].to_vec();
-        payload[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        payload.extend_from_slice(&Sha256::digest(&payload));
-        fs::write(s.draft(), &payload).unwrap();
-        assert_eq!(s.call("read", 0, &[]), "corrupt");
-        assert_eq!(s.call("delete", 2, &[]), "corrupt");
-        assert_eq!(fs::read(s.draft()).unwrap(), payload);
+        fs::write(s.draft(1), &data).unwrap();
+        assert_eq!(s.ffi("import", 1, B, 64), "corrupt");
+        assert_eq!(fs::read(s.draft(1)).unwrap(), data);
     }
 }
 
@@ -187,7 +167,7 @@ fn ffi_errors_never_echo_input_or_rotate_versions() {
     let s = Sandbox::new();
     assert_eq!(s.ffi("import", 0, A, 45), "1:2:1:2:0");
     assert_eq!(s.ffi("import", 1, B, 64), "2:1:0:0:1");
-    let saved = fs::read(s.draft()).unwrap();
+    let saved = fs::read(s.draft(2)).unwrap();
     let deep = format!("secret: {}0{}", "[".repeat(25), "]".repeat(25));
     for (data, code) in [
         (&[][..], "size"),
@@ -202,7 +182,7 @@ fn ffi_errors_never_echo_input_or_rotate_versions() {
     assert_eq!(s.ffi("private", 2, &[], 64), "storage");
     assert_eq!(s.ffi("import", 0, A, 64), "stale");
     assert_eq!(s.call("import", 2, &vec![0; MAX_BYTES + 1]), "size");
-    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    assert_eq!(fs::read(s.draft(2)).unwrap(), saved);
     assert_eq!(s.ffi("restore", 2, &[], 64), "3:2:1:2:0");
 }
 
@@ -210,7 +190,7 @@ fn ffi_errors_never_echo_input_or_rotate_versions() {
 fn ffi_rejects_short_output_before_committing() {
     let s = Sandbox::new();
     assert_eq!(s.ffi("import", 0, A, 44), "");
-    assert!(!s.draft().exists());
+    assert!(!s.draft(1).exists());
     assert_eq!(s.ffi("import", 0, A, 45), "1:2:1:2:0");
     assert_eq!(s.ffi("delete", 1, &[], 0), "");
     assert_eq!(s.ffi("read", 0, &[], 64), "1:2:1:2:0");
@@ -238,7 +218,7 @@ fn ffi_rejects_invalid_arguments_before_reading_or_writing() {
         );
     }
     assert_eq!(output, [0xaa; 64]);
-    assert!(!s.draft().exists());
+    assert!(!s.draft(1).exists());
 }
 
 #[test]
@@ -249,17 +229,17 @@ fn preview_is_bound_to_the_current_draft_and_never_writes_or_returns_the_candida
     assert_eq!(s.ffi("import", 0, B, 64), "1:1:0:0:0");
     assert_eq!(s.ffi("preview", 1, &[], 64), "node");
     assert_eq!(s.ffi("import", 1, source.as_bytes(), 64), "2:1:0:1:1");
-    let saved = fs::read(s.draft()).unwrap();
+    let saved = fs::read(s.draft(2)).unwrap();
     assert_eq!(s.ffi("preview", 1, &[], 64), "stale");
     assert_eq!(s.ffi("preview", 2, B, 64), "storage");
     assert_eq!(s.ffi("preview", 2, &[], 64), "preview:2:1:0:1:1");
     assert_eq!(s.ffi("read", 0, &[], 64), "2:1:0:1:1");
-    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    assert_eq!(fs::read(s.draft(2)).unwrap(), saved);
     let invalid = format!("{source}proxy-groups: [{{name: Bad, type: select, proxies: [Bad]}}]\n");
     assert_eq!(s.ffi("import", 2, invalid.as_bytes(), 64), "3:1:1:1:1");
-    let saved = fs::read(s.draft()).unwrap();
+    let saved = fs::read(s.draft(3)).unwrap();
     assert_eq!(s.ffi("preview", 3, &[], 64), "group");
-    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    assert_eq!(fs::read(s.draft(3)).unwrap(), saved);
     assert_eq!(s.ffi("restore", 3, &[], 64), "4:1:0:1:0");
     assert_eq!(s.ffi("preview", 4, &[], 64), "preview:4:1:0:1:0");
     let extra = format!("{source}secret: private\n");
@@ -283,12 +263,11 @@ fn handoff_rejects_restored_deleted_or_recreated_drafts_and_wrong_roots() {
     assert!(Handoff::acquire(&root.0, a, 1).is_err());
     assert!(Handoff::acquire(&root.0, b, 1).is_err());
     assert!(Handoff::acquire(&root.0, a, 2).is_err());
-    let change = |op, rev| {
-        Store::load(&dir)
-            .unwrap()
-            .commit(&dir, op, rev, &[])
-            .unwrap()
-            .revision
+    let change = |op: &str, rev| {
+        let mut store = handoff::load(&dir).unwrap();
+        store.update(op, rev, &[]).unwrap();
+        handoff::save(&dir, &store).unwrap();
+        store.revision
     };
     assert_eq!(change("restore", 2), 3);
     assert!(Handoff::acquire(&root.0, a, 1).is_err());
@@ -311,11 +290,26 @@ fn a_valid_container_with_different_bytes_is_not_the_requested_fixture() {
     let rev = handoff::prepare(&root.0, owner).unwrap();
     let dir = root.0.join("profile-handoff");
     let file = dir.join("draft");
-    let mut draft = Store::load(&dir).unwrap();
-    draft.current = handoff::SOURCE.as_bytes().to_vec();
-    draft.write(&dir, &file, &dir.join("draft.tmp")).unwrap();
+    let mut draft = handoff::load(&dir).unwrap();
+    draft.current = Zeroizing::new(handoff::SOURCE.as_bytes().to_vec());
+    handoff::save(&dir, &draft).unwrap();
     assert!(handoff::Handoff::acquire(&root.0, owner, rev).is_err());
     fs::write(&file, b"broken").unwrap();
     assert_eq!(handoff::prepare(&root.0, owner), Err(Failure::Corrupt));
     assert_eq!(fs::read(&file).unwrap(), b"broken");
+}
+
+#[test]
+fn a_live_handoff_and_personal_draft_have_separate_locks_and_lifetimes() {
+    let root = Sandbox::new();
+    let owner = uuid::Uuid::from_u128(12);
+    assert_eq!(root.call("import", 0, A), "1:2:1:2:0");
+    let encrypted = fs::read(root.draft(1)).unwrap();
+    let rev = handoff::prepare(&root.0, owner).unwrap();
+    let lease = handoff::Handoff::acquire(&root.0, owner, rev).unwrap();
+    let fixture = lease.read().unwrap();
+    assert_eq!(fs::read(root.draft(1)).unwrap(), encrypted);
+    assert_eq!(root.call("read", 0, &[]), "1:2:1:2:0");
+    assert_eq!(root.call("delete", 1, &[]), "2:0:0:0:0");
+    assert_eq!(lease.read().unwrap(), fixture);
 }

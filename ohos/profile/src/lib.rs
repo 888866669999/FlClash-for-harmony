@@ -37,6 +37,8 @@ fn response(result: Result<Summary, Failure>) -> String {
             Reason::Node => "node",
             Reason::Group => "group",
         },
+        Err(Failure::Vault) => "vault",
+        Err(Failure::Legacy) => "legacy",
         Err(Failure::Storage) => "storage",
         Err(Failure::Corrupt) => "corrupt",
         Err(Failure::Stale) => "stale",

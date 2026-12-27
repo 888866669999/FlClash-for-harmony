@@ -4,7 +4,7 @@
 本文保留 2026-12-26 的设计依据，R1–R4 是工作包编号，不改变上游版本号。当前进度以[工程验证记录](../README.md)为准，不能把下文的验收目标当作通过记录。
 
 - R1 在已获 VPN 授权的 MatePad 上已跑通普通包的一次性检查和 ARM64 实验包的 10 轮限时本机隧道，包括主动停止、满 60 秒回收及错过终态后的页面恢复。首次授权、撤权和进程异常退出等仍待实测。
-- R2 已用同一普通包在手机、平板和 PC 模拟器验证草稿恢复与受限离线检查。另用实验包在 MatePad 上验证[合成草稿跨进程交付与回退](../README.md#r2-实验包配置回退)，在独立沙箱验证丢回执后重开恢复。未交付个人草稿，未进行 R3 出站测试。
+- R2 已用同一普通包在手机、平板和 PC 模拟器验证草稿恢复与受限离线检查。加密后的草稿另在[独立三端沙箱](profile-storage.md)复测。实验包在 MatePad 上验证[合成草稿跨进程交付与回退](../README.md#r2-实验包配置回退)，在独立沙箱验证丢回执后重开恢复。未交付个人草稿，未进行 R3 出站测试。
 - R4 提前实现了现有 ArkUI 页面的[三端窗口适配](../README.md#手机平板与-pc-的窗口适配)，用 MatePad 真机和手机、PC 模拟器验证。服务状态、代理组和上游同步演练仍按后文单独验收。
 
 [既有工程与历史记录](../README.md) · [系统 API、数据路径与开源对照](network-and-references.md) · [Flutter 迁移与取舍](flutter-migration.md) · [上游同步手册](upstream-sync.md)
@@ -69,7 +69,7 @@
 
 ## R2 · 先把一份坏订阅变成可恢复的失败
 
-**已实现的离线部分**：[系统选择器](../entry/src/main/ets/profile/ProfileImport.ets) → [后台桥](../native/profile_bridge.cpp) → [受限 YAML 事件检查](../profile/src/inspect.rs) → [单一私有容器](../profile/src/store.rs) → [统计与单步恢复](../entry/src/main/ets/pages/ProfileView.ets)。用户另点「离线检查」时，对当前修订执行[受限派生](../profile/src/candidate.rs)，不启动第二份引擎。修订号只标识草稿，检查成功不等于应用成功。实验包已用合成草稿验证跨进程交付、不可变候选与核心事务；个人草稿应用、多源与远程更新仍待实现。
+**已实现的离线部分**：[系统选择器](../entry/src/main/ets/profile/ProfileImport.ets) → [后台桥](../native/profile_bridge.cpp) → [受限 YAML 事件检查](../profile/src/inspect.rs) → [系统关键资产与加密文件](../profile/src/vault.rs) → [统计与单步恢复](../entry/src/main/ets/pages/ProfileView.ets)。用户另点「离线检查」时，对当前修订执行[受限派生](../profile/src/candidate.rs)，不启动第二份引擎。修订号只标识草稿，检查成功不等于应用成功。实验包已用合成草稿验证跨进程交付、不可变候选与核心事务；个人草稿应用、多源与远程更新仍待实现。
 
 ### 与原版的映射
 
@@ -83,15 +83,15 @@
 
 **先处理“离线导入为何需要 VPN 授权”的矛盾。** 文件选择、限长、格式识别和受限派生应能在 UI 侧调用无网络、无引擎的解析库或主机测试工具完成，不为查看文件拉起 VPN 扩展。没有活动会话时，保存为“待核心验证”，不显示“已生效”。由用户明确启动后，扩展才做核心级检查、提交与选路；若两个沙箱不可共读，就经已经过鉴权的私有通道按限额分块交付候选，扩展重新校验并写自己的 home。未确认数据保护边界之前只运行隔离的合成样例，不在 UI 中开第二个核心。
 
-1. `profile/ProfileStore.ets` 管理 `filesDir` 中的原文、只读派生配置、元数据和当前已验证指针；服务 `home` 只存受控相对路径。外部选取文件只读入私有暂存，不长期依赖选择器 URI。初期限 UTF-8、建议 ≤2 MiB，压缩解码后再次限长；取消、异常、重复内容可回收。地址交由系统安全存储，禁止回显完整 URL、节点密码、请求头、错误正文和 YAML。具体目录与下载策略见[系统调研](network-and-references.md)。
+1. `profile/ProfileStore.ets` 只处理请求和摘要。Rust 负责 `filesDir/profiles` 中的加密草稿与单步恢复。未来的只读候选、可用版本指针和服务 `home` 须独立管理，路径只用受控相对名。外部文件只读，选取后不保留 URI。当前限 UTF-8、≤2 MiB；未来下载解压后仍须限长。地址交由系统安全存储，禁止回显完整 URL、节点密码、请求头、错误正文和 YAML。具体目录与下载策略见[系统调研](network-and-references.md)。
 2. `profile/ProfileImport.ets` 明确分流。完整 YAML 用 [配置解析](../../concord/crates/config/src/raw.rs)检查；有会话时的 [`profile.inspect({profile:{path}})`](../../concord/crates/config/src/base.rs) 是摘要，不是完整 AST 或安全审计，节点、组和规则等大字段可为 null，摘要亦可能敏感。仅在明确识别为分享 URI/其 base64 列表时用 [`convert.subscription({profile:{path}})`](../../concord/crates/config/src/share_link/decode.rs)，不得把格式损坏的 YAML 降级猜成分享链接。
 3. `profile.preview({compose:{source:{path,inbounds:false,system:false},'host-effects':false},sections,document:false})` 不指定脚本，**只用于已作安全筛选的候选**。见 [compose 顺序](../../concord/crates/engine/src/compose.rs)、[投影](../../concord/crates/config/src/compose/project.rs)和[限制](../../concord/crates/config/src/compose/restrict.rs)：原文→脚本→限制→providers→patch→宿主效果。可投影 general/dns/tun/sniffer/ntp/geox-url/profile 等，节点摘要主要是 name/type；`inbounds:false` 和 `system:false` 不是全字段白名单，不能单靠这两个开关阻止所有监听或副作用。
 4. **已实现：白名单重建。** [离线派生器](../profile/src/candidate.rs)只接受单个 VMess/TCP/TLS 节点和至多一个只引用该节点的手动选择组。原组和规则不进入输出。仅生成普通选择组时，Concord 会补出含 `DIRECT` 的 `GLOBAL`，因此改为显式声明只含 `TEST-NODE` 的 `GLOBAL`，空组回退 `REJECT`，关闭 UDP。只保留一个测试目的地址并最终拒绝，不开放 LAN、普通入站、provider 或隐式 GEO 下载。未知字段和不支持的安全选项一律拒绝，不降级 TLS。详见[输入约束](../README.md#离线检查会做什么)。
 5. **已实现：复用上游 Rust 配置库。** `ohos/profile` 用独立锁和路径依赖静态链接 `concord-config`。[`parse_document`](../../concord/crates/config/src/yaml.rs) 可能将分行规则放在 `ParsedDocument.rules`，行内数组则在 `root.rules`；分别核对原规则计数，不把 `root` 当作完整原文。用 `write_map` 输出固定结构，`parse_document_plain` 回读比对，再用 `parse_proxy` 验证传输、TLS、端点和未识别字段。这些是 Rust 接口，不是 OHOS C ABI。双架构[体积实验](../README.md#为什么只把节点解析链接进运行路径)支持把完整 `load_str` 留在主机回归：比节点解析多约 3 MiB，也不能替代扩展内的 `config.validate`。
 6. **已实现：实验包内置样例。** [扩展事务](../entry/src/main/ets/extension/ApplyTransaction.ets)通过[共享检查](../entry/src/main/ets/extension/Configuration.ets)串行 `config.validate({profile:{path}})` → `config.apply({source:{whole:{path}}})`，要求无问题、无警告、回执摘要一致；复核 `config.general`、`rule.list`、`engine.state` 及 `proxy.groups`。后续配方路线须保证 `source.compose.compose` 与预览/校验同源。`fellBack` 正常只允许省略或 `false`；`error.data.fellBack` 或 `config.general.fellBack` 为真可能已经装入空拒绝配置，不能仅弹失败后继续显示旧配置运行。已知失败时尝试恢复，超时失联后不得在同一进程重叠应用。
 7. **已实现：样例回退。** [独立记录](../profile/src/journal.rs)先写 `pending`，复验通过才更新 `good`。实验故意不提交已应用的 B，须恢复并再次核实 A；丢失回执后重开先恢复 A。
-8. **已实现：合成草稿交付。** [独立实验目录](../profile/src/handoff.rs)使用与本地草稿相同的容器。MatePad 竖屏三轮确认页面写入、扩展按本次请求和修订持锁读取、页面停扩展后复核。主机双进程验证锁冲突和未关闭事务即退出，另测换稿、删除重建和回执迟到。不能假设数据库、文件与核心一次提交。
-9. **下一步：个人配置的存储边界。** 先用合成数据验证系统凭据存储、锁屏与解锁、备份排除和删除后不恢复旧副本。分别列出草稿、可用版本和核心内部副本的读者与回收条件。[accepted.json 与 accepted/](../../concord/crates/engine/src/accepted.rs) 可能含秘密、选择和回退后的状态，不能将 replay 当良好版本备份。旧文件只在没有读者后回收。
+8. **已实现：合成草稿交付。** [独立实验目录](../profile/src/handoff.rs)只使用内置样例，磁盘格式与加密草稿分离。MatePad 竖屏三轮确认页面写入、扩展按本次请求和修订持锁读取、页面停扩展后复核。主机双进程验证锁冲突和未关闭事务即退出，另测换稿、删除重建和回执迟到。不能假设数据库、文件与核心一次提交。
+9. **已实现：离线草稿保护。** 系统关键资产保存当前修订及密钥，文件只留密文。删除用不含密钥的空记录取代旧记录。已用合成数据复测重开、篡改、恢复和删除后放回旧文件。**下一步**按[副本清单与验收条件](profile-storage.md)补验带密码锁屏、备份和跨进程访问，先用合成配置解决可用版本与核心 `accepted` 副本的保护和回收，不能把核心重放当作良好版本备份。
 10. 可选 `profile/NodeCheck.ets`：逐 FD 保护和受控测试环境通过后才用 `delay.test({proxy,url,expected:'204',timeout})`，单位毫秒。记录正值（毫秒）、`-1`（超时）、`-2`（失败）与取消/异常的不同状态，不把失败计为 0 ms。仅证明该节点对该 URL 的请求，不能证明系统 TUN；[原版默认目标](../../lib/common/constant.dart)不是自动获准访问的测试端。
 
 **建议验收**：合成正常 YAML（含节点/组/规则）、URI 列表、坏 YAML、空、超限、重名、危险字段、错误类型、错误回退、应用后崩溃、旧订阅迟到、旧版也损坏、从诊断目录切回服务目录时抢先选节点等场景逐一验证；每例对照磁盘指针、实际配置、页面三方。未完成安全提取时只导入/预览，不激活；未完成保护时只测本地文件和假下载器。测试不使用真实订阅、真实口令或个人目录。

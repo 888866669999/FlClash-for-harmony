@@ -123,7 +123,7 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 | `filesDir` 下的服务 `home` | `profiles/<id>/<revision>/` 隔离原文、受限派生与校验摘要。核心实际读取的候选必须在其允许的 home 中；提交用同文件系统临时文件与原子替换，不以跨目录复制保证原子性。 |
 | `home/accepted.json`、`home/accepted/` | [核心自行维护](../../concord/crates/engine/src/accepted.rs)，可能有秘密和选择。禁止进支持包、日志和默认备份；删除配置时检查引用及旧版本清理。 |
 | `databaseDir`、`preferencesDir` | 非秘密索引、当前确认版本、选中 ID、声明版本；不把 URL、节点凭据放普通偏好。`tempDir`/`cacheDir` 可丢弃，不存唯一回滚点。 |
-| Asset Store | 依据 `@ohos.security.asset.d.ts:488–516,817–899` 核对 `SECRET`、`ALIAS`、`ACCESSIBILITY`、`SYNC_TYPE`、`IS_PERSISTENT`。建议存订阅凭据/密钥引用，不同步、不保留至卸载后；`DEVICE_UNLOCKED` 在未设锁屏密码时语义弱化。大 YAML 的静态保护和锁屏可用性单独评审。 |
+| Asset Store | 依据 `@ohos.security.asset.d.ts:488–516,817–899` 核对 `SECRET`、`ALIAS`、`ACCESSIBILITY`、`SYNC_TYPE`、`IS_PERSISTENT`。建议存订阅凭据/密钥引用，不同步、不保留至卸载后；`DEVICE_UNLOCKED` 在未设锁屏密码时语义弱化。后续实现见[加密草稿、锁屏限制与备份验收](profile-storage.md)，当前不存订阅地址。 |
 
 订阅下载不是在浏览器打开完整链接。`@ohos.net.http.d.ts:146,182–216,329,390–400,1722` 提供 `usingCache`、超时、`usingProxy`、`maxLimit`、`maxRedirects` 和 `destroy()`。`maxLimit` 默认 5 MiB、上限 100 MiB；受限阶段建议主动降到 2 MiB。建议只接受显式确认的 HTTPS 来源，证书验证保持开启，不发多余标识；`usingCache:false`，按明确网络策略设置 `usingProxy`，禁用默认自动跳转（API 23 起 `maxRedirects:0`，默认 30）。谨慎处理跨域跳转，不转发认证信息。连接/读取限时，检查状态码与最终解压大小，成功、取消和失败都销毁请求。**关闭 HTTP 代理不等于绕过系统 VPN**；系统 HTTP 客户端的 FD 不自动经过 Concord 的 host 回调。未确定下载路径和保护语义时只用离线导入及假下载器，不能默认在运行中直连更新。
 

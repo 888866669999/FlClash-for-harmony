@@ -24,6 +24,11 @@ struct Task {
     size_t length = 0;
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
+
+    ~Task() {
+        volatile uint8_t* data = bytes.data();
+        for (size_t i = 0; i < bytes.size(); ++i) data[i] = 0;
+    }
 };
 
 napi_value Fail(napi_env env) {

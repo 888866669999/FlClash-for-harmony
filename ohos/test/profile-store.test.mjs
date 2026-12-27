@@ -40,7 +40,8 @@ test('only forwards the private root, action, expected revision and input to the
 });
 
 test('only known short error codes cross the boundary, never native messages or input', async () => {
-  for (const code of ['size', 'encoding', 'syntax', 'unsupported', 'duplicate', 'limit', 'corrupt', 'stale', 'storage']) {
+  for (const code of ['size', 'encoding', 'syntax', 'unsupported', 'duplicate', 'limit',
+    'corrupt', 'vault', 'legacy', 'stale', 'storage']) {
     const { profile, Action } = setup(async () => code);
     await assert.rejects(profile(directory, Action.Import, 2, bytes), { message: code });
   }
@@ -48,6 +49,20 @@ test('only known short error codes cross the boundary, never native messages or 
     async () => 'syntax: private text', async () => ({ message: 'secret' })]) {
     const { profile, Action } = setup(handler);
     await assert.rejects(profile(directory, Action.Read, 0), { message: 'storage' });
+  }
+});
+
+test('vault and legacy pass unchanged for read and preview, but only as complete fixed codes', async () => {
+  const { Action } = setup(async () => '');
+  for (const operation of [Action.Read, Action.Preview]) {
+    for (const code of ['vault', 'legacy']) {
+      const { profile } = setup(async () => code);
+      await assert.rejects(profile(directory, operation, 8), { message: code });
+    }
+    for (const raw of ['vault: locked', 'legacy: old draft', 'vaulted', 'legacy_draft', 'Vault', 'Legacy']) {
+      const { profile } = setup(async () => raw);
+      await assert.rejects(profile(directory, operation, 8), { message: 'storage' }, raw);
+    }
   }
 });
 
@@ -78,7 +93,7 @@ test('preview is read-only and accepts only an exact receipt for the displayed c
     const api = setup(async () => raw);
     await assert.rejects(api.previewProfile(directory, draft), { message: 'stale' });
   }
-  for (const raw of ['scope', 'node', 'group', 'stale', 'corrupt', 'storage']) {
+  for (const raw of ['scope', 'node', 'group', 'stale', 'corrupt', 'vault', 'legacy', 'storage']) {
     const api = setup(async () => raw);
     await assert.rejects(api.previewProfile(directory, draft), { message: raw });
   }

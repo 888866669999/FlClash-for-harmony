@@ -17,7 +17,8 @@ export interface Draft {
 }
 
 const previewErrors: string[] = ['scope', 'node', 'group'];
-const errors: string[] = ['size', 'encoding', 'syntax', 'unsupported', 'duplicate', 'limit', 'corrupt', 'stale'];
+const errors: string[] = ['size', 'encoding', 'syntax', 'unsupported', 'duplicate', 'limit',
+  'corrupt', 'vault', 'legacy', 'stale'];
 
 export async function profile(directory: string, operation: Action, expected: number,
   input: ArrayBuffer = new ArrayBuffer(0)): Promise<Draft> {

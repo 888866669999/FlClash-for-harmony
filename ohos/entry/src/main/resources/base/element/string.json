@@ -285,6 +285,14 @@
       "value": "The saved copies failed an integrity check. They have not been applied."
     },
     {
+      "name": "profile_vault",
+      "value": "System secure storage is unavailable. Unlock your device and try again."
+    },
+    {
+      "name": "profile_legacy",
+      "value": "An unencrypted draft from an older development build was not read or overwritten. Confirm you have the original file before clearing app data."
+    },
+    {
       "name": "service_warning",
       "value": "A request may remain unanswered. Retries stay disabled until the system responds. You can still manage local profiles."
     },

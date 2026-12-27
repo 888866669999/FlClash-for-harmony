@@ -1,11 +1,16 @@
 use crate::candidate::{self, Reason};
 use crate::inspect::{Counts, MAX_BYTES, Problem, checked, inspect};
+#[cfg(any(test, feature = "apply-lab"))]
 use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
+use zeroize::Zeroizing;
+
+#[path = "vault.rs"]
+mod vault;
 
 #[cfg(any(test, feature = "apply-lab"))]
 #[path = "handoff.rs"]
@@ -13,8 +18,7 @@ pub(crate) mod handoff;
 
 const MAGIC: &[u8; 4] = b"FCP1";
 const HEADER: usize = 16;
-const HASH: usize = 32;
-const MAX_FILE: usize = HEADER + 2 * MAX_BYTES + HASH;
+const MAX_PAYLOAD: usize = HEADER + 2 * MAX_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
@@ -23,6 +27,8 @@ pub(crate) enum Failure {
     Stale,
     Corrupt,
     Storage,
+    Vault,
+    Legacy,
 }
 
 impl From<io::Error> for Failure {
@@ -42,8 +48,8 @@ pub(crate) struct Summary {
 #[derive(Default)]
 struct Store {
     revision: u32,
-    current: Vec<u8>,
-    previous: Vec<u8>,
+    current: Zeroizing<Vec<u8>>,
+    previous: Zeroizing<Vec<u8>>,
 }
 
 pub(crate) fn private_file() -> OpenOptions {
@@ -61,22 +67,26 @@ pub(crate) fn discard_temp(path: &Path) -> io::Result<()> {
     }
 }
 
+fn read_bounded(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, Failure> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+        Ok(meta) if !meta.is_file() || meta.len() > limit as u64 => return Err(Failure::Corrupt),
+        _ => {}
+    }
+    let mut data = Vec::new();
+    File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut data)?;
+    if data.len() > limit {
+        return Err(Failure::Corrupt);
+    }
+    Ok(Some(data))
+}
+
 impl Store {
-    fn read(path: &Path) -> Result<Self, Failure> {
-        let file = match File::open(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::default()),
-            result => result?,
-        };
-        if !file.metadata()?.is_file() {
-            return Err(Failure::Corrupt);
-        }
-        let mut data = Vec::new();
-        file.take(MAX_FILE as u64 + 1).read_to_end(&mut data)?;
-        if !(HEADER + HASH..=MAX_FILE).contains(&data.len()) || !data.starts_with(MAGIC) {
-            return Err(Failure::Corrupt);
-        }
-        let (payload, checksum) = data.split_at(data.len() - HASH);
-        if Sha256::digest(payload).as_slice() != checksum {
+    fn decode(payload: &[u8]) -> Result<Self, Failure> {
+        if payload.len() < HEADER || !payload.starts_with(MAGIC) {
             return Err(Failure::Corrupt);
         }
         let number =
@@ -95,13 +105,15 @@ impl Store {
         let (current, previous) = payload[HEADER..].split_at(current);
         Ok(Self {
             revision,
-            current: current.to_vec(),
-            previous: previous.to_vec(),
+            current: Zeroizing::new(current.to_vec()),
+            previous: Zeroizing::new(previous.to_vec()),
         })
     }
 
-    fn write(&self, directory: &Path, path: &Path, temp: &Path) -> io::Result<()> {
-        let mut data = Vec::with_capacity(HEADER + self.current.len() + self.previous.len());
+    fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let mut data = Zeroizing::new(Vec::with_capacity(
+            HEADER + self.current.len() + self.previous.len(),
+        ));
         data.extend_from_slice(MAGIC);
         for number in [
             self.revision,
@@ -112,31 +124,7 @@ impl Store {
         }
         data.extend_from_slice(&self.current);
         data.extend_from_slice(&self.previous);
-        replace_checked(directory, path, temp, &data)
-    }
-
-    fn load(directory: &Path) -> Result<Self, Failure> {
-        discard_temp(&directory.join("draft.tmp"))?;
-        Self::read(&directory.join("draft"))
-    }
-
-    fn commit(
-        mut self,
-        directory: &Path,
-        operation: &str,
-        expected: u32,
-        input: &[u8],
-    ) -> Result<Summary, Failure> {
-        let revision = self.revision;
-        let summary = self.update(operation, expected, input)?;
-        let temp = directory.join("draft.tmp");
-        if summary.revision != revision
-            && let Err(e) = self.write(directory, &directory.join("draft"), &temp)
-        {
-            let _ = discard_temp(&temp);
-            return Err(e.into());
-        }
-        Ok(summary)
+        data
     }
 
     fn update(&mut self, operation: &str, expected: u32, input: &[u8]) -> Result<Summary, Failure> {
@@ -165,10 +153,11 @@ impl Store {
                 candidate::derive(text, &counts).map_err(Failure::Candidate)?;
                 false
             }
-            "import" if input == self.current && !input.is_empty() => false,
+            "import" if input == self.current.as_slice() && !input.is_empty() => false,
             "import" => {
                 counts = inspect(input).map_err(Failure::Invalid)?;
-                self.previous = std::mem::replace(&mut self.current, input.to_vec());
+                self.previous =
+                    std::mem::replace(&mut self.current, Zeroizing::new(input.to_vec()));
                 true
             }
             "restore" => {
@@ -178,8 +167,8 @@ impl Store {
             }
             "delete" => {
                 counts = Counts::default();
-                self.current.clear();
-                self.previous.clear();
+                self.current = Zeroizing::default();
+                self.previous = Zeroizing::default();
                 true
             }
             _ => return Err(Failure::Storage),
@@ -204,15 +193,22 @@ pub(crate) fn sync_dir(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "apply-lab"))]
 pub(crate) fn replace_checked(
     directory: &Path,
     path: &Path,
     temp: &Path,
     data: &[u8],
 ) -> io::Result<()> {
+    let mut checked = Vec::with_capacity(data.len() + 32);
+    checked.extend_from_slice(data);
+    checked.extend_from_slice(&Sha256::digest(data));
+    replace(directory, path, temp, &checked)
+}
+
+fn replace(directory: &Path, path: &Path, temp: &Path, data: &[u8]) -> io::Result<()> {
     let mut file = private_file().create_new(true).open(temp)?;
     file.write_all(data)?;
-    file.write_all(&Sha256::digest(data))?;
     file.sync_all()?;
     drop(file);
     fs::rename(temp, path)?;
@@ -258,7 +254,7 @@ pub(crate) fn transact(
 ) -> Result<Summary, Failure> {
     let (directory, lock) = open_directory(root, "profiles")?;
     lock.lock()?;
-    Store::load(&directory)?.commit(&directory, operation, expected, input)
+    vault::transact(&directory, operation, expected, input)
 }
 
 #[cfg(test)]

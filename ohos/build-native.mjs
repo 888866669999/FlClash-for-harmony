@@ -77,7 +77,8 @@ function build() {
   const readelf = bin + '/llvm-readelf.exe';
   const strip = bin + '/llvm-strip.exe';
   for (const file of [clang, readelf, strip, toolchain, bin + '/libclang.dll', bin + '/clang++.exe',
-    bin + '/llvm-ar.exe', cmake + '/cmake.exe', cmake + '/ninja.exe', sysroot + '/usr/include/napi/native_api.h']) {
+    bin + '/llvm-ar.exe', cmake + '/cmake.exe', cmake + '/ninja.exe',
+    sysroot + '/usr/include/napi/native_api.h', sysroot + '/usr/include/asset/asset_api.h']) {
     if (!existsSync(file)) throw new Error('Missing SDK file: ' + file);
   }
   const rust = readPin('concord/rust-toolchain.toml', /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m);
@@ -149,12 +150,13 @@ function build() {
       '-fPIC', '-shared', '-Wl,-z,defs', '-Wl,-soname,' + bridge, '-Wl,--strip-all',
       'ohos/native/session.cpp', 'ohos/native/packet_probe.cpp', 'ohos/native/tunnel_probe.cpp',
       'ohos/native/proxy_probe.cpp', 'ohos/native/socket_guard.cpp',
-      'ohos/native/profile_bridge.cpp', profile, '-Wl,--exclude-libs,ALL', '-Wl,--gc-sections',
-      staged, '-lace_napi.z', '-lc++_static', '-lc++abi', '-o', linked],
+      'ohos/native/profile_bridge.cpp', 'ohos/native/profile_asset.cpp', profile, '-Wl,--exclude-libs,ALL', '-Wl,--gc-sections',
+      staged, '-lace_napi.z', '-lasset_ndk.z', '-lc++_static', '-lc++abi', '-o', linked],
     { cwd: root, env, stdio: 'inherit' });
-    checkElf(readelf, linked, bridge, [library, 'libace_napi.z.so'], {
+    checkElf(readelf, linked, bridge, [library, 'libace_napi.z.so', 'libasset_ndk.z.so'], {
       imports: ['napi_module_register', 'concord_start', 'concord_open_callback', 'concord_send', 'concord_close',
-        'concord_adopt_fd', 'concord_set_platform_host', 'napi_call_threadsafe_function'],
+        'concord_adopt_fd', 'concord_set_platform_host', 'napi_call_threadsafe_function',
+        'OH_Asset_Add', 'OH_Asset_Query', 'OH_Asset_Update', 'OH_Asset_ParseAttr', 'OH_Asset_FreeResultSet'],
     });
     renameSync(staged, join(out, library));
     renameSync(linked, join(out, bridge));
