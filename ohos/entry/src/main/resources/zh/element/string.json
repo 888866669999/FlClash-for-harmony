@@ -165,6 +165,30 @@
       "value": "更换配置文件"
     },
     {
+      "name": "profile_preview",
+      "value": "离线检查"
+    },
+    {
+      "name": "profile_preview_hint",
+      "value": "仅支持检查 1 个启用 TLS 的 VMess/TCP 节点。不会连接服务器或启用配置。"
+    },
+    {
+      "name": "profile_preview_result",
+      "value": "离线检查通过。测试配置已重建策略组和规则，仅允许 192.0.2.2 走代理，其余流量均拒绝。配置未启用。"
+    },
+    {
+      "name": "profile_scope",
+      "value": "离线检查仅支持内联节点、手动选择组和文本规则。请检查是否有其他配置项。已保存的副本未变。"
+    },
+    {
+      "name": "profile_node",
+      "value": "请使用单个 VMess 节点，填写 IPv4 地址、端口和有效 UUID，设置 TCP、TLS 和 auto 加密。暂不支持 UDP、跳过证书验证或其他扩展选项。"
+    },
+    {
+      "name": "profile_group",
+      "value": "最多支持一个手动选择组，且组内只能引用该内联节点。已保存的副本未变。"
+    },
+    {
       "name": "profile_pending",
       "value": "版本 %1$s · 待核心验证"
     },

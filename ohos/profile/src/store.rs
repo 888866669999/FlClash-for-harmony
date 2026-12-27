@@ -1,4 +1,5 @@
-use crate::inspect::{Counts, MAX_BYTES, Problem, inspect};
+use crate::candidate::{self, Reason};
+use crate::inspect::{Counts, MAX_BYTES, Problem, checked, inspect};
 use sha2::{Digest, Sha256};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -14,6 +15,7 @@ const MAX_FILE: usize = HEADER + 2 * MAX_BYTES + HASH;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure {
     Invalid(Problem),
+    Candidate(Reason),
     Stale,
     Corrupt,
     Storage,
@@ -30,6 +32,7 @@ pub(crate) struct Summary {
     pub revision: u32,
     pub counts: Counts,
     pub previous: bool,
+    pub previewed: bool,
 }
 
 #[derive(Default)]
@@ -125,10 +128,10 @@ impl Store {
         if operation != "import" && !input.is_empty() {
             return Err(Failure::Storage);
         }
-        let mut counts = if self.current.is_empty() {
-            Counts::default()
+        let (text, mut counts) = if self.current.is_empty() {
+            ("", Counts::default())
         } else {
-            inspect(&self.current).map_err(|_| Failure::Corrupt)?
+            checked(&self.current).map_err(|_| Failure::Corrupt)?
         };
         let previous = if self.previous.is_empty() {
             None
@@ -137,6 +140,13 @@ impl Store {
         };
         let changed = match operation {
             "read" => false,
+            "preview" => {
+                if self.current.is_empty() {
+                    return Err(Failure::Stale);
+                }
+                candidate::derive(text, &counts).map_err(Failure::Candidate)?;
+                false
+            }
             "import" if input == self.current && !input.is_empty() => false,
             "import" => {
                 counts = inspect(input).map_err(Failure::Invalid)?;
@@ -163,6 +173,7 @@ impl Store {
             revision: self.revision,
             counts,
             previous: !self.previous.is_empty(),
+            previewed: operation == "preview",
         })
     }
 }

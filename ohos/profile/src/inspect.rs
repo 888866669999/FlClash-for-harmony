@@ -167,6 +167,10 @@ fn required(event: Event<'_>) -> Result<Cow<'_, str>, Problem> {
 }
 
 pub(crate) fn inspect(bytes: &[u8]) -> Result<Counts, Problem> {
+    checked(bytes).map(|(_, counts)| counts)
+}
+
+pub(crate) fn checked(bytes: &[u8]) -> Result<(&str, Counts), Problem> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(Problem::Size);
     }
@@ -199,7 +203,7 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<Counts, Problem> {
     if !matches!(reader.next()?, Event::StreamEnd) {
         return Err(Problem::Unsupported);
     }
-    Ok(reader.counts)
+    Ok((text, reader.counts))
 }
 
 #[cfg(test)]

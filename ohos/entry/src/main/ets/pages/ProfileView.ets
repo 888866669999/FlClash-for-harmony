@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { pickProfile } from '../profile/ProfileImport';
-import { Action, Draft, profile } from '../profile/ProfileStore';
+import { Action, Draft, previewProfile, profile } from '../profile/ProfileStore';
 import { brand, Destination, Workspace } from './Workspace';
 
 function failure(code: string): Resource {
@@ -18,6 +18,12 @@ function failure(code: string): Resource {
       return $r('app.string.profile_duplicate');
     case 'limit':
       return $r('app.string.profile_limit');
+    case 'scope':
+      return $r('app.string.profile_scope');
+    case 'node':
+      return $r('app.string.profile_node');
+    case 'group':
+      return $r('app.string.profile_group');
     case 'corrupt':
       return $r('app.string.profile_corrupt');
     case 'file':
@@ -65,6 +71,7 @@ export struct ProfileView {
   @Local busy: boolean = false;
   @Local error: string = '';
   @Local unchanged: boolean = false;
+  @Local previewed: boolean = false;
   private visible: boolean = false;
 
   aboutToAppear(): void {
@@ -83,6 +90,7 @@ export struct ProfileView {
     this.busy = true;
     this.error = '';
     this.unchanged = false;
+    this.previewed = false;
     this.$confirmDelete(false);
     const expected = this.draft?.revision ?? 0;
     try {
@@ -94,6 +102,13 @@ export struct ProfileView {
         }
       }
       this.pending(true);
+      if (action === Action.Preview && this.draft) {
+        await previewProfile(this.context.filesDir, this.draft);
+        if (this.visible) {
+          this.previewed = true;
+        }
+        return;
+      }
       const result = await profile(this.context.filesDir, action, expected, input);
       if (this.visible) {
         this.draft = result;
@@ -156,21 +171,26 @@ export struct ProfileView {
 
   @LocalBuilder
   controls() {
-    Text(this.standalone ? $r('app.string.profile_emulator') : $r('app.string.profile_hint'))
-      .fontSize(16)
-      .lineSpacing(LengthMetrics.vp(5))
-      .fontColor($r('app.color.secondary_text'))
-      .width('100%')
-    if (this.draft?.proxies) {
-      Text($r('app.string.profile_retention'))
-        .fontSize(15)
-        .lineSpacing(LengthMetrics.vp(4))
+    if (this.error) {
+      Text(failure(this.error))
+        .fontSize(16)
+        .lineSpacing(LengthMetrics.vp(5))
+        .fontColor($r('app.color.failure'))
+        .width('100%')
+    } else if (this.draft?.proxies) {
+      Text(this.previewed ? $r('app.string.profile_preview_result') : $r('app.string.profile_preview_hint'))
+        .fontSize(16)
+        .lineSpacing(LengthMetrics.vp(5))
+        .fontColor(this.previewed ? $r('app.color.success') : $r('app.color.secondary_text'))
+        .width('100%')
+    } else if (this.draft) {
+      Text(this.standalone ? $r('app.string.profile_emulator') : $r('app.string.profile_hint'))
+        .fontSize(16)
+        .lineSpacing(LengthMetrics.vp(5))
         .fontColor($r('app.color.secondary_text'))
         .width('100%')
     }
-    if (this.error) {
-      Text(failure(this.error)).fontSize(15).lineHeight(23).fontColor($r('app.color.failure'))
-    } else if (this.unchanged) {
+    if (this.unchanged) {
       Text($r('app.string.profile_unchanged')).fontSize(15).fontColor($r('app.color.secondary_text'))
     }
     if (this.busy) {
@@ -193,12 +213,25 @@ export struct ProfileView {
         .height(48)
         .onClick(() => this.run(Action.Delete))
     } else if (this.draft) {
-      Button(this.draft.proxies ? $r('app.string.profile_replace') : $r('app.string.profile_import'))
+      Button(this.draft.proxies ? $r('app.string.profile_preview') : $r('app.string.profile_import'))
         .width('100%')
-        .height(48)
+        .constraintSize({ minHeight: 48 })
         .backgroundColor($r('app.color.accent'))
         .fontColor($r('app.color.on_accent'))
-        .onClick(() => this.run(Action.Import))
+        .onClick(() => this.run(this.draft?.proxies ? Action.Preview : Action.Import))
+      if (this.draft.proxies) {
+        Text($r('app.string.profile_retention'))
+          .fontSize(15)
+          .lineSpacing(LengthMetrics.vp(4))
+          .fontColor($r('app.color.secondary_text'))
+          .width('100%')
+        Button($r('app.string.profile_replace'))
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .buttonStyle(ButtonStyleMode.NORMAL)
+          .fontColor($r('app.color.accent'))
+          .onClick(() => this.run(Action.Import))
+      }
       if (this.draft.previous) {
         Button($r('app.string.profile_restore'))
           .width('100%')

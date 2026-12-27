@@ -1,6 +1,8 @@
+mod candidate;
 mod inspect;
 mod store;
 
+use candidate::Reason;
 use inspect::{MAX_BYTES, Problem};
 use std::ffi::{CStr, c_char};
 use std::path::Path;
@@ -11,7 +13,8 @@ fn response(result: Result<Summary, Failure>) -> String {
         Ok(summary) => {
             let counts = summary.counts;
             return format!(
-                "{}:{}:{}:{}:{}",
+                "{}{}:{}:{}:{}:{}",
+                if summary.previewed { "preview:" } else { "" },
                 summary.revision,
                 counts.proxies,
                 counts.groups,
@@ -27,6 +30,11 @@ fn response(result: Result<Summary, Failure>) -> String {
             Problem::Duplicate => "duplicate",
             Problem::Limit => "limit",
         },
+        Err(Failure::Candidate(reason)) => match reason {
+            Reason::Scope => "scope",
+            Reason::Node => "node",
+            Reason::Group => "group",
+        },
         Err(Failure::Storage) => "storage",
         Err(Failure::Corrupt) => "corrupt",
         Err(Failure::Stale) => "stale",
@@ -36,7 +44,7 @@ fn response(result: Result<Summary, Failure>) -> String {
 
 /// # Safety
 /// The worker owns two terminated UTF-8 strings, `length` readable bytes (nullable when empty)
-/// and a disjoint `capacity`-byte output buffer (at least 45 bytes for four u32s, separators and a flag).
+/// and a disjoint `capacity`-byte output buffer (45 bytes for updates, 53 with the preview prefix).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn flclash_profile(
     root: *const c_char,

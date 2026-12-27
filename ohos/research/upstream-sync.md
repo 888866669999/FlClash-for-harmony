@@ -131,12 +131,21 @@ git submodule status --recursive
 | 上游变化 | 对应鸿蒙位置 | 必查项 |
 | --- | --- | --- |
 | `concord`、`schema/api.json`、`bins/ohos`、`crates/{ffi,api,engine,config,tun}` | [build-native.mjs](../build-native.mjs)、[桥](../native/)、[扩展](../entry/src/main/ets/extension/) | 固定 Rust/lock、C 导出、回调签名/线程与 FD 所有权、协议版本/字段/错误/流策略、`core.hello` 实际能力、配置行为与回退金样。 |
-| `concord/Cargo.lock`、`crates/config/src/yaml.rs` | [离线库及独立锁](../profile/)、[桥回复校验](../entry/src/main/ets/profile/ProfileStore.ets) | 核对 `granit-parser` 版本、标量键语义、重复键与结构限制；合成文档分开断言预检与核心校验结果。变更容器前先验证旧草稿和上一版能否读取。 |
+| `concord/Cargo.toml`、`Cargo.lock`、`crates/config`、`vendor` | [离线库及独立锁](../profile/)、[桥回复校验](../entry/src/main/ets/profile/ProfileStore.ets) | 校对版本、补丁、YAML 键和规则存储、节点解析以及自动补组行为。分开断言结构预检、受限派生与完整加载；变更容器前验证旧草稿和上一版能否读取。 |
 | `lib/core`、`lib/providers/actions`、`lib/common/recipe.dart`、配置数据库 | 受限导入、版本指针、服务快照、代理选择 | 比较相同输入的有效配置，选择恢复、DNS、测速值与取消、意图交错、旧版数据迁移；不只看返回码。 |
 | `android` 的 ServiceState、设置变更分派 | 鸿蒙仲裁器与 UI 能力表 | 原版哪些设置即时、重配或重启；按鸿蒙系统实际能力处理，不复制 JNI、进程杀停或权限模型。 |
 | `pubspec.yaml`、`lib/common/constant.dart`、`arb`、`assets/images` | [AppScope](../AppScope/app.json5)、[prepare.mjs](../prepare.mjs)、声明和图标 | `versionName+versionCode`、`disclaimerVersion`、中英十节与动作键、图标来源。只改输入和转换器，不手改生成物。 |
 | `lib/views`、`lib/widgets`、`plugins/prism_ui` | 页面行为矩阵和 Flutter 旁路样例 | 识别新增入口和可用性条件；测试空态、横屏、深色、语义焦点和动效。平台专属补丁可记录“不适用”并说明原因。 |
 | `pubspec.lock`、Flutter pin、构建脚本、插件 | [Flutter 评估](flutter-migration.md)、鸿蒙独立 CI | 重扫 hook 目标、插件注册、AOT、两份库与新增 HAR，保持真实 Linux/Android 原构建行为。 |
+
+### 离线解析库的独立锁
+
+[离线库](../profile/Cargo.toml)通过路径复用 `concord-config`，不属于 Concord 的 workspace。Cargo 不自动沿用上游根锁和补丁。本次直接解析独立依赖时有 37 个包的版本与上游不一致。以 `75f4014f` 的锁为基准重新解析并显式沿用 `vendor/cpufeatures` 后，独立锁 180 个条目中，除本库外的 179 项均能在上游锁中找到相同的名称、版本、来源和校验值。这不代表启用的 feature、依赖边或最终二进制相同。
+
+1. 同步 gitlink 后先比较两边的 `Cargo.toml`、`Cargo.lock` 和 `[patch.crates-io]`。检查 path 依赖和补丁实际指向选定提交的源码；仅凭没有 `source` / `checksum` 不能认定目录相同。
+2. 需要更新时，在可回退的干净同步分支上，将 `concord/Cargo.lock` **复制到** `ohos/profile/Cargo.lock` 作为解析起点，不反向写入上游。执行 `cargo +1.100.0 tree --offline --manifest-path ohos/profile/Cargo.toml --depth 1` 让 Cargo 裁剪并补齐独立锁。工具链跟随目标提交；缓存不足先补齐准确版本。不要手改锁条目或直接对整仓 `cargo update`。
+3. 按 `(name, version, source, checksum)` 逐条比较两把锁，单独审核新增项、多版本和 path 补丁。用 `cargo tree --locked -e features` 分别查看两个 manifest 的有效特性。确认子模块未改动，此后测试和构建都用 `--locked`。
+4. 跑[派生与完整加载金样](../profile/src/candidate_tests.rs)，覆盖行内/分行规则、显式 `GLOBAL`、空组回退、TLS 和禁止的副作用。再测[存储事务](../profile/src/store_tests.rs)和[桥回复](../test/profile-store.test.mjs)，串行重建双 ABI 普通包及实验包，复查桥大小、依赖与权限。更新前后的金样不一致时先查上游语义，不能直接刷新期望。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 

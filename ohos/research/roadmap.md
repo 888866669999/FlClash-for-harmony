@@ -4,7 +4,7 @@
 本文保留 2026-12-26 的设计依据，R1–R4 是工作包编号，不改变上游版本号。当前进度以[工程验证记录](../README.md)为准，不能把下文的验收目标当作通过记录。
 
 - R1 在已获 VPN 授权的 MatePad 上已跑通普通包的一次性检查和 ARM64 实验包的 10 轮限时本机隧道，包括主动停止、满 60 秒回收及错过终态后的页面恢复。首次授权、撤权和进程异常退出等仍待实测。
-- R2 已有离线草稿，受限派生、核心应用及 R3 出站仍未完成。窗口测试只用合成配置，不依赖真实订阅或远端节点。
+- R2 已用同一普通包在手机、平板和 PC 模拟器验证草稿恢复与受限离线检查。只用合成配置，尚未把候选交给扩展验证和应用，也未进行 R3 出站测试。
 - R4 提前实现了现有 ArkUI 页面的[三端窗口适配](../README.md#手机平板与-pc-的窗口适配)，用 MatePad 真机和手机、PC 模拟器验证。服务状态、代理组和上游同步演练仍按后文单独验收。
 
 [既有工程与历史记录](../README.md) · [系统 API、数据路径与开源对照](network-and-references.md) · [Flutter 迁移与取舍](flutter-migration.md) · [上游同步手册](upstream-sync.md)
@@ -69,7 +69,7 @@
 
 ## R2 · 先把一份坏订阅变成可恢复的失败
 
-**已实现的第一段**：[系统选择器](../entry/src/main/ets/profile/ProfileImport.ets) → [后台桥](../native/profile_bridge.cpp) → [受限 YAML 事件检查](../profile/src/inspect.rs) → [单一私有容器](../profile/src/store.rs) → [统计与单步恢复](../entry/src/main/ets/pages/ProfileView.ets)。只预检内联 YAML，未引入第二份引擎。当前修订号只标识草稿，不是已验证配置的指针。下文的多源、受限派生、核心事务与远程更新仍是设计目标。
+**已实现的离线部分**：[系统选择器](../entry/src/main/ets/profile/ProfileImport.ets) → [后台桥](../native/profile_bridge.cpp) → [受限 YAML 事件检查](../profile/src/inspect.rs) → [单一私有容器](../profile/src/store.rs) → [统计与单步恢复](../entry/src/main/ets/pages/ProfileView.ets)。用户另点「离线检查」时，对当前修订执行[受限派生](../profile/src/candidate.rs)，不启动第二份引擎。修订号只标识草稿，检查成功不等于应用成功。多源、不可变候选、核心事务与远程更新仍是设计目标。
 
 ### 与原版的映射
 
@@ -86,8 +86,8 @@
 1. `profile/ProfileStore.ets` 管理 `filesDir` 中的原文、只读派生配置、元数据和当前已验证指针；服务 `home` 只存受控相对路径。外部选取文件只读入私有暂存，不长期依赖选择器 URI。初期限 UTF-8、建议 ≤2 MiB，压缩解码后再次限长；取消、异常、重复内容可回收。地址交由系统安全存储，禁止回显完整 URL、节点密码、请求头、错误正文和 YAML。具体目录与下载策略见[系统调研](network-and-references.md)。
 2. `profile/ProfileImport.ets` 明确分流。完整 YAML 用 [配置解析](../../concord/crates/config/src/raw.rs)检查；有会话时的 [`profile.inspect({profile:{path}})`](../../concord/crates/config/src/base.rs) 是摘要，不是完整 AST 或安全审计，节点、组和规则等大字段可为 null，摘要亦可能敏感。仅在明确识别为分享 URI/其 base64 列表时用 [`convert.subscription({profile:{path}})`](../../concord/crates/config/src/share_link/decode.rs)，不得把格式损坏的 YAML 降级猜成分享链接。
 3. `profile.preview({compose:{source:{path,inbounds:false,system:false},'host-effects':false},sections,document:false})` 不指定脚本，**只用于已作安全筛选的候选**。见 [compose 顺序](../../concord/crates/engine/src/compose.rs)、[投影](../../concord/crates/config/src/compose/project.rs)和[限制](../../concord/crates/config/src/compose/restrict.rs)：原文→脚本→限制→providers→patch→宿主效果。可投影 general/dns/tun/sniffer/ntp/geox-url/profile 等，节点摘要主要是 name/type；`inbounds:false` 和 `system:false` 不是全字段白名单，不能单靠这两个开关阻止所有监听或副作用。
-4. `profile/RestrictedProfile` 最小路线：先读合成完整 YAML，白名单重建一个明确支持的内联节点类型和传输组合（首个夹具建议 VMess/TCP），仅保留通过校验的字段；由宿主生成固定组、单目标代理、最终拒绝，关闭 LAN、普通入站、脚本、MITM、外部 provider、任意路径/证书和隐式 GEO 下载。未知必要字段、重复键、异常嵌套、引用环、不支持的安全选项直接拒绝，不偷偷改弱 TLS 或替换成 DIRECT。原组、规则只作兼容报告，不宣称等效运行。
-5. 解析路线先做小实验：在 `ohos/` 旁路 Rust 适配库通过路径依赖 `concord-config` 的公开 [`yaml::parse_document`、`ParsedDocument.root`、`yaml::write_map`](../../concord/crates/config/src/yaml.rs) 或 [`compose::read_document`](../../concord/crates/config/src/compose.rs)，静态链接进桥，独立 lock，验证 feature、双架构、重复代码体积及异常边界。注意 `ParsedDocument.rules` 可以与 `root` 分离，`read_document` 会移除仅作锚点模板的内容；不能把 `root` 重序列化当作完整无损往返。它们**不是**既有 OHOS C ABI，`to_yaml` 不能作为产品接口。若体积/维护不合格，优先向上游提窄投影接口，仍只启用可信的生成夹具；不写正则 YAML 解析器。
+4. **已实现：白名单重建。** [离线派生器](../profile/src/candidate.rs)只接受单个 VMess/TCP/TLS 节点和至多一个只引用该节点的手动选择组。原组和规则不进入输出。仅生成普通选择组时，Concord 会补出含 `DIRECT` 的 `GLOBAL`，因此改为显式声明只含 `TEST-NODE` 的 `GLOBAL`，空组回退 `REJECT`，关闭 UDP。只保留一个测试目的地址并最终拒绝，不开放 LAN、普通入站、provider 或隐式 GEO 下载。未知字段和不支持的安全选项一律拒绝，不降级 TLS。详见[输入约束](../README.md#离线检查会做什么)。
+5. **已实现：复用上游 Rust 配置库。** `ohos/profile` 用独立锁和路径依赖静态链接 `concord-config`。[`parse_document`](../../concord/crates/config/src/yaml.rs) 可能将分行规则放在 `ParsedDocument.rules`，行内数组则在 `root.rules`；分别核对原规则计数，不把 `root` 当作完整原文。用 `write_map` 输出固定结构，`parse_document_plain` 回读比对，再用 `parse_proxy` 验证传输、TLS、端点和未识别字段。这些是 Rust 接口，不是 OHOS C ABI。双架构[体积实验](../README.md#为什么只把节点解析链接进运行路径)支持把完整 `load_str` 留在主机回归：比节点解析多约 3 MiB，也不能替代下一步扩展内的 `config.validate`。
 6. `profile/ApplyTransaction.ets` 在服务侧串行 `config.validate({profile:{path}})` 检查 `issues` 为空 → `config.apply({source:{whole:{path}}})` 审核 `warnings` → `config.general`、`rule.list` 及状态核对。受限阶段未知警告不自动放行。后续配方路线须保证 `source.compose.compose` 与预览/校验同源。`fellBack` 正常只允许省略或 `false`；`error.data.fellBack` 或 `config.general.fellBack` 为真可能已经装入空拒绝配置，不能仅弹失败后继续显示旧配置运行。类型异常和超时均按未知状态重新读取。
 7. 校验通过且运行状态吻合才原子更新版本指针。保留一份独立、完整的上次良好版本；失败先重应用并核验，恢复失败则停机。跨进程崩溃依靠 `pending/committed` 记录和旧指针恢复，不能假设数据库、文件与核心一次提交。[accepted.json 与 accepted/](../../concord/crates/engine/src/accepted.rs) 可能含秘密、选择和回退后的状态，不能将 replay 当良好版本备份。旧文件只在没有读者后回收。
 8. 可选 `profile/NodeCheck.ets`：逐 FD 保护和受控测试环境通过后才用 `delay.test({proxy,url,expected:'204',timeout})`，单位毫秒。记录正值（毫秒）、`-1`（超时）、`-2`（失败）与取消/异常的不同状态，不把失败计为 0 ms。仅证明该节点对该 URL 的请求，不能证明系统 TUN；[原版默认目标](../../lib/common/constant.dart)不是自动获准访问的测试端。

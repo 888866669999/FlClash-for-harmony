@@ -66,3 +66,34 @@ for (const [action, revision, values] of [
     }
   });
 }
+
+test('preview is read-only and accepts only an exact receipt for the displayed copy', async () => {
+  const draft = { revision: 8, proxies: 1, groups: 1, rules: 3, previous: true };
+  const { previewProfile } = setup(async (...args) => {
+    assert.deepEqual(args, [directory, 'preview', 8, new ArrayBuffer(0)]);
+    return 'preview:8:1:1:3:1';
+  });
+  assert.equal(await previewProfile(directory, Object.freeze(draft)), undefined);
+  for (const raw of ['preview:8:1:0:3:1', 'preview:8:1:1:4:1', 'preview:8:1:1:3:0']) {
+    const api = setup(async () => raw);
+    await assert.rejects(api.previewProfile(directory, draft), { message: 'stale' });
+  }
+  for (const raw of ['scope', 'node', 'group', 'stale', 'corrupt', 'storage']) {
+    const api = setup(async () => raw);
+    await assert.rejects(api.previewProfile(directory, draft), { message: raw });
+  }
+  for (const raw of ['scope', 'node', 'group', 'preview:8:1:1:3:1']) {
+    const api = setup(async () => raw);
+    await assert.rejects(api.profile(directory, api.Action.Read, 0), { message: 'storage' });
+  }
+});
+
+test('a read reply, an extra payload or a changed revision cannot confirm an offline check', async () => {
+  for (const raw of ['8:1:1:3:1', 'preview:', 'preview:08:1:1:3:1', 'preview:8:0:0:0:0', 'preview:8:2:1:3:1',
+    'preview:8:1:2:3:1', 'preview:9:1:1:3:1', 'preview:7:1:1:3:1', 'preview:8:1:1:3:1:extra', 'node: private']) {
+    const api = setup(async () => raw);
+    await assert.rejects(api.profile(directory, api.Action.Preview, 8), { message: 'storage' });
+  }
+  const api = setup(async () => 'preview:8:1:1:3:1');
+  await assert.rejects(api.profile(directory, api.Action.Preview, 8, bytes), { message: 'storage' });
+});

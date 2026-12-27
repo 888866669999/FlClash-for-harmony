@@ -240,3 +240,31 @@ fn ffi_rejects_invalid_arguments_before_reading_or_writing() {
     assert_eq!(output, [0xaa; 64]);
     assert!(!s.draft().exists());
 }
+
+#[test]
+fn preview_is_bound_to_the_current_draft_and_never_writes_or_returns_the_candidate() {
+    let s = Sandbox::new();
+    let source = "proxies: [{name: Test, type: vmess, server: 192.0.2.1, port: 443, uuid: 00112233-4455-4677-8899-aabbccddeeff, cipher: auto, network: tcp, tls: true}]\nrules: [ignored]\n";
+    assert_eq!(s.ffi("preview", 0, &[], 64), "stale");
+    assert_eq!(s.ffi("import", 0, B, 64), "1:1:0:0:0");
+    assert_eq!(s.ffi("preview", 1, &[], 64), "node");
+    assert_eq!(s.ffi("import", 1, source.as_bytes(), 64), "2:1:0:1:1");
+    let saved = fs::read(s.draft()).unwrap();
+    assert_eq!(s.ffi("preview", 1, &[], 64), "stale");
+    assert_eq!(s.ffi("preview", 2, B, 64), "storage");
+    assert_eq!(s.ffi("preview", 2, &[], 64), "preview:2:1:0:1:1");
+    assert_eq!(s.ffi("read", 0, &[], 64), "2:1:0:1:1");
+    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    let invalid = format!("{source}proxy-groups: [{{name: Bad, type: select, proxies: [Bad]}}]\n");
+    assert_eq!(s.ffi("import", 2, invalid.as_bytes(), 64), "3:1:1:1:1");
+    let saved = fs::read(s.draft()).unwrap();
+    assert_eq!(s.ffi("preview", 3, &[], 64), "group");
+    assert_eq!(fs::read(s.draft()).unwrap(), saved);
+    assert_eq!(s.ffi("restore", 3, &[], 64), "4:1:0:1:0");
+    assert_eq!(s.ffi("preview", 4, &[], 64), "preview:4:1:0:1:0");
+    let extra = format!("{source}secret: private\n");
+    assert_eq!(s.ffi("import", 4, extra.as_bytes(), 64), "5:1:0:1:1");
+    assert_eq!(s.ffi("preview", 5, &[], 64), "scope");
+    assert_eq!(s.ffi("delete", 5, &[], 64), "6:0:0:0:0");
+    assert_eq!(s.ffi("preview", 6, &[], 64), "stale");
+}

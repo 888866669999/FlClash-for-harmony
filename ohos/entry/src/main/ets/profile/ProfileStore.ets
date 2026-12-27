@@ -2,6 +2,7 @@ import bridge from 'libflclash_bridge.so';
 
 export enum Action {
   Read = 'read',
+  Preview = 'preview',
   Import = 'import',
   Restore = 'restore',
   Delete = 'delete'
@@ -15,6 +16,7 @@ export interface Draft {
   previous: boolean;
 }
 
+const previewErrors: string[] = ['scope', 'node', 'group'];
 const errors: string[] = ['size', 'encoding', 'syntax', 'unsupported', 'duplicate', 'limit', 'corrupt', 'stale'];
 
 export async function profile(directory: string, operation: Action, expected: number,
@@ -26,10 +28,19 @@ export async function profile(directory: string, operation: Action, expected: nu
   } catch {
     throw new Error('storage');
   }
-  if (errors.includes(raw)) {
+  if (errors.includes(raw) || (operation === Action.Preview && previewErrors.includes(raw))) {
     throw new Error(raw);
   }
-  if (typeof raw !== 'string' || !/^\d{1,10}:\d{1,6}:\d{1,6}:\d{1,6}:[01]$/.test(raw)) {
+  if (typeof raw !== 'string') {
+    throw new Error('storage');
+  }
+  if (operation === Action.Preview) {
+    if (!raw.startsWith('preview:') || input.byteLength !== 0) {
+      throw new Error('storage');
+    }
+    raw = raw.slice('preview:'.length);
+  }
+  if (!/^\d{1,10}:\d{1,6}:\d{1,6}:\d{1,6}:[01]$/.test(raw)) {
     throw new Error('storage');
   }
   const fields = raw.split(':').map((part: string): number => Number(part));
@@ -42,7 +53,11 @@ export async function profile(directory: string, operation: Action, expected: nu
     (revision === 0 && proxies > 0) || (!proxies && (groups || rules || previous)) || (previous && revision < 2)) {
     throw new Error('storage');
   }
-  if (operation !== Action.Read && revision !== expected + 1 &&
+  if (operation === Action.Preview) {
+    if (revision !== expected || proxies !== 1 || groups > 1) {
+      throw new Error('storage');
+    }
+  } else if (operation !== Action.Read && revision !== expected + 1 &&
     !(operation === Action.Import && revision === expected)) {
     throw new Error('storage');
   }
@@ -51,4 +66,12 @@ export async function profile(directory: string, operation: Action, expected: nu
     throw new Error('storage');
   }
   return { revision, proxies, groups, rules, previous };
+}
+
+export async function previewProfile(directory: string, draft: Draft): Promise<void> {
+  const result = await profile(directory, Action.Preview, draft.revision);
+  if (result.proxies !== draft.proxies || result.groups !== draft.groups || result.rules !== draft.rules ||
+    result.previous !== draft.previous) {
+    throw new Error('stale');
+  }
 }

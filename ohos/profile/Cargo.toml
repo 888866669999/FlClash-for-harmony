@@ -9,8 +9,14 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+concord-config = { path = "../../concord/crates/config" }
 granit-parser = { version = "=2.0.0", default-features = false, features = ["std", "error_messages"] }
+serde_json = "1"
 sha2 = "=0.11.1"
+uuid = "1"
+
+[patch.crates-io]
+cpufeatures = { path = "../../concord/vendor/cpufeatures" }
 
 [profile.release]
 opt-level = "s"
