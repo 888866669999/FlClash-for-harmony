@@ -217,3 +217,38 @@ if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 两次均核实：合并命令返回 0；结果的 `ohos` 树 ID 不变；除 `ohos` 外与候选树逐路径相同；两个 gitlink 等于目标值；相对临时维护端的净变化与预检清单完全一致。另给候选添加同名 `ohos`，即使内容相同也得到 `upstream owns ohos`，未继续合并。未切换主工作区或改写任何子模块。
 
 30 条未分类路径中，8 条 `.agents` 属于维护规则，2 条变更日志供发布核对，18 条 `site` 属于站点及字体授权，不随 HAP 打包。另两条涉及客户端：[公共导出](../../lib/common/common.dart)从脚本入口改为配方入口，归配置复核；[百分比](../../lib/common/num.dart)按最近整数舍入而非截断，归仪表盘用量、调色板和字号显示回归。不能由“无冲突”推导出客户端行为一致。
+
+### 同一配方在两个核心版本间的往返
+
+沿第一组根提交指定的 [Concord 差异](https://github.com/concord-net/concord/compare/bcaa885ac715afb86ddc4472ca64b7b6b8789904...75f4014f32e149732979cf167485820199263400)复测：12 个路径改变，`Cargo.lock` 不变，schema v1 仍有 80 个方法，schema 中只改了 `ComposeReport.inbounds` 说明。Windows 上按旧 → 新 → 旧运行真实的配方生成和脚本引擎，每轮新建空 home，在同一 home 内连续生成两次。未启动服务、监听端口或加载真实配置。
+
+在各自的临时 `git archive` 副本中，给 `crates/engine/src/compose_tests.rs` 追加如下测试。依赖按该版本锁定，设置 `CONCORD_BUILD_ID` 为各自完整 SHA，设置 `EXPECTED_RECIPE` 为表中不含空格的 JSON。执行 `cargo +1.100.0 test --locked --offline -p concord-engine --lib -- compose::tests::harmony_recipe_observation --exact --nocapture`，必须看到该测试确实运行且两次观察都匹配，不能接受筛选后零测试。
+
+```rust
+#[test]
+#[cfg(feature = "script")]
+fn harmony_recipe_observation() {
+    let (dir, home) = home();
+    let source = "mixed-port: 18080\nlisteners: [{name: input, type: mixed, port: 0}]\nrules: ['MATCH,REJECT']\n";
+    std::fs::write(dir.path().join("source.yaml"), source).unwrap();
+    let code = "function main(c) { c.mode = c.listeners.length === 1 ? 'rule' : 'global'; c.listeners = [{name: 'output', type: 'mixed', port: 0}]; return c; }";
+    std::fs::write(dir.path().join("s.js"), code).unwrap();
+    let spec = recipe(json!({"source": {"path":"source.yaml", "inbounds":false, "system":false}, "script":"s.js", "host-effects":false}));
+    for _ in 0..2 {
+        let (doc, report) = made(&home, &spec).unwrap();
+        assert_eq!(doc.root["listeners"], json!([]));
+        assert_eq!(doc.rules.as_ref().unwrap(), &["MATCH,REJECT"]);
+        let observed = json!([doc.root["mode"],doc.root["mixed-port"],report.inbounds]);
+        println!("OBSERVATION={observed}");
+        assert_eq!(observed.to_string(), std::env::var("EXPECTED_RECIPE").unwrap());
+    }
+}
+```
+
+| 轮次 | `[mode,mixed-port,report.inbounds]` | 两次生成共同断言 |
+| --- | --- | --- |
+| `bcaa885a` | `["global",0,3]` | `listeners` 为空，保留 `MATCH,REJECT` |
+| `75f4014f` | `["rule",18080,1]` | 同上 |
+| 回到 `bcaa885a` | `["global",0,3]` | 同上 |
+
+[脚本前后的限制顺序](../../concord/crates/engine/src/compose.rs)和[入站字段处理](../../concord/crates/config/src/compose/restrict.rs)一起变化。旧版先处理输入，再处理脚本输出；新版脚本看到了源监听器，最后才移除脚本输出的监听器，且普通端口字段保留。`inbounds: false` 不能代替宿主对最终有效配置的检查。鸿蒙侧继续按[受限字段重建](../profile/src/candidate.rs)，不执行用户脚本。今后同步要同时比对脚本输入可见性、最终端口及监听器、规则与报告计数。这里验证的是干净目录下的版本行为可复现，不是共享缓存兼容、HAP 降级或运行中回滚。
