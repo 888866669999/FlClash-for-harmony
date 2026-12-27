@@ -111,6 +111,7 @@ fn locked_service_never_falls_back_or_modifies_either_slot() {
     let other = s.dir().join(SLOTS[0]);
     fs::write(&other, b"orphan").unwrap();
     with(&s.dir(), |a| a.fault = Fault::Locked);
+    assert!(matches!(current(&s.dir(), 1), Err(Failure::Vault)));
     for op in ["read", "restore", "preview", "delete", "import"] {
         assert_eq!(s.call(op, 1, if op == "import" { B } else { &[] }), "vault");
     }

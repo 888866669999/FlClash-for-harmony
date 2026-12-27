@@ -1,8 +1,21 @@
 import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
+import { exportProfile } from '../profile/ProfileExport';
 import { pickProfile } from '../profile/ProfileImport';
-import { Action, Draft, previewProfile, profile } from '../profile/ProfileStore';
+import { Action, Draft, isStorageError, previewProfile, profile } from '../profile/ProfileStore';
 import { brand, Destination, Workspace } from './Workspace';
+
+export enum ProfilePrompt {
+  None,
+  Delete,
+  Export
+}
+
+enum ExportResult {
+  None,
+  Saved,
+  Failed
+}
 
 function failure(code: string): Resource {
   switch (code) {
@@ -67,13 +80,14 @@ export struct ProfileView {
   @Require @Param scroller: Scroller;
   private readonly context = this.getUIContext().getHostContext() as common.UIAbilityContext;
   @Require @Param standalone: boolean;
-  @Require @Param confirmDelete: boolean;
-  @Event $confirmDelete: (confirm: boolean) => void = () => {};
+  @Require @Param prompt: ProfilePrompt;
+  @Event $prompt: (prompt: ProfilePrompt) => void = () => {};
   @Event navigate: () => void = () => {};
   @Event pending: (busy: boolean) => void = () => {};
   @Local draft?: Draft;
   @Local busy: boolean = false;
   @Local error: string = '';
+  @Local exportResult: ExportResult = ExportResult.None;
   @Local unchanged: boolean = false;
   @Local previewed: boolean = false;
   private visible: boolean = false;
@@ -95,7 +109,8 @@ export struct ProfileView {
     this.error = '';
     this.unchanged = false;
     this.previewed = false;
-    this.$confirmDelete(false);
+    this.exportResult = ExportResult.None;
+    this.$prompt(ProfilePrompt.None);
     const expected = this.draft?.revision ?? 0;
     try {
       let input: ArrayBuffer | undefined;
@@ -119,18 +134,51 @@ export struct ProfileView {
         this.unchanged = action === Action.Import && result.revision === expected;
       }
     } catch (reason) {
-      if (this.visible) {
-        this.error = (reason as Error)?.message ?? 'storage';
-        if (this.error === 'stale' || this.error === 'storage' || this.error === 'corrupt' ||
-          this.error === 'vault' || this.error === 'legacy') {
-          this.draft = undefined;
-        }
-      }
+      this.failed(reason as Error);
     } finally {
-      if (this.visible) {
-        this.busy = false;
-        this.pending(false);
+      this.finish();
+    }
+  }
+
+  private async saveCopy(): Promise<void> {
+    if (this.busy || !this.draft?.proxies || this.prompt !== ProfilePrompt.Export) {
+      return;
+    }
+    this.busy = true;
+    this.exportResult = ExportResult.None;
+    this.$prompt(ProfilePrompt.None);
+    try {
+      const saved = await exportProfile(this.context, this.draft.revision,
+        () => this.visible, () => this.pending(true));
+      if (this.visible && saved) {
+        this.exportResult = ExportResult.Saved;
       }
+    } catch (reason) {
+      this.failed(reason as Error);
+    } finally {
+      this.finish();
+    }
+  }
+
+  private failed(reason: Error): void {
+    if (this.visible) {
+      if (reason?.message === 'export') {
+        this.exportResult = ExportResult.Failed;
+        return;
+      }
+      this.error = reason?.message ?? 'storage';
+      if (isStorageError(this.error)) {
+        this.draft = undefined;
+        this.unchanged = false;
+        this.previewed = false;
+      }
+    }
+  }
+
+  private finish(): void {
+    if (this.visible) {
+      this.busy = false;
+      this.pending(false);
     }
   }
 
@@ -176,6 +224,14 @@ export struct ProfileView {
 
   @LocalBuilder
   controls() {
+    if (this.exportResult !== ExportResult.None && this.prompt === ProfilePrompt.None) {
+      Text(this.exportResult === ExportResult.Saved ? $r('app.string.profile_export_done') :
+        $r('app.string.profile_export_error'))
+        .fontSize(16)
+        .lineSpacing(LengthMetrics.vp(5))
+        .fontColor(this.exportResult === ExportResult.Saved ? $r('app.color.success') : $r('app.color.failure'))
+        .width('100%')
+    }
     if (this.error) {
       Text(failure(this.error))
         .fontSize(16)
@@ -200,8 +256,9 @@ export struct ProfileView {
     }
     if (this.busy) {
       LoadingProgress().size({ width: 32, height: 32 }).color($r('app.color.accent'))
-    } else if (this.confirmDelete) {
-      Text($r('app.string.profile_confirm'))
+    } else if (this.prompt !== ProfilePrompt.None) {
+      Text(this.prompt === ProfilePrompt.Export ? $r('app.string.profile_export_confirm') :
+        $r('app.string.profile_confirm'))
         .fontSize(16)
         .fontColor($r('app.color.primary_text'))
         .width('100%')
@@ -210,13 +267,19 @@ export struct ProfileView {
         .buttonStyle(ButtonStyleMode.NORMAL)
         .width('100%')
         .height(48)
-        .onClick(() => { this.$confirmDelete(false); })
-      Button($r('app.string.profile_delete'))
-        .backgroundColor($r('app.color.failure'))
+        .onClick(() => { this.$prompt(ProfilePrompt.None); })
+      Button(this.prompt === ProfilePrompt.Export ? $r('app.string.profile_save_as') : $r('app.string.profile_delete'))
+        .backgroundColor(this.prompt === ProfilePrompt.Export ? $r('app.color.accent') : $r('app.color.failure'))
         .fontColor($r('app.color.on_accent'))
         .width('100%')
-        .height(48)
-        .onClick(() => this.run(Action.Delete))
+        .constraintSize({ minHeight: 48 })
+        .onClick(() => {
+          if (this.prompt === ProfilePrompt.Export) {
+            this.saveCopy();
+          } else if (this.prompt === ProfilePrompt.Delete) {
+            this.run(Action.Delete);
+          }
+        })
     } else if (this.draft) {
       Button(this.draft.proxies ? $r('app.string.profile_preview') : $r('app.string.profile_import'))
         .width('100%')
@@ -246,18 +309,24 @@ export struct ProfileView {
           .onClick(() => this.run(Action.Restore))
       }
       if (this.draft.proxies) {
+        Button($r('app.string.profile_export'))
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .buttonStyle(ButtonStyleMode.NORMAL)
+          .fontColor($r('app.color.accent'))
+          .onClick(() => { this.$prompt(ProfilePrompt.Export); })
         Button($r('app.string.profile_delete'))
           .constraintSize({ minHeight: 48 })
           .buttonStyle(ButtonStyleMode.TEXTUAL)
           .fontColor($r('app.color.failure'))
-          .onClick(() => { this.$confirmDelete(true); })
+          .onClick(() => { this.$prompt(ProfilePrompt.Delete); })
       }
     } else {
       Button($r('app.string.retry')).width('100%').height(48).onClick(() => this.run(Action.Read))
     }
     if (this.standalone) {
       Destination({ label: $r('app.string.disclaimer'), symbol: $r('sys.symbol.doc_text'), open: this.navigate })
-        .enabled(!this.busy && !this.confirmDelete)
+        .enabled(!this.busy && this.prompt === ProfilePrompt.None)
     }
   }
 

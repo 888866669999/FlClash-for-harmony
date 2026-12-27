@@ -9,6 +9,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 use zeroize::Zeroizing;
 
+#[cfg(any(unix, test))]
+#[path = "export.rs"]
+mod export;
+
 #[path = "vault.rs"]
 mod vault;
 
@@ -250,14 +254,19 @@ pub(crate) fn open_directory(
     Ok((directory, lock))
 }
 
+fn lock_profiles(root: &Path) -> Result<(std::path::PathBuf, File), Failure> {
+    let (directory, lock) = open_directory(root, "profiles")?;
+    lock.lock()?;
+    Ok((directory, lock))
+}
+
 pub(crate) fn transact(
     root: &Path,
     operation: &str,
     expected: u32,
     input: &[u8],
 ) -> Result<Summary, Failure> {
-    let (directory, lock) = open_directory(root, "profiles")?;
-    lock.lock()?;
+    let (directory, _lock) = lock_profiles(root)?;
     vault::transact(&directory, operation, expected, input)
 }
 

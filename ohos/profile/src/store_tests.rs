@@ -62,6 +62,115 @@ impl Drop for Sandbox {
 }
 
 #[test]
+fn export_copies_only_the_confirmed_source_and_preserves_the_previous_version() {
+    let s = Sandbox::new();
+    let path = s.0.join("output.yaml");
+    let source = b"\xef\xbb\xbf# original\r\nproxies: [{name: other, type: ss}]\r\n";
+    let save = |revision| export::save(&s.0, revision, File::create(&path).unwrap());
+    assert_eq!(save(0), Err(Failure::Stale));
+    assert_eq!(s.call("import", 0, A), "1:2:1:2:0");
+    assert_eq!(s.call("import", 1, source), "2:1:0:0:1");
+    let sealed = fs::read(s.draft(2)).unwrap();
+    assert_eq!(save(1), Err(Failure::Stale));
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    for _ in 0..2 {
+        assert_eq!(save(2), Ok(true));
+        assert_eq!(fs::read(&path).unwrap(), source);
+        assert_eq!(fs::read(s.draft(2)).unwrap(), sealed);
+        assert_eq!(s.call("read", 0, &[]), "2:1:0:0:1");
+    }
+    assert_eq!(s.call("restore", 2, &[]), "3:2:1:2:0");
+    assert_eq!(save(3), Ok(true));
+    assert_eq!(s.call("delete", 3, &[]), "4:0:0:0:0");
+    assert_eq!(fs::read(&path).unwrap(), A);
+    for revision in [3, 4] {
+        assert_eq!(save(revision), Err(Failure::Stale));
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn export_refuses_nonempty_busy_read_only_and_displaced_files_without_rotating() {
+    use std::io::{Seek, SeekFrom};
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    s.call("import", 1, B);
+    let path = s.0.join("output.yaml");
+    let open = || OpenOptions::new().write(true).open(&path).unwrap();
+    fs::write(&path, A).unwrap();
+    assert_eq!(export::save(&s.0, 2, open()), Ok(false));
+    assert_eq!(fs::read(&path).unwrap(), A);
+    let lock = File::create(&path).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(export::save(&s.0, 2, open()), Ok(false));
+    drop(lock);
+    assert_eq!(export::save(&s.0, 2, File::open(&path).unwrap()), Ok(false));
+    let mut file = open();
+    file.seek(SeekFrom::Start(1)).unwrap();
+    assert_eq!(export::save(&s.0, 2, file), Ok(false));
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+    assert_eq!(s.call("read", 0, &[]), "2:1:0:0:1");
+    assert_eq!(export::save(&s.0, 2, open()), Ok(true));
+    assert_eq!(fs::read(&path).unwrap(), B);
+}
+
+#[test]
+fn export_rechecks_the_vault_before_writing_and_rejects_the_generic_bridge() {
+    let s = Sandbox::new();
+    let path = s.0.join("output.yaml");
+    s.call("import", 0, A);
+    assert_eq!(s.ffi("export", 1, &[], 64), "storage");
+    let save = || export::save(&s.0, 1, File::create(&path).unwrap());
+    fs::write(s.dir().join("draft"), B).unwrap();
+    assert_eq!(save(), Err(Failure::Legacy));
+    fs::remove_file(s.dir().join("draft")).unwrap();
+    fs::write(s.draft(1), B).unwrap();
+    assert_eq!(save(), Err(Failure::Corrupt));
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+}
+
+#[test]
+fn export_is_byte_exact_at_the_input_limit() {
+    let s = Sandbox::new();
+    let path = s.0.join("output.yaml");
+    let mut bytes = B.to_vec();
+    bytes.push(b'#');
+    bytes.resize(MAX_BYTES, b'x');
+    assert_eq!(s.call("import", 0, &bytes), "1:1:0:0:0");
+    assert_eq!(
+        export::save(&s.0, 1, File::create(&path).unwrap()),
+        Ok(true)
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn export_ffi_validates_output_space_before_writing_the_transferred_fd() {
+    use std::os::fd::IntoRawFd;
+    let s = Sandbox::new();
+    let path = s.0.join("output.yaml");
+    let root = CString::new(s.0.to_str().unwrap()).unwrap();
+    s.call("import", 0, B);
+    for (capacity, expected) in [(44, ""), (64, "ok:1")] {
+        let file = File::create(&path).unwrap();
+        let mut buf = vec![0xaa; capacity];
+        let n = unsafe {
+            export::flclash_profile_export(
+                root.as_ptr(),
+                1,
+                file.into_raw_fd(),
+                buf.as_mut_ptr(),
+                capacity,
+            )
+        };
+        assert_eq!(&buf[..n], expected.as_bytes());
+        assert!(buf[n..].iter().all(|&b| b == 0xaa));
+        assert_eq!(fs::read(&path).unwrap(), if n == 0 { &[][..] } else { B });
+    }
+}
+
+#[test]
 fn replacement_retains_one_draft_and_restore_consumes_it() {
     let s = Sandbox::new();
     assert_eq!(s.call("read", 0, &[]), "0:0:0:0:0");

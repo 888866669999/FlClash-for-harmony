@@ -4,7 +4,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe } from '../diagnostic/CoreProbe';
 import { compareStatement, hasConsent, Match, saveConsent } from './Consent';
-import { ProfileView } from './ProfileView';
+import { ProfilePrompt, ProfileView } from './ProfileView';
 import { ProbeView } from './ProbeView';
 import { scrollByKey } from './ScrollKeys';
 import { terms } from './Terms';
@@ -32,7 +32,7 @@ struct Index {
   @Local input: string = '';
   @Local matching: Match = Match.Partial;
   @Local saving: boolean = false;
-  @Local confirmDelete: boolean = false;
+  @Local prompt: ProfilePrompt = ProfilePrompt.None;
 
   aboutToAppear(): void {
     this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE_WITH_CARET);
@@ -92,8 +92,8 @@ struct Index {
       this.page = Page.Terms;
       return true;
     }
-    if (this.page === Page.Profiles && this.confirmDelete) {
-      this.confirmDelete = false;
+    if (this.page === Page.Profiles && this.prompt !== ProfilePrompt.None) {
+      this.prompt = ProfilePrompt.None;
       return true;
     }
     if (this.page === Page.Review || (this.page === Page.Profiles && home !== Page.Profiles)) {
@@ -212,7 +212,7 @@ struct Index {
         ProfileView({
           scroller: this.profileScroller,
           standalone: home === Page.Profiles,
-          confirmDelete: this.confirmDelete!!,
+          prompt: this.prompt!!,
           navigate: () => {
             if (home === Page.Profiles) {
               this.page = Page.Review;

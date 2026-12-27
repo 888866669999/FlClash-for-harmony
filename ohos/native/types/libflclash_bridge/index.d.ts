@@ -29,6 +29,7 @@ interface FlClashBridge {
   readonly serviceLab: boolean;
   profileTrial(filesDir: string, operation: string, revision: number, ticket: string): Promise<string>;
   profile(filesDir: string, operation: string, expected: number, input: ArrayBuffer): Promise<string>;
+  exportProfile(filesDir: string, expected: number, fd: number): Promise<string>;
   openServiceStream(receive: (frame: string) => void): ServiceStream;
   listenControl(filesDir: string): LocalControl;
   readControlResult(filesDir: string): Promise<string>;

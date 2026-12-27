@@ -123,17 +123,12 @@ fn present(path: &Path) -> Result<bool, Failure> {
     }
 }
 
-pub(super) fn transact(
-    dir: &Path,
-    op: &str,
-    expected: u32,
-    input: &[u8],
-) -> Result<Summary, Failure> {
+fn load(dir: &Path) -> Result<(Store, Option<Anchor>), Failure> {
     if present(&dir.join("draft"))? || present(&dir.join("draft.tmp"))? {
         return Err(Failure::Legacy);
     }
     let anchor = asset::read(dir)?.map(Anchor);
-    let mut store = if let Some(current) = &anchor {
+    let store = if let Some(current) = &anchor {
         let store = current.open(dir)?;
         current.cleanup(dir)?;
         store
@@ -145,6 +140,26 @@ pub(super) fn transact(
         }
         Store::default()
     };
+    Ok((store, anchor))
+}
+
+#[cfg(any(unix, test))]
+pub(super) fn current(dir: &Path, expected: u32) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    let (mut store, _) = load(dir)?;
+    if store.revision != expected || store.current.is_empty() {
+        return Err(Failure::Stale);
+    }
+    store.update("read", 0, &[])?;
+    Ok(store.current)
+}
+
+pub(super) fn transact(
+    dir: &Path,
+    op: &str,
+    expected: u32,
+    input: &[u8],
+) -> Result<Summary, Failure> {
+    let (mut store, anchor) = load(dir)?;
     let revision = store.revision;
     let summary = store.update(op, expected, input)?;
     if summary.revision == revision {

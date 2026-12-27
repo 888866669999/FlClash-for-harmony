@@ -17,8 +17,12 @@ export interface Draft {
 }
 
 const previewErrors: string[] = ['scope', 'node', 'group'];
-const errors: string[] = ['size', 'encoding', 'syntax', 'unsupported', 'duplicate', 'limit',
-  'corrupt', 'vault', 'legacy', 'stale'];
+const inputErrors: string[] = ['size', 'encoding', 'syntax', 'unsupported', 'duplicate', 'limit'];
+const storageErrors: string[] = ['corrupt', 'vault', 'legacy', 'stale', 'storage'];
+
+export function isStorageError(code: string): boolean {
+  return storageErrors.includes(code);
+}
 
 export async function profile(directory: string, operation: Action, expected: number,
   input: ArrayBuffer = new ArrayBuffer(0)): Promise<Draft> {
@@ -29,7 +33,8 @@ export async function profile(directory: string, operation: Action, expected: nu
   } catch {
     throw new Error('storage');
   }
-  if (errors.includes(raw) || (operation === Action.Preview && previewErrors.includes(raw))) {
+  if (isStorageError(raw) || inputErrors.includes(raw) ||
+    (operation === Action.Preview && previewErrors.includes(raw))) {
     throw new Error(raw);
   }
   if (typeof raw !== 'string') {

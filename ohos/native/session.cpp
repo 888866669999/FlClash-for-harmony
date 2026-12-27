@@ -357,6 +357,7 @@ napi_value Open(napi_env env, napi_callback_info) try {
 napi_value Init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         {"profile", nullptr, Profile, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"exportProfile", nullptr, ExportProfile, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"open", nullptr, Open, nullptr, nullptr, nullptr, napi_default, nullptr},
 #if FLCLASH_SERVICE_LAB
         {"profileTrial", nullptr, ProfileTrial, nullptr, nullptr, nullptr, napi_default, nullptr},

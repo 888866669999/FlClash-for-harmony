@@ -118,6 +118,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 2. [原生桥](native/profile_bridge.cpp)复制输入后使用 `napi_async_work`。独立 [Rust 预检](profile/src/inspect.rs)使用与当前 Concord 相同版本的 `granit-parser`，不启动引擎、扩展或下载任务。限单文档 UTF-8、2 MiB、24 层容器、10 万个解析事件、单标量 64 KiB。须有内联 `proxies`，节点和可选的 `proxy-groups` 元素须含非空 `name`、`type`，`rules` 元素须是非空标量。拒绝锚点、别名、显式标签、合并键、复合键、各层重复键及重名节点或组。按解码后的标量文本比较，不做隐式数值或布尔归并。
 3. [事务存储](profile/src/store.rs)独占 `filesDir/profiles` 的文件锁，核对期望修订号和两份文档。相同字节不轮换，替换只保留上一版，恢复会丢弃当前版。[写入](profile/src/vault.rs)时把两版一起加密，先持久化新文件，再由[系统关键资产服务](native/profile_asset.cpp)提交修订号和密钥。删除先提交不含密钥的空记录，再清理两槽。仅放回旧文件不会恢复已删除的草稿。
 4. [数据接口](entry/src/main/ets/profile/ProfileStore.ets)只接收固定错误码或修订号、节点/组/规则数及是否可恢复。[页面](entry/src/main/ets/pages/ProfileView.ets)始终标明「待核心验证」。预检不检查协议参数、规则含义或引用关系；其他字段即使通过结构检查也不会执行。**不得将原文直接送入 `config.apply`。**
+5. [导出 YAML](entry/src/main/ets/profile/ProfileExport.ets)会再次确认明文风险，由用户在系统面板新建文件。[原生写入](profile/src/export.rs)只复制当前修订的源文件，不导出上一版、受限派生配置或运行记录。导出不等于检查通过，也不是加密备份。无需新增权限，删除应用内副本不会删除导出文件。
 
 **目前只用合成文件测试。** 安全存储不可用时不回退到明文。遇到旧开发版 `draft` 或 `draft.tmp` 时只提示，不读、不迁移、不覆盖；清除应用数据前务必确认外部原件仍在。损坏时拒绝覆盖，尚无独立重置入口。这里的「上一版」只用于撤销换稿，不是核心验证过的版本。见[草稿格式、故障恢复、三端实测与未验证范围](research/profile-storage.md)。
 
@@ -318,7 +319,7 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[文件选择](test/profile-import.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。
 另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell

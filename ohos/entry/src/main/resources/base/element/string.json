@@ -237,6 +237,26 @@
       "value": "Restore previous copy"
     },
     {
+      "name": "profile_export",
+      "value": "Export YAML"
+    },
+    {
+      "name": "profile_export_confirm",
+      "value": "This copy is not encrypted and may contain passwords. Use a new file in a trusted local folder. Deleting copies in the app will not remove the exported file."
+    },
+    {
+      "name": "profile_save_as",
+      "value": "Choose where to save"
+    },
+    {
+      "name": "profile_export_done",
+      "value": "Current version exported. Keep the unencrypted file safe."
+    },
+    {
+      "name": "profile_export_error",
+      "value": "Export failed. The destination may be empty or incomplete. Check it and try a new local file name."
+    },
+    {
       "name": "profile_delete",
       "value": "Delete local copies"
     },
