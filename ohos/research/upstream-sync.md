@@ -2,7 +2,7 @@
 
 [四轮路线](roadmap.md) · [平台与开源对照](network-and-references.md) · [Flutter 迁移](flutter-migration.md) · [原生工程](../README.md)
 
-本文记录 2026-12-26 的上游基线和只读历史核查，不是已完成的合并演练。鸿蒙代码与客户端在[同一仓库](https://github.com/888866669999/FlClash-for-harmony/tree/harmony/next/ohos)，沿用[根 GPL-3.0](../../LICENSE)。日常维护 `harmony/next`，不直接改 `main` 或子模块的提交历史。
+本文以 2026-12-26 的上游为基线。2026-12-28 已在独立仓库完成两次[历史树合并演练](#历史树合并演练)，没有改动维护分支的上游版本。鸿蒙代码与客户端在[同一仓库](https://github.com/888866669999/FlClash-for-harmony/tree/harmony/next/ohos)，沿用[根 GPL-3.0](../../LICENSE)。日常维护 `harmony/next`，不直接改 `main` 或子模块的提交历史。
 
 ## 1. 先保住鸿蒙工作，再谈同步
 
@@ -56,7 +56,7 @@ git ls-tree 16ffb0a -- concord
 | [液态玻璃缓冲 `56666e7c`](https://github.com/concord-net/FlClash/commit/56666e7c0a6add9fed4ca621e135e45449d47ce9) | Metal 修复不是 OHOS 缺陷证据，但会影响视觉参照与性能试验 | 记录影响的页面和渲染假设；ArkUI 比较外观和交互，Flutter 样例另验 shader 和帧时。 |
 | [0.9.7 发布 `2f471941`](https://github.com/concord-net/FlClash/commit/2f471941473daa931b2a5b677da8270824c83efa) | 应用版本和声明版本不是同一个东西 | 资源生成、声明文本十节、首次与升级同意状态、包内版本分别验证。 |
 
-本次核查是**历史路径统计 + 两版协议结构比较**，不是两版核心同时执行的结果。上述金样是待建测试，不把本次分析记为回归已过。
+2026-12-26 的核查只比较了历史路径和协议结构。上表的四种情形各有自己的验收条件，不能用树合并通过代替。
 
 ## 3. 每次更新的可重复流程
 
@@ -88,10 +88,13 @@ $candidate = git rev-parse --verify 'refs/remotes/upstream/main^{commit}'
 if ($LASTEXITCODE) { throw 'unknown candidate' }
 $localTip = git rev-parse --verify 'harmony/next^{commit}'
 if ($LASTEXITCODE) { throw 'unknown maintenance branch' }
-git merge-base --is-ancestor $base $localTip
-if ($LASTEXITCODE) { throw 'missing local baseline or history' }
-git merge-base --is-ancestor $base $candidate
-if ($LASTEXITCODE) { throw 'missing upstream history or rewritten history' }
+$json = node ohos/sync-check.mjs $base $candidate $localTip
+if ($LASTEXITCODE) { throw 'stop before integration' }
+$review = $json | ConvertFrom-Json
+$review.pins
+$review.checks
+$review.unmapped
+if ($review.status -eq 'current') { return }
 git log --first-parent --oneline "$base..$candidate"
 git diff --stat $base $candidate
 git diff --submodule=short $base $candidate -- concord plugins/prism_ui
@@ -100,6 +103,10 @@ git diff --name-status $base $candidate -- ohos pubspec.yaml pubspec.lock arb as
 git merge-tree --write-tree --messages $localTip $candidate
 if ($LASTEXITCODE) { throw 'resolve integration conflicts separately' }
 ```
+
+[预检工具](../sync-check.mjs)只读本地提交对象，不联网补历史，不执行候选代码，不检出或合并。用可信维护版脚本；省略第三个参数时读本地 `HEAD`。参数必须是完整小写 40 位提交 ID。验证基线是双方祖先、三个树都只有两个预期 gitlink、维护端指针未偏离基线、`.gitmodules` 未变，且上游两端均未占用 `ohos`（含大小写变体）。拒绝时非零退出，不输出半份 JSON。它不核实仓库来源、签名、未提交文件、实际子模块 HEAD、构建兼容或合并冲突。
+
+`current` 只代表两个指定的上游 SHA 相同。`review` 表示要人工审阅，**不是允许合入**。`changed` 是禁用重命名检测的净路径差异，移动按旧/新路径分别计算；不会显示中间先改后撤的文件。`checks` 提醒检查核心、配置、生命周期、资源、UI、构建、测试，可重叠；对 `unmapped` 逐条决定去向。两者都不能代替逐提交审核和下文门禁。[隔离测试](../test/sync-check.test.mjs)用临时 Git 仓库验证正反例、UTF-8 路径及成功/失败后引用、索引和工作区不变。
 
 浅克隆先按需补历史，必要时重新做完整集成克隆，直到两个祖先检查都通过。不能为了通过而跳过 merge-base 或用无共同历史方式合并。`merge-tree` 不切换工作树，但会写 Git 对象，只在集成克隆运行。候选等于 `$base` 时无需合并，可直接做历史回放测试。发现上游重写、标签所指变化、同名目录或无法解释的 gitlink，都转人工决策。
 
@@ -196,4 +203,17 @@ if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 | 行为 | 有效配置、失败回退、DNS、选择恢复和停止语义金样，差异是否获认可 |
 | 回退 | 最后可用构建、兼容数据版本、是否完成实际演练、阻塞问题和下一步 |
 
-R4 推荐先回放 `16ffb0a3` 的前后版本。以“schema 表面近似仍能识别配置行为变更”为演练成功标准，再试一次当时最新的已审查上游候选。若两版实际行为未运行，只能记作差异分析，不能宣称同步流程已验收。
+## 历史树合并演练
+
+2026-12-28，Git 2.56.0.windows.1，`upstream/main` 仍是 `3bd22c49`，`pre` 仍是 `d488ab61`。用已推送的鸿蒙提交 [`6d99bbaf`](https://github.com/888866669999/FlClash-for-harmony/commit/6d99bbafef525db356b16ab2f02fd2a1451bc52f) 对当前基线预检，结果 `current`，两个指针一致，不合空更新。
+
+在独立、仅取上游 40 层历史的裸仓库里，给两个旧根分别加上**同一棵已提交的 `ohos/` 树**（`35381256e8b8c53cc2970c02646ba35fbf73aa0f`），用 `git commit-tree -p <旧根>` 构造临时维护端。它们不是当时真实存在的鸿蒙版本。树条目通过 `ls-tree -z`、`mktree -z` 以字节传递；首次用 Windows 文本管道时路径多出回车，预检因非预期 gitlink 停止，修正输入后重试。
+
+| 上游根范围 | gitlink 变化 | 路径与检查 | `merge-tree --write-tree` 结果 |
+| --- | --- | --- | --- |
+| [`f3cf8dc7…16ffb0a3`](https://github.com/concord-net/FlClash/compare/f3cf8dc7b9b32f6e27bdf010cd3dc21c244282c6...16ffb0a3b707492f2a511ec75e94a6b1856feebf) | Concord `bcaa885a → 75f4014f`，prism_ui 保持 `db66611e` | 1 条，核心、配置、生命周期、构建；0 条未分类 | `e7e00d35151b0d38a6c96c3d390c3d0c9bed47e8` |
+| [`be88ed1d…3bd22c49`](https://github.com/concord-net/FlClash/compare/be88ed1ddfaaba4667f00fdeedaab8576633e0ef...3bd22c49e67c1ae805a6278d102bd317435ad844) | Concord `0badd064 → 75f4014f`，prism_ui `07eb0412 → c661c804` | 39 个首父提交、302 条净路径，七类检查；30 条未分类 | `c574875444a3f33d513311c8615b68103fc2d436` |
+
+两次均核实：合并命令返回 0；结果的 `ohos` 树 ID 不变；除 `ohos` 外与候选树逐路径相同；两个 gitlink 等于目标值；相对临时维护端的净变化与预检清单完全一致。另给候选添加同名 `ohos`，即使内容相同也得到 `upstream owns ohos`，未继续合并。未切换主工作区或改写任何子模块。
+
+30 条未分类路径中，8 条 `.agents` 属于维护规则，2 条变更日志供发布核对，18 条 `site` 属于站点及字体授权，不随 HAP 打包。另两条涉及客户端：[公共导出](../../lib/common/common.dart)从脚本入口改为配方入口，归配置复核；[百分比](../../lib/common/num.dart)按最近整数舍入而非截断，归仪表盘用量、调色板和字号显示回归。不能由“无冲突”推导出客户端行为一致。

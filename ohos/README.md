@@ -18,7 +18,7 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密离线草稿](research/profile-storage.md)、单步恢复和受限检查；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 将验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密离线草稿](research/profile-storage.md)、单步恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 将验证受限出站。R4 提前完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)与[两次历史树合并](research/upstream-sync.md#历史树合并演练)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
