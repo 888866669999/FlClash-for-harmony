@@ -29,6 +29,7 @@ pub(crate) enum Failure {
     Invalid(Problem),
     Candidate(Reason),
     Stale,
+    Full,
     Corrupt,
     Storage,
     Vault,
@@ -47,6 +48,13 @@ pub(crate) struct Summary {
     pub counts: Counts,
     pub previous: bool,
     pub previewed: bool,
+    pub selection: Option<Selection>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Selection {
+    pub selected: u32,
+    pub ids: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -131,9 +139,15 @@ impl Store {
         data
     }
 
+    fn expect(&self, revision: u32) -> Result<(), Failure> {
+        (self.revision == revision)
+            .then_some(())
+            .ok_or(Failure::Stale)
+    }
+
     fn update(&mut self, operation: &str, expected: u32, input: &[u8]) -> Result<Summary, Failure> {
-        if operation != "read" && self.revision != expected {
-            return Err(Failure::Stale);
+        if operation != "read" {
+            self.expect(expected)?;
         }
         if operation != "import" && !input.is_empty() {
             return Err(Failure::Storage);
@@ -185,6 +199,7 @@ impl Store {
             counts,
             previous: !self.previous.is_empty(),
             previewed: operation == "preview",
+            selection: None,
         })
     }
 }

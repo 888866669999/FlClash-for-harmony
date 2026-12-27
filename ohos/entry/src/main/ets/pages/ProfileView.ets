@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { exportProfile } from '../profile/ProfileExport';
 import { pickProfile } from '../profile/ProfileImport';
-import { Action, Draft, isStorageError, previewProfile, profile } from '../profile/ProfileStore';
+import { Action, Draft, isStorageError, maxProfiles, previewProfile, profile, selectionInput } from '../profile/ProfileStore';
 import { brand, Destination, Workspace } from './Workspace';
 
 export enum ProfilePrompt {
@@ -29,6 +29,8 @@ function failure(code: string): Resource {
       return $r('app.string.profile_unsupported');
     case 'duplicate':
       return $r('app.string.profile_duplicate');
+    case 'full':
+      return $r('app.string.profile_full');
     case 'limit':
       return $r('app.string.profile_limit');
     case 'scope':
@@ -88,6 +90,7 @@ export struct ProfileView {
   @Local busy: boolean = false;
   @Local error: string = '';
   @Local exportResult: ExportResult = ExportResult.None;
+  @Local added: boolean = false;
   @Local unchanged: boolean = false;
   @Local previewed: boolean = false;
   private visible: boolean = false;
@@ -101,25 +104,47 @@ export struct ProfileView {
     this.visible = false;
   }
 
-  private async run(action: Action): Promise<void> {
-    if (this.busy || (action !== Action.Read && !this.draft)) {
+  private options(): SelectOption[] {
+    if (!this.draft) {
+      return [];
+    }
+    return this.draft.ids.map((id: number): SelectOption => {
+      return { value: $r('app.string.profile_number', id.toString()) };
+    });
+  }
+
+  private choose(index: number): void {
+    if (this.prompt !== ProfilePrompt.None || !this.draft || this.busy) {
+      return;
+    }
+    const id = this.draft.ids[index];
+    if (id && id !== this.draft.selected) {
+      this.run(Action.Select, id);
+    }
+  }
+
+  private async run(action: Action, target: number = 0): Promise<void> {
+    if (!this.visible || this.busy || (action !== Action.Read && !this.draft)) {
       return;
     }
     this.busy = true;
-    this.error = '';
-    this.unchanged = false;
-    this.previewed = false;
-    this.exportResult = ExportResult.None;
     this.$prompt(ProfilePrompt.None);
     const expected = this.draft?.revision ?? 0;
     try {
       let input: ArrayBuffer | undefined;
-      if (action === Action.Import) {
+      if (action === Action.Import || action === Action.Add) {
         input = await pickProfile(this.context);
         if (!this.visible || !input) {
           return;
         }
+      } else if (action === Action.Select) {
+        input = selectionInput(target);
       }
+      this.error = '';
+      this.added = false;
+      this.unchanged = false;
+      this.previewed = false;
+      this.exportResult = ExportResult.None;
       this.pending(true);
       if (action === Action.Preview && this.draft) {
         await previewProfile(this.context.filesDir, this.draft);
@@ -131,6 +156,7 @@ export struct ProfileView {
       const result = await profile(this.context.filesDir, action, expected, input);
       if (this.visible) {
         this.draft = result;
+        this.added = action === Action.Add;
         this.unchanged = action === Action.Import && result.revision === expected;
       }
     } catch (reason) {
@@ -166,11 +192,13 @@ export struct ProfileView {
         this.exportResult = ExportResult.Failed;
         return;
       }
+      this.added = false;
+      this.unchanged = false;
+      this.exportResult = ExportResult.None;
+      this.previewed = false;
       this.error = reason?.message ?? 'storage';
       if (isStorageError(this.error)) {
         this.draft = undefined;
-        this.unchanged = false;
-        this.previewed = false;
       }
     }
   }
@@ -204,16 +232,51 @@ export struct ProfileView {
       .fontWeight(FontWeight.Bold)
       .fontColor($r('app.color.primary_text'))
     if (this.draft && this.draft.proxies) {
+      if (this.draft.ids.length > 1) {
+        Select(this.options())
+          .selected(this.draft.ids.indexOf(this.draft.selected))
+          .value($r('app.string.profile_number', this.draft.selected.toString()))
+          .width('100%')
+          .constraintSize({ minHeight: 48 })
+          .font({ size: 18, weight: FontWeight.Medium })
+          .fontColor($r('app.color.primary_text'))
+          .enabled(!this.busy && this.prompt === ProfilePrompt.None)
+          .onSelect((index: number) => this.choose(index))
+      } else {
+        Text($r('app.string.profile_number', this.draft.selected.toString()))
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+      }
       Text($r('app.string.profile_pending', this.draft.revision.toString()))
-        .fontSize(18)
-        .fontWeight(FontWeight.Medium)
-        .fontColor($r('app.color.primary_text'))
+        .fontSize(15)
+        .fontColor($r('app.color.secondary_text'))
       Row({ space: 8 }) {
         Metric({ label: $r('app.string.profile_proxies'), value: this.draft.proxies }).layoutWeight(1)
         Metric({ label: $r('app.string.profile_groups'), value: this.draft.groups }).layoutWeight(1)
         Metric({ label: $r('app.string.profile_rules'), value: this.draft.rules }).layoutWeight(1)
       }
       .width('100%')
+      if (this.prompt === ProfilePrompt.None) {
+        if (this.added) {
+          Text($r('app.string.profile_added', this.draft.revision.toString()))
+            .fontSize(15)
+            .fontColor($r('app.color.success'))
+        }
+        if (this.draft.ids.length < maxProfiles) {
+          Button($r('app.string.profile_add'))
+            .width('100%')
+            .constraintSize({ minHeight: 48 })
+            .buttonStyle(ButtonStyleMode.NORMAL)
+            .fontColor($r('app.color.accent'))
+            .enabled(!this.busy)
+            .onClick(() => this.run(Action.Add))
+        } else {
+          Text($r('app.string.profile_full'))
+            .fontSize(15)
+            .fontColor($r('app.color.secondary_text'))
+        }
+      }
     } else if (this.draft) {
       Text($r('app.string.profile_empty'))
         .fontSize(18)
@@ -256,9 +319,10 @@ export struct ProfileView {
     }
     if (this.busy) {
       LoadingProgress().size({ width: 32, height: 32 }).color($r('app.color.accent'))
-    } else if (this.prompt !== ProfilePrompt.None) {
-      Text(this.prompt === ProfilePrompt.Export ? $r('app.string.profile_export_confirm') :
-        $r('app.string.profile_confirm'))
+    } else if (this.draft && this.prompt !== ProfilePrompt.None) {
+      Text(this.prompt === ProfilePrompt.Export ?
+        $r('app.string.profile_export_confirm', this.draft.selected.toString()) :
+        $r('app.string.profile_confirm', this.draft.selected.toString()))
         .fontSize(16)
         .fontColor($r('app.color.primary_text'))
         .width('100%')

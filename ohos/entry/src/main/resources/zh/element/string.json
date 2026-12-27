@@ -181,8 +181,24 @@
       "value": "导入 YAML 文件"
     },
     {
+      "name": "profile_number",
+      "value": "配置 %1$s"
+    },
+    {
+      "name": "profile_add",
+      "value": "新增独立配置"
+    },
+    {
+      "name": "profile_added",
+      "value": "已新增配置 %1$s，当前选择未变。"
+    },
+    {
+      "name": "profile_full",
+      "value": "已保存 32 份配置。请删除一份后再新增。"
+    },
+    {
       "name": "profile_replace",
-      "value": "更换配置文件"
+      "value": "替换当前配置"
     },
     {
       "name": "profile_preview",
@@ -210,7 +226,7 @@
     },
     {
       "name": "profile_pending",
-      "value": "版本 %1$s · 待核心验证"
+      "value": "配置库版本 %1$s · 未启用"
     },
     {
       "name": "profile_proxies",
@@ -226,7 +242,7 @@
     },
     {
       "name": "profile_retention",
-      "value": "更换后仅保留上一个版本。恢复时将丢弃当前版本，不影响原文件。"
+      "value": "每份配置分别保留上一版。恢复时会丢弃当前版本，不影响原文件。"
     },
     {
       "name": "profile_unchanged",
@@ -242,7 +258,7 @@
     },
     {
       "name": "profile_export_confirm",
-      "value": "当前版本将以明文保存，可能包含密码。请在可信的本机目录新建文件，不要覆盖原件。删除应用内副本不会删除导出的文件。"
+      "value": "配置 %1$s 将以明文保存，可能包含密码。请在可信的本机目录新建文件，不要覆盖原件。删除应用内副本不会删除导出的文件。"
     },
     {
       "name": "profile_save_as",
@@ -258,11 +274,11 @@
     },
     {
       "name": "profile_delete",
-      "value": "删除本地副本"
+      "value": "删除当前配置"
     },
     {
       "name": "profile_confirm",
-      "value": "确定删除应用内保存的所有版本吗？原文件不会被删除。"
+      "value": "删除配置 %1$s 及其历史版本？其他配置和原文件不受影响。"
     },
     {
       "name": "profile_file",

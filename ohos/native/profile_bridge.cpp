@@ -26,7 +26,7 @@ struct Task {
     uint32_t expected = 0;
     int document = -1;
     std::vector<uint8_t> bytes;
-    uint8_t response[64]{};
+    uint8_t response[416]{};
     size_t length = 0;
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;

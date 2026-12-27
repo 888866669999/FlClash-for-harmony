@@ -10,11 +10,13 @@ use std::ffi::{CStr, c_char};
 use std::path::Path;
 use store::{Failure, Summary};
 
+const PROFILE_RESPONSE: usize = 416;
+
 fn response(result: Result<Summary, Failure>) -> String {
     match result {
         Ok(summary) => {
             let counts = summary.counts;
-            return format!(
+            let mut reply = format!(
                 "{}{}:{}:{}:{}:{}",
                 if summary.previewed { "preview:" } else { "" },
                 summary.revision,
@@ -23,6 +25,15 @@ fn response(result: Result<Summary, Failure>) -> String {
                 counts.rules,
                 u8::from(summary.previous)
             );
+            if let Some(selection) = summary.selection {
+                use std::fmt::Write;
+                write!(reply, ":{}", selection.selected).unwrap();
+                for (i, id) in selection.ids.iter().enumerate() {
+                    let separator = if i == 0 { ':' } else { ',' };
+                    write!(reply, "{separator}{id}").unwrap();
+                }
+            }
+            return reply;
         }
         Err(Failure::Invalid(problem)) => match problem {
             Problem::Size => "size",
@@ -42,13 +53,14 @@ fn response(result: Result<Summary, Failure>) -> String {
         Err(Failure::Storage) => "storage",
         Err(Failure::Corrupt) => "corrupt",
         Err(Failure::Stale) => "stale",
+        Err(Failure::Full) => "full",
     }
     .to_owned()
 }
 
 /// # Safety
 /// The worker owns two terminated UTF-8 strings, `length` readable bytes (nullable when empty)
-/// and a disjoint `capacity`-byte output buffer (45 bytes for updates, 53 with the preview prefix).
+/// and a disjoint `capacity`-byte output buffer (416 bytes including up to 32 profile IDs).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn flclash_profile(
     root: *const c_char,
@@ -59,6 +71,9 @@ pub unsafe extern "C" fn flclash_profile(
     output: *mut u8,
     capacity: usize,
 ) -> usize {
+    if capacity < PROFILE_RESPONSE {
+        return 0;
+    }
     unsafe {
         invoke(
             root,
@@ -75,7 +90,7 @@ pub unsafe extern "C" fn flclash_profile(
 
 #[cfg(feature = "apply-lab")]
 /// # Safety
-/// The same buffer contract as `flclash_profile` applies, with 64 bytes of output space.
+/// The same pointer contract as `flclash_profile` applies, with 64 bytes of output space.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn flclash_profile_trial(
     root: *const c_char,

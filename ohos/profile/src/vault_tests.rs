@@ -17,7 +17,7 @@ fn even_authenticated_payloads_must_match_revision_header_and_both_documents() {
     s.call("import", 1, B);
     let key = anchor(&s);
     let path = key.slot(&s.dir()).unwrap();
-    let saved = key.open(&s.dir()).unwrap().encode();
+    let saved = key.document(&path).unwrap().encode();
     for (offset, value) in [
         (0, 0),
         (4, 0),
@@ -65,7 +65,7 @@ fn only_ciphertext_lands_on_disk_and_each_revision_retires_its_key() {
     ] {
         assert!(!bytes.windows(text.len()).any(|chunk| chunk == text));
     }
-    let draft = second.open(&s.dir()).unwrap();
+    let draft = second.document(&path).unwrap();
     assert_eq!(draft.current.as_slice(), B);
     assert_eq!(draft.previous.as_slice(), A);
     assert_eq!(s.call("restore", 2, &[]), "3:2:1:2:0");
@@ -249,4 +249,244 @@ fn revision_exhaustion_cannot_wrap_a_tombstone_to_zero() {
     for name in [TEMP, SLOTS[0], SLOTS[1]] {
         assert!(!s.dir().join(name).exists());
     }
+}
+
+fn blocks(s: &Sandbox) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(s.dir().join(catalog::DIRECTORY))
+        .unwrap()
+        .map(|item| {
+            let path = item.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn adding_the_second_profile_migrates_both_versions_only_on_commit() {
+    for fault in [Fault::BeforeUpdate, Fault::LostReply, Fault::LostReadback] {
+        let s = Sandbox::new();
+        s.call("import", 0, A);
+        s.call("import", 1, B);
+        let original = anchor(&s);
+        let path = original.slot(&s.dir()).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(s.call("add", 2, b"secret: ["), "syntax");
+        assert!(!s.dir().join(catalog::DIRECTORY).exists());
+        let committed = fault != Fault::BeforeUpdate;
+        with(&s.dir(), |a| a.fault = fault);
+        assert_eq!(s.call("add", 2, A), "vault");
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let staged = blocks(&s);
+        assert_eq!(staged.len(), 2);
+        with(&s.dir(), |a| a.fault = Fault::None);
+        if committed {
+            assert_eq!(s.call("read", 0, &[]), "3:1:0:0:1:1:1,3");
+            assert_eq!(blocks(&s), staged);
+            assert!(!path.exists());
+            assert_eq!(s.call("restore", 3, &[]), "4:2:1:2:0:1:1,3");
+        } else {
+            assert_eq!(s.call("read", 0, &[]), "2:1:0:0:1");
+            assert!(blocks(&s).is_empty());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(s.call("add", 2, A), "3:1:0:0:1:1:1,3");
+        }
+    }
+}
+
+#[test]
+fn switching_only_reseals_the_index_and_updates_retire_only_one_block() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    s.call("add", 1, B);
+    let before = blocks(&s);
+    let initial = anchor(&s);
+    assert!(initial.0.starts_with(LIBRARY));
+    let slot = initial.slot(&s.dir()).unwrap();
+    let index = fs::read(&slot).unwrap();
+    for bytes in before.values().chain([&index]) {
+        for text in [b"proxies:".as_slice(), &initial.0[HEADER..]] {
+            assert!(!bytes.windows(text.len()).any(|chunk| chunk == text));
+        }
+    }
+    assert_eq!(s.call("select", 2, &2u32.to_le_bytes()), "3:1:0:0:0:2:1,2");
+    assert_eq!(blocks(&s), before);
+    assert!(!slot.exists());
+    assert!(initial.0[HEADER..] != anchor(&s).0[HEADER..]);
+    assert_eq!(s.call("import", 3, A), "4:2:1:2:1:2:1,2");
+    let after = blocks(&s);
+    assert_eq!(after.len(), 2);
+    assert_eq!(
+        before
+            .iter()
+            .filter(|(k, v)| after.get(*k) == Some(*v))
+            .count(),
+        1
+    );
+    assert_eq!(s.call("delete", 4, &[]), "5:2:1:2:0:1:1");
+    assert_eq!(blocks(&s).len(), 1);
+    assert_eq!(s.call("delete", 5, &[]), "6:0:0:0:0");
+    assert!(blocks(&s).is_empty());
+    for (path, bytes) in before {
+        fs::write(path, bytes).unwrap();
+    }
+    fs::write(slot, index).unwrap();
+    assert_eq!(s.call("read", 0, &[]), "6:0:0:0:0");
+    assert!(blocks(&s).is_empty());
+}
+
+#[test]
+fn recovery_of_each_collection_operation_follows_only_the_asset() {
+    for (op, input, reply, count) in [
+        ("add", B, "3:2:1:2:0:1:1,2,3", 3),
+        ("import", B, "3:1:0:0:1:1:1,2", 2),
+        ("select", &2u32.to_le_bytes(), "3:1:0:0:0:2:1,2", 2),
+        ("delete", &[], "3:1:0:0:0:2:2", 1),
+    ] {
+        for fault in [Fault::BeforeUpdate, Fault::LostReply, Fault::LostReadback] {
+            let s = Sandbox::new();
+            s.call("import", 0, A);
+            let previous = s.call("add", 1, B);
+            let original = blocks(&s);
+            let committed = fault != Fault::BeforeUpdate;
+            with(&s.dir(), |a| a.fault = fault);
+            assert_eq!(s.call(op, 2, input), "vault");
+            with(&s.dir(), |a| a.fault = Fault::Locked);
+            let pending = blocks(&s);
+            assert_eq!(s.call("read", 0, &[]), "vault");
+            assert_eq!(blocks(&s), pending);
+            with(&s.dir(), |a| a.fault = Fault::None);
+            if committed {
+                assert_eq!(s.call("read", 0, &[]), reply);
+                assert_eq!(blocks(&s).len(), count);
+                assert_eq!(s.call(op, 2, input), "stale");
+            } else {
+                assert_eq!(s.call("read", 0, &[]), previous);
+                assert_eq!(blocks(&s), original);
+            }
+        }
+    }
+}
+
+#[test]
+fn unreadable_selection_is_not_published_and_missing_records_never_trigger_cleanup() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    let original = s.call("add", 1, B);
+    let key = anchor(&s);
+    let slot = key.slot(&s.dir()).unwrap();
+    let index = fs::read(&slot).unwrap();
+    let files = blocks(&s);
+    let (path, bytes) = files.iter().min_by_key(|(_, b)| b.len()).unwrap();
+    let mut damaged = bytes.clone();
+    damaged[NONCE] ^= 1;
+    fs::write(path, &damaged).unwrap();
+    assert_eq!(s.call("select", 2, &2u32.to_le_bytes()), "corrupt");
+    assert_eq!(s.call("delete", 2, &[]), "corrupt");
+    assert_eq!(s.call("read", 0, &[]), original);
+    assert_eq!(fs::read(&slot).unwrap(), index);
+    fs::remove_file(path).unwrap();
+    assert_eq!(s.call("add", 2, B), "corrupt");
+    fs::write(path, bytes).unwrap();
+    fs::remove_file(&slot).unwrap();
+    with(&s.dir(), |a| a.record = None);
+    assert_eq!(s.call("import", 0, B), "corrupt");
+    assert_eq!(blocks(&s), files);
+    with(&s.dir(), |a| a.record = Some(key.0));
+    fs::write(slot, index).unwrap();
+    assert_eq!(s.call("select", 2, &2u32.to_le_bytes()), "3:1:0:0:0:2:1,2");
+}
+
+#[test]
+fn cleanup_only_reclaims_owned_version_files() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    let summary = s.call("add", 1, B);
+    let directory = s.dir().join(catalog::DIRECTORY);
+    let orphan = directory.join("00000000000000000000000000000000.seal");
+    let unknown = directory.join("00000000000000000000000000000000");
+    fs::write(&unknown, b"keep").unwrap();
+    fs::write(&orphan, b"incomplete").unwrap();
+    assert_eq!(s.call("read", 0, &[]), summary);
+    assert!(unknown.exists() && !orphan.exists());
+    fs::create_dir(&orphan).unwrap();
+    assert_eq!(s.call("delete", 2, &[]), "corrupt");
+    assert!(orphan.is_dir());
+    fs::remove_dir(&orphan).unwrap();
+    assert_eq!(s.call("read", 0, &[]), summary);
+}
+
+#[cfg(unix)]
+#[test]
+fn collection_directory_links_are_never_followed() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    let dir = s.dir();
+    let output = dir.join("not-the-library");
+    fs::create_dir(&output).unwrap();
+    let foreign = output.join("00000000000000000000000000000000.seal");
+    fs::write(&foreign, A).unwrap();
+    std::os::unix::fs::symlink(&output, dir.join(catalog::DIRECTORY)).unwrap();
+    assert_eq!(s.call("add", 1, B), "corrupt");
+    assert_eq!(fs::read(foreign).unwrap(), A);
+}
+
+#[test]
+fn authenticated_catalog_requires_a_matching_revision_selection_and_unique_rows() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    let original = s.call("add", 1, B);
+    let key = anchor(&s);
+    let slot = key.slot(&s.dir()).unwrap();
+    let index = fs::read(&slot).unwrap();
+    let saved = key.unseal(&slot, MAX_FILE).unwrap();
+    let files = blocks(&s);
+    let first = 12;
+    let second = first + 20 + RECORD_SIZE;
+    for (offset, value) in [
+        (0, 0u32),
+        (4, 1),
+        (8, 3),
+        (first, 0),
+        (second, 1),
+        (second + 20, 0),
+        (second + 24, 3),
+    ] {
+        let mut data = saved.clone();
+        data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        fs::write(&slot, key.seal(data).unwrap()).unwrap();
+        assert_eq!(s.call("delete", 2, &[]), "corrupt");
+        assert_eq!(blocks(&s), files);
+    }
+    let mut duplicate = saved.clone();
+    duplicate.copy_within(first + 4..first + 20, second + 4);
+    fs::write(&slot, key.seal(duplicate).unwrap()).unwrap();
+    assert_eq!(s.call("read", 0, &[]), "corrupt");
+    let mut short = saved;
+    short.pop();
+    fs::write(&slot, key.seal(short).unwrap()).unwrap();
+    assert_eq!(s.call("read", 0, &[]), "corrupt");
+    fs::write(slot, index).unwrap();
+    assert_eq!(s.call("read", 0, &[]), original);
+}
+
+#[test]
+fn last_revision_can_still_be_read_but_cannot_wrap_on_switch_or_write() {
+    let s = Sandbox::new();
+    s.call("import", 0, A);
+    s.call("add", 1, B);
+    let mut shelf = Shelf::open(&s.dir(), &anchor(&s)).unwrap();
+    shelf.store.revision = u32::MAX;
+    shelf.publish(&s.dir()).unwrap();
+    let files = blocks(&s);
+    for (op, bytes) in [
+        ("add", A),
+        ("select", &2u32.to_le_bytes()),
+        ("delete", &[]),
+        ("import", B),
+    ] {
+        assert_eq!(s.call(op, u32::MAX, bytes), "storage");
+        assert_eq!(blocks(&s), files);
+    }
+    assert_eq!(s.call("import", u32::MAX, A), "4294967295:2:1:2:0:1:1,2");
 }

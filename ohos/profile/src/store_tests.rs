@@ -1,10 +1,14 @@
 use super::*;
+use crate::PROFILE_RESPONSE as SPACE;
 use std::ffi::CString;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+
+#[path = "collection_tests.rs"]
+mod collection;
 
 pub(super) const A: &[u8] = b"proxies: [{name: n1, type: ss}, {name: n2, type: ss}]\nproxy-groups: [{name: g, type: select}]\nrules: [a, b]\n";
 pub(super) const B: &[u8] = b"proxies: [{name: other, type: ss}]\n";
@@ -119,7 +123,7 @@ fn export_rechecks_the_vault_before_writing_and_rejects_the_generic_bridge() {
     let s = Sandbox::new();
     let path = s.0.join("output.yaml");
     s.call("import", 0, A);
-    assert_eq!(s.ffi("export", 1, &[], 64), "storage");
+    assert_eq!(s.ffi("export", 1, &[], SPACE), "storage");
     let save = || export::save(&s.0, 1, File::create(&path).unwrap());
     fs::write(s.dir().join("draft"), B).unwrap();
     assert_eq!(save(), Err(Failure::Legacy));
@@ -246,7 +250,7 @@ fn corrupt_and_oversize_containers_are_not_overwritten() {
         vec![0; vault::MAX_FILE + 1],
     ] {
         fs::write(s.draft(1), &data).unwrap();
-        assert_eq!(s.ffi("import", 1, B, 64), "corrupt");
+        assert_eq!(s.ffi("import", 1, B, SPACE), "corrupt");
         assert_eq!(fs::read(s.draft(1)).unwrap(), data);
     }
 }
@@ -274,8 +278,8 @@ fn invalid_paths_and_operations_fail_closed() {
 #[test]
 fn ffi_errors_never_echo_input_or_rotate_versions() {
     let s = Sandbox::new();
-    assert_eq!(s.ffi("import", 0, A, 45), "1:2:1:2:0");
-    assert_eq!(s.ffi("import", 1, B, 64), "2:1:0:0:1");
+    assert_eq!(s.ffi("import", 0, A, SPACE), "1:2:1:2:0");
+    assert_eq!(s.ffi("import", 1, B, SPACE), "2:1:0:0:1");
     let saved = fs::read(s.draft(2)).unwrap();
     let deep = format!("secret: {}0{}", "[".repeat(25), "]".repeat(25));
     for (data, code) in [
@@ -286,23 +290,23 @@ fn ffi_errors_never_echo_input_or_rotate_versions() {
         (b"secret: 1\nsecret: 2", "duplicate"),
         (deep.as_bytes(), "limit"),
     ] {
-        assert_eq!(s.ffi("import", 2, data, 64), code);
+        assert_eq!(s.ffi("import", 2, data, SPACE), code);
     }
-    assert_eq!(s.ffi("private", 2, &[], 64), "storage");
-    assert_eq!(s.ffi("import", 0, A, 64), "stale");
+    assert_eq!(s.ffi("private", 2, &[], SPACE), "storage");
+    assert_eq!(s.ffi("import", 0, A, SPACE), "stale");
     assert_eq!(s.call("import", 2, &vec![0; MAX_BYTES + 1]), "size");
     assert_eq!(fs::read(s.draft(2)).unwrap(), saved);
-    assert_eq!(s.ffi("restore", 2, &[], 64), "3:2:1:2:0");
+    assert_eq!(s.ffi("restore", 2, &[], SPACE), "3:2:1:2:0");
 }
 
 #[test]
 fn ffi_rejects_short_output_before_committing() {
     let s = Sandbox::new();
-    assert_eq!(s.ffi("import", 0, A, 44), "");
+    assert_eq!(s.ffi("import", 0, A, SPACE - 1), "");
     assert!(!s.draft(1).exists());
-    assert_eq!(s.ffi("import", 0, A, 45), "1:2:1:2:0");
+    assert_eq!(s.ffi("import", 0, A, SPACE), "1:2:1:2:0");
     assert_eq!(s.ffi("delete", 1, &[], 0), "");
-    assert_eq!(s.ffi("read", 0, &[], 64), "1:2:1:2:0");
+    assert_eq!(s.ffi("read", 0, &[], SPACE), "1:2:1:2:0");
 }
 
 #[test]
@@ -310,7 +314,7 @@ fn ffi_rejects_invalid_arguments_before_reading_or_writing() {
     let s = Sandbox::new();
     let root = CString::new(s.0.to_str().unwrap()).unwrap();
     let (dir, op) = (root.as_ptr(), c"import".as_ptr());
-    let mut output = [0xaa; 64];
+    let mut output = [0xaa; SPACE];
     let out = output.as_mut_ptr();
     let oversized = vec![0; MAX_BYTES + 1];
     for (d, o, data, len, dst) in [
@@ -322,11 +326,11 @@ fn ffi_rejects_invalid_arguments_before_reading_or_writing() {
         (dir, c"\xff".as_ptr(), null(), 0, out),
     ] {
         assert_eq!(
-            unsafe { crate::flclash_profile(d, o, 0, data, len, dst, 64) },
+            unsafe { crate::flclash_profile(d, o, 0, data, len, dst, output.len()) },
             0
         );
     }
-    assert_eq!(output, [0xaa; 64]);
+    assert_eq!(output, [0xaa; SPACE]);
     assert!(!s.draft(1).exists());
 }
 
@@ -334,28 +338,28 @@ fn ffi_rejects_invalid_arguments_before_reading_or_writing() {
 fn preview_is_bound_to_the_current_draft_and_never_writes_or_returns_the_candidate() {
     let s = Sandbox::new();
     let source = "proxies: [{name: Test, type: vmess, server: 192.0.2.1, port: 443, uuid: 00112233-4455-4677-8899-aabbccddeeff, cipher: auto, network: tcp, tls: true}]\nrules: [ignored]\n";
-    assert_eq!(s.ffi("preview", 0, &[], 64), "stale");
-    assert_eq!(s.ffi("import", 0, B, 64), "1:1:0:0:0");
-    assert_eq!(s.ffi("preview", 1, &[], 64), "node");
-    assert_eq!(s.ffi("import", 1, source.as_bytes(), 64), "2:1:0:1:1");
+    assert_eq!(s.ffi("preview", 0, &[], SPACE), "stale");
+    assert_eq!(s.ffi("import", 0, B, SPACE), "1:1:0:0:0");
+    assert_eq!(s.ffi("preview", 1, &[], SPACE), "node");
+    assert_eq!(s.ffi("import", 1, source.as_bytes(), SPACE), "2:1:0:1:1");
     let saved = fs::read(s.draft(2)).unwrap();
-    assert_eq!(s.ffi("preview", 1, &[], 64), "stale");
-    assert_eq!(s.ffi("preview", 2, B, 64), "storage");
-    assert_eq!(s.ffi("preview", 2, &[], 64), "preview:2:1:0:1:1");
-    assert_eq!(s.ffi("read", 0, &[], 64), "2:1:0:1:1");
+    assert_eq!(s.ffi("preview", 1, &[], SPACE), "stale");
+    assert_eq!(s.ffi("preview", 2, B, SPACE), "storage");
+    assert_eq!(s.ffi("preview", 2, &[], SPACE), "preview:2:1:0:1:1");
+    assert_eq!(s.ffi("read", 0, &[], SPACE), "2:1:0:1:1");
     assert_eq!(fs::read(s.draft(2)).unwrap(), saved);
     let invalid = format!("{source}proxy-groups: [{{name: Bad, type: select, proxies: [Bad]}}]\n");
-    assert_eq!(s.ffi("import", 2, invalid.as_bytes(), 64), "3:1:1:1:1");
+    assert_eq!(s.ffi("import", 2, invalid.as_bytes(), SPACE), "3:1:1:1:1");
     let saved = fs::read(s.draft(3)).unwrap();
-    assert_eq!(s.ffi("preview", 3, &[], 64), "group");
+    assert_eq!(s.ffi("preview", 3, &[], SPACE), "group");
     assert_eq!(fs::read(s.draft(3)).unwrap(), saved);
-    assert_eq!(s.ffi("restore", 3, &[], 64), "4:1:0:1:0");
-    assert_eq!(s.ffi("preview", 4, &[], 64), "preview:4:1:0:1:0");
+    assert_eq!(s.ffi("restore", 3, &[], SPACE), "4:1:0:1:0");
+    assert_eq!(s.ffi("preview", 4, &[], SPACE), "preview:4:1:0:1:0");
     let extra = format!("{source}secret: private\n");
-    assert_eq!(s.ffi("import", 4, extra.as_bytes(), 64), "5:1:0:1:1");
-    assert_eq!(s.ffi("preview", 5, &[], 64), "scope");
-    assert_eq!(s.ffi("delete", 5, &[], 64), "6:0:0:0:0");
-    assert_eq!(s.ffi("preview", 6, &[], 64), "stale");
+    assert_eq!(s.ffi("import", 4, extra.as_bytes(), SPACE), "5:1:0:1:1");
+    assert_eq!(s.ffi("preview", 5, &[], SPACE), "scope");
+    assert_eq!(s.ffi("delete", 5, &[], SPACE), "6:0:0:0:0");
+    assert_eq!(s.ffi("preview", 6, &[], SPACE), "stale");
 }
 
 #[test]

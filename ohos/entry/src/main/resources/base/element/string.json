@@ -166,7 +166,7 @@
     },
     {
       "name": "profile_title",
-      "value": "Local profile"
+      "value": "Local profiles"
     },
     {
       "name": "profile_hint",
@@ -181,8 +181,24 @@
       "value": "Import YAML file"
     },
     {
+      "name": "profile_number",
+      "value": "Profile %1$s"
+    },
+    {
+      "name": "profile_add",
+      "value": "Add another YAML profile"
+    },
+    {
+      "name": "profile_added",
+      "value": "Added profile %1$s. Your selection is unchanged."
+    },
+    {
+      "name": "profile_full",
+      "value": "You have 32 profiles. Delete one to add another."
+    },
+    {
       "name": "profile_replace",
-      "value": "Replace from file"
+      "value": "Replace selected profile"
     },
     {
       "name": "profile_preview",
@@ -210,7 +226,7 @@
     },
     {
       "name": "profile_pending",
-      "value": "Revision %1$s · Not verified by the core"
+      "value": "Library revision %1$s · Not applied"
     },
     {
       "name": "profile_proxies",
@@ -226,7 +242,7 @@
     },
     {
       "name": "profile_retention",
-      "value": "Replacing keeps one previous copy. Restoring discards the current copy. The original file stays unchanged."
+      "value": "Each profile keeps one previous version. Restoring discards the current version. Original files stay unchanged."
     },
     {
       "name": "profile_unchanged",
@@ -242,7 +258,7 @@
     },
     {
       "name": "profile_export_confirm",
-      "value": "This copy is not encrypted and may contain passwords. Use a new file in a trusted local folder. Deleting copies in the app will not remove the exported file."
+      "value": "Export profile %1$s as plain text? It may contain passwords. Choose a new file in a trusted local folder. Deleting the profile won’t remove the exported file."
     },
     {
       "name": "profile_save_as",
@@ -258,11 +274,11 @@
     },
     {
       "name": "profile_delete",
-      "value": "Delete local copies"
+      "value": "Delete selected profile"
     },
     {
       "name": "profile_confirm",
-      "value": "Delete all copies in this app? The original file will not be deleted."
+      "value": "Delete profile %1$s and its history? Other profiles and original files will stay unchanged."
     },
     {
       "name": "profile_file",

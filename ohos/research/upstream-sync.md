@@ -157,7 +157,7 @@ git submodule status --recursive
 6. 回归[交付锁与异常退出](../profile/src/journal_tests.rs)、[修订与替换](../profile/src/store_tests.rs)及[页面和扩展握手](../test/service-link.test.mjs)。保留旧 `FCP1` 合成草稿、`FCJ1` 记录与 A 文件做同签升级，确认换请求后能先恢复 A；同签测试使用同一存储区的样本，不把旧 EL2 实验文件搬到 EL4。重新派生 B 不应把请求注释带入配置或改变金样摘要。另测两进程目录不可见、旧回执、丢 B 回执和停止后换稿，失败均不得报通过。普通包需确认桥不导出 `profileTrial`，实验目录与个人草稿互不依赖。
 7. [加密草稿](profile-storage.md)单独做保留数据升级。核对 `chacha20poly1305`、`getrandom`、`zeroize` 的锁与特性，以及双 ABI 桥的 `libasset_ndk.z.so` 依赖。用合成数据分别保留活动版和删除记录，检查升级后 `FCV1` 仍可恢复上一版、`FCD1` 不接纳旧文件；验证[提交失败、丢回执和丢资产](../profile/src/vault_tests.rs)。改包身份、资产别名、访问策略或磁盘格式前，必须先确认升级与降级时谁还能读旧数据，不能因查询失败而重建。若上游改变 `accepted` 写入、重放或清理方式，重新列出所有副本的读者与回收条件；更新 SDK 后还要核对最终 HAP 的权限和备份扩展。
 8. [运行目录](../profile/src/runtime.rs)与候选分开。核对 `core.init` 更换 home 的生效时机、[非提权调用的候选读取范围](../../concord/crates/platform/src/home/mod.rs)和[正文提交顺序](../../concord/crates/engine/src/engine/setup.rs)。重做 [B 已落盘但未确认的冷、暖重开试验](profile-storage.md#el4-运行目录与丢回执)：关会话不回收，旧进程持锁时拒绝第二个写者，新进程取得锁才回收；不能靠恢复 `accepted.json` 判定成功。SDK 升级还要检查页面与扩展的 EL4 路径、无降级、锁屏前已打开的文件与新打开文件。
-9. 对照[原版导出](../../lib/views/profiles/profiles.dart#L401)及命名规则，重跑[系统选择器边界](../test/profile-export.test.mjs)和[原件逐字节对比](../profile/src/store_tests.rs)。更新 SDK 后复核文件名、临时授权、取消和同名目标行为。多配置时把确认绑定到稳定 ID 与内容修订，不能用届时选中的另一份、`good`、派生文件或 `accepted` 替代。
+9. 对照[原版导出](../../lib/views/profiles/profiles.dart#L401)及命名规则，重跑[系统选择器边界](../test/profile-export.test.mjs)和[原件逐字节对比](../profile/src/store_tests.rs)。更新 SDK 后复核文件名、临时授权、取消和同名目标行为。回归[多份配置](../profile/src/collection_tests.rs)时，保留旧单份的上一版，经新增迁移后切换、重开、恢复、删除至空；确认切换与替换并发只提交一次，全库修订变化后旧导出失败。不能用届时选中的另一份、`good`、派生文件或 `accepted` 替代。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 
