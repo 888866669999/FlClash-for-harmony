@@ -71,5 +71,9 @@ int TunnelProbe::OpenSocket() {
 }
 
 bool TunnelProbe::CheckProtection() {
-    return socket_ > 0 && original_ && Source(socket_) == original_;
+    return UsesOriginalRoute(socket_);
+}
+
+bool TunnelProbe::UsesOriginalRoute(int fd) const {
+    return fd > 0 && original_ && Source(fd) == original_;
 }

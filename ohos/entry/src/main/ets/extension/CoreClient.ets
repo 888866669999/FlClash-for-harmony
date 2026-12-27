@@ -1,4 +1,4 @@
-import bridge, { CoreSession } from 'libflclash_bridge.so';
+import bridge, { CoreSession, ServiceProtection } from 'libflclash_bridge.so';
 
 interface Request {
   jsonrpc: string;
@@ -122,6 +122,13 @@ export class CoreClient {
 
   checkProxy(protect: (fd: number, done: (ok: boolean) => void) => void): Promise<void> {
     return this.session.checkProxy(protect);
+  }
+
+  serviceProtection(): ServiceProtection {
+    if (!bridge.serviceLab || this.disconnected) {
+      throw new Error('Service protection unavailable');
+    }
+    return this.session;
   }
 
   route(): string {

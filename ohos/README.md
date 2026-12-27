@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
 | ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
-| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 10 轮限时隧道；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
+| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 R1 的 10 轮限时隧道，另验 [R3 并发保护](#r3-限时服务的套接字保护)；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
 | x86_64 `-ServiceLab` | 同上 | 验证窗口布局、启动无回应、取消与超时。独立沙箱另验[EL4 下丢回执与重开恢复](research/profile-storage.md#el4-运行目录与丢回执)。 |
 
 构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
@@ -18,7 +18,7 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 将验证受限出站。R4 提前完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 已验证限时服务的并发套接字保护，尚未验证远端代理出站。R4 提前完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -82,7 +82,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
    只对本次 dev 构建的 `age` 和 `rust-embed` 禁用调试断言，让翻译随库嵌入，而不是运行时读取构建机文件。
 2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入，包括 `libasset_ndk.z.so` 和 5 个 `OH_Asset_*` 符号。`build/ohos/<abi>/` 中的 `libconcord.so` 和
    `libflclash_bridge.so` 必须成对打包。Cargo 原始产物名为 `libconcord_ohos.so`，但 SONAME 是 `libconcord.so`。
-   桥内的 5 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
+   桥内的 10 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
 3. [资源准备](prepare.mjs)核对客户端版本，从 [声明版本](../lib/common/constant.dart)和[中英文 ARB](../arb/) 生成声明，
    复制图标及选定架构的库。生成文件不入库；换架构会移除 `entry/libs` 中另一架构的这两份库，不删除已输出的 HAP。
 4. ohpm 解析本地类型依赖，Hvigor 编译并打包 debug HAP，再执行 CodeLinter。脚本拒绝非空签名配置，校验包内版本、
@@ -217,7 +217,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
    任一步失败都不会改用未绑定连接。临时监听端每轮只接受一个回环连接，核对 CONNECT 目标和 Host，返回 200，不转发。
    两个方向各比对 32 字节随机数据，连接和收发共用 2 秒期限。`core.stats({view:'detail'})` 在前后各取一次，
    要求 `tun.rxPackets` 增长、`tcpAccepted` 恰好增加 1、`rxDropped` 不变、`tcpRefused` 和 `txErrors` 均为零。
-8. 仅在这次 TCP 检查期间，[原生桥](native/socket_guard.cpp)独占注册 `concord_set_platform_host`，只接受一次保护请求。
+8. 一次性系统诊断仅在这次 TCP 检查期间，[原生桥](native/socket_guard.cpp)独占注册 `concord_set_platform_host`，只接受一次保护请求。
    核心出站套接字先绑定回环源，复制 FD 后经 Node-API 线程安全函数交给 ArkTS，异步等待 `VpnConnection.protect(fd)`。
    核心线程只等 1 秒；超时、取消或拒绝均不放行。复制的 FD 留到系统调用完成，防止迟到的保护操作影响复用该编号的其他连接。
    完成后清除平台回调。此实现针对测试端，不可直接用于并发出站。
@@ -240,7 +240,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
    每个实例只允许一次启动，消费一次性票据并检查代际，拒绝最近 256 个已处理请求的重复 ID。
 3. **何时算运行**：[协调器](entry/src/main/ets/service/TunnelCoordinator.ets)负责意图、代际、状态序号和时限。
    准备限 15 秒。首次路由、双向收发和监控确认后，才开始最长 60 秒的持有期。每轮结束后等待 5 秒再串行复查，
-   复用监听端，每轮单独连接并保护对应 FD。停止、到期、路由异常或监控故障都走同一回收路径。
+   复用监听端和[本代平台回调](#r3-限时服务的套接字保护)，每轮单独连接并保护对应 FD。停止、到期、路由异常或监控故障都走同一回收路径。
 4. **怎样发现异常**：[监控客户端](entry/src/main/ets/extension/ServiceClient.ets)另开核心会话，分别处理 `engine.state`（初始额度 4）和
    `config.general`，核实事件序号并按批补额度。断流、丢批、异常状态或[原生队列](native/service_stream.cpp)超限（单帧 64 KiB、累计 32 帧或 1 MiB）均停止测试。
    [引擎](entry/src/main/ets/extension/EngineCheck.ets)依次回收 TUN、引擎和系统 VPN，并核对原路由。5 秒内清理未确认则标记 `cleanupUnknown`，禁止自动重启。
@@ -282,6 +282,15 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 - **回归**：主机 Node 251/251、离线 Rust 28/28；ARM64 和 x86_64 的普通包、实验包均通过构建与检查。结束后同签恢复普通包，确认限时入口不存在，核心和系统隧道短检查各通过一次，无测试接口、路由或扩展进程残留。
 - **未测**：首次授权、拒绝、取消、撤权、强制结束进程、调用进程退出、扩展进程复用、后台长期持有和外网数据面。页面重建不等于调用进程重启，实测扩展自停不代表所有系统版本都保证退出。
 
+## R3 限时服务的套接字保护
+
+仅 `-ServiceLab` 的「测试本机隧道 60 秒」启用。未开放用户配置、其他应用或公网目标。
+
+- [平台宿主](entry/src/main/ets/extension/PlatformHost.ets)随本轮隧道注册一次。[原生队列](native/service_socket_guard.cpp)最多持有 32 个未完成的[独立 FD 副本](native/network_socket.cpp)，每个请求从投递前起单独计时 1 秒。排满、超时、关停、保护失败均拒绝。等待超时不等于系统调用返回，不能提前关闭已交给系统的副本。
+- [本机检查](native/service_probe.cpp)先投递 32 个未连接 UDP 套接字，再逐个等待。保护副本后，在原件上用 `connect` 和 `getsockname` 检查源地址恢复到原选路，不发 UDP 包。另以未保护套接字确认测试路由仍生效。之后仅在每次本机 TCP 检查时接受一次核心回调，仍须绑定回环源、验证双向数据和 TUN 计数。
+- 停止立即拒绝新请求并唤醒等待线程。拆除 TUN 和引擎后，最多异步等约 2 秒确认核心已释放回调、线程安全函数已终结且所有副本已归还。排空失败仍尝试销毁系统 VPN，清理未确认时不能自动再启动。
+- MatePad：连续 4 轮，3 次主动停止、1 次满 60 秒自动停止。128 个 UDP 原件通过选路检查；各轮分别完成 4、3、12、6 次**串行** TCP 回显。每轮均观察到保护队列排空、系统 VPN 销毁、原路由恢复、测试接口和扩展进程退出。随后覆盖恢复普通包，复查一次性系统诊断。未验证远端中继、DNS 解析或并发 TCP 吞吐量。
+
 ## R1 之前的一次性诊断记录
 
 | 检查 | 结果 |
@@ -319,7 +328,7 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。R3 覆盖[平台宿主的并发、超时和停止](test/platform-host.test.mjs)。
 另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell
@@ -353,7 +362,7 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
    配置和核心保存的已接受配置都可能含凭据，不输出原文，不放公共目录。
 2. 在任何可能出站的操作前注册 [`concord_set_platform_host`](../concord/bins/ohos/src/platform.rs)。
    只有系统确实通过 `blockedApplications` 排除了本应用才能使用空 `protect`；它不能与 `trustedApplications` 同时配置。
-   已验证 UDP 选路和单个核心 TCP 回调。产品实现还要支持并发、背压、取消和会话切换，并逐个等待 `VpnConnection.protect(fd)` 成功；不阻塞 ArkTS 线程，
+   已验证实验包的批量 UDP 选路和串行 TCP 回调。产品实现还要验证并发核心拨号、背压、取消和会话切换，并逐个等待 `VpnConnection.protect(fd)` 成功；不阻塞 ArkTS 线程，
    核心侧等待必须有界，失败或超时即拒绝。防止迟到的异步操作作用于已复用的 FD。不能用只覆盖新建 socket 的 `protectProcessNet()` 代替验证。
 3. 先订阅 `engine.state` 的快照和故障、`events.watch` 的资源更新，消费批次后补 `$/credit`（默认 4 批）。
    参照[配置导入](../lib/models/profile.dart)，候选文件放在 home 内。检查 `config.validate({profile:{path}})` 的 `issues`，

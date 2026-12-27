@@ -102,7 +102,9 @@ function setup(options = {}) {
       if (options.createFail || !this.active()) throw new Error('Could not create test VPN');
       return 35;
     }
-    async verify(client) {
+    async verify(client, lease) {
+      assert.equal(typeof lease.onStop, 'function');
+      assert(lease.active());
       assert(this.owned && this.active() && route === 'tunnel');
       this.verifyCalls++;
       events.push('vpn.verify');

@@ -14,6 +14,7 @@ public:
     const char* Route();
     int OpenSocket();
     bool CheckProtection();
+    bool UsesOriginalRoute(int fd) const;
 
 private:
     uint32_t original_ = 0;

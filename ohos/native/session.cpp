@@ -1,5 +1,8 @@
 #include "control_bridge.h"
 #include "service_stream.h"
+#if FLCLASH_SERVICE_LAB
+#include "service_probe.h"
+#endif
 #include "packet_probe.h"
 #include "profile_bridge.h"
 #include "proxy_probe.h"
@@ -73,6 +76,9 @@ struct Session {
     TunnelProbe tunnel;
     ProxyProbe proxy;
     SocketGuard guard;
+#if FLCLASH_SERVICE_LAB
+    ServiceProbe service;
+#endif
     uint64_t id = 0;
     bool busy = false;
 
@@ -104,7 +110,12 @@ struct Session {
 
 using Handle = std::shared_ptr<Session>;
 
-enum class Action { Request, Loopback, Proxy };
+enum class Action {
+    Request, Loopback, Proxy,
+#if FLCLASH_SERVICE_LAB
+    SocketBatch, ServiceProxy,
+#endif
+};
 
 struct Work {
     Handle session;
@@ -132,6 +143,15 @@ void Execute(napi_env, void* data) noexcept {
                 work.failure = session.guard.Check(session.proxy, session.tunnel.Interface());
                 work.success = !work.failure;
                 break;
+#if FLCLASH_SERVICE_LAB
+            case Action::SocketBatch:
+                work.success = session.service.CheckBatch(session.tunnel);
+                break;
+            case Action::ServiceProxy:
+                work.failure = session.service.CheckProxy(session.proxy, session.tunnel.Interface());
+                work.success = !work.failure;
+                break;
+#endif
         }
     } catch (...) {
         work.success = false;
@@ -279,16 +299,59 @@ napi_value Request(napi_env env, napi_callback_info info) try {
     return Fail(env, "Could not allocate Concord request");
 }
 
-napi_value CheckLoopback(napi_env env, napi_callback_info info) try {
+napi_value CheckPacket(napi_env env, napi_callback_info info, Action action) try {
     Handle* handle = Unwrap(env, info);
     if (!handle || !*handle || (*handle)->busy || !(*handle)->id) return Fail(env, "Expected a connected session");
     auto work = std::make_unique<Work>();
     work->session = *handle;
-    work->action = Action::Loopback;
+    work->action = action;
     return Queue(env, std::move(work));
 } catch (...) {
     return Fail(env, "Could not allocate packet probe");
 }
+
+napi_value CheckLoopback(napi_env env, napi_callback_info info) {
+    return CheckPacket(env, info, Action::Loopback);
+}
+
+#if FLCLASH_SERVICE_LAB
+napi_value OpenSocketGuard(napi_env env, napi_callback_info info) try {
+    napi_value callback, result;
+    auto* session = Connected(env, info, &callback);
+    if (!session || napi_get_undefined(env, &result) != napi_ok || !session->service.Open(env, callback)) {
+        return Fail(env, "Cannot open service socket guard");
+    }
+    return result;
+} catch (...) {
+    return Fail(env, "Cannot allocate service socket guard");
+}
+
+napi_value CheckSocketBatch(napi_env env, napi_callback_info info) {
+    return CheckPacket(env, info, Action::SocketBatch);
+}
+
+napi_value CheckServiceProxy(napi_env env, napi_callback_info info) {
+    return CheckPacket(env, info, Action::ServiceProxy);
+}
+
+napi_value CloseSocketGuard(napi_env env, napi_callback_info info) {
+    auto* handle = Unwrap(env, info);
+    if (!handle || !*handle) return Fail(env, "Expected an open session");
+    (*handle)->service.Close();
+    napi_value result;
+    napi_get_undefined(env, &result);
+    return result;
+}
+
+napi_value SocketGuardDrained(napi_env env, napi_callback_info info) {
+    auto* handle = Unwrap(env, info);
+    napi_value result;
+    if (!handle || !*handle || napi_get_boolean(env, (*handle)->service.Drained(), &result) != napi_ok) {
+        return Fail(env, "Cannot verify service socket guard");
+    }
+    return result;
+}
+#endif
 
 napi_value PrepareProxy(napi_env env, napi_callback_info info) {
     auto* session = Connected(env, info);
@@ -315,6 +378,9 @@ napi_value Close(napi_env env, napi_callback_info info) {
     Handle* handle = Unwrap(env, info);
     if (!handle) return Fail(env, "Invalid Concord session");
     if (*handle) {
+#if FLCLASH_SERVICE_LAB
+        (*handle)->service.Close();
+#endif
         (*handle)->guard.Cancel();
         (*handle)->inbox->Cancel();
         handle->reset();
@@ -336,6 +402,13 @@ napi_value Open(napi_env env, napi_callback_info) try {
         {"checkLoopback", nullptr, CheckLoopback, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"prepareProxy", nullptr, PrepareProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkProxy", nullptr, CheckProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
+#if FLCLASH_SERVICE_LAB
+        {"openSocketGuard", nullptr, OpenSocketGuard, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"checkSocketBatch", nullptr, CheckSocketBatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"checkServiceProxy", nullptr, CheckServiceProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"closeSocketGuard", nullptr, CloseSocketGuard, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"socketGuardDrained", nullptr, SocketGuardDrained, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
         {"adoptTunnel", nullptr, AdoptTunnel, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"route", nullptr, Route, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openSocket", nullptr, OpenSocket, nullptr, nullptr, nullptr, napi_default, nullptr},

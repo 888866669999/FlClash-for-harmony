@@ -13,7 +13,8 @@ const machine = arch === 'aarch64' ? 'AArch64' : 'Advanced Micro Devices X86-64'
 const out = join(root, 'build', 'ohos', abi);
 const lab = process.env.FLCLASH_SERVICE_LAB === '1';
 const labSources = lab ? ['ohos/native/service_stream.cpp', 'ohos/native/control_socket.cpp',
-  'ohos/native/control_bridge.cpp'] : [];
+  'ohos/native/control_bridge.cpp', 'ohos/native/service_socket_guard.cpp', 'ohos/native/service_probe.cpp',
+  'ohos/native/network_socket.cpp'] : [];
 const library = 'libconcord.so';
 const bridge = 'libflclash_bridge.so';
 const exportsNeeded = [
@@ -31,7 +32,8 @@ function checkElf(readelf, file, soname, dependencies, { exports = [], imports =
   const bytes = readFileSync(file);
   if (soname === bridge) {
     if (!bytes.includes('exportProfile\0')) throw new Error('Missing profile export for ' + abi);
-    for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream', 'profileTrial']) {
+    for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream', 'profileTrial',
+      'openSocketGuard', 'closeSocketGuard', 'socketGuardDrained', 'checkSocketBatch', 'checkServiceProxy']) {
       if (bytes.includes(method + '\0') !== lab) {
         throw new Error('Unexpected ServiceLab variant for ' + abi + ': ' + method);
       }

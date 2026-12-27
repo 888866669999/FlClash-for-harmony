@@ -1,6 +1,8 @@
 import { vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { Lease } from '../service/TunnelCoordinator';
 import { CoreClient } from './CoreClient';
+import { PlatformHost } from './PlatformHost';
 
 interface StatsParams {
   view: string;
@@ -24,6 +26,7 @@ export class SystemTunnel {
   private connection?: vpnExtension.VpnConnection;
   private id: string = '';
   private closing?: Promise<void>;
+  private host?: PlatformHost;
 
   constructor(context: vpnExtension.VpnExtensionContext, active: () => boolean) {
     this.context = context;
@@ -77,13 +80,22 @@ export class SystemTunnel {
     throw new Error('Unexpected route');
   }
 
-  async verify(client: CoreClient): Promise<void> {
+  async verify(client: CoreClient, lease?: Lease): Promise<void> {
     await this.waitForRoute(client, 'tunnel');
     const vpn = this.connection;
     if (!vpn || !this.owned || !this.active()) {
       throw new Error('Tunnel not active');
     }
     hilog.info(0, 'CoreProbe', 'extension.vpn_routed');
+    if (lease) {
+      this.host = new PlatformHost(client.serviceProtection(), vpn, lease);
+      await this.host.verify();
+      if (!this.active() || client.route() !== 'tunnel') {
+        throw new Error('Unexpected route after socket protection');
+      }
+      hilog.info(0, 'CoreProbe', 'extension.socket_batch_verified');
+      return;
+    }
     const fd = client.openSocket();
     if (!Number.isInteger(fd) || fd <= 0 || fd > 2147483647) {
       throw new Error('Invalid socket');
@@ -146,9 +158,13 @@ export class SystemTunnel {
       throw new Error('Tunnel check cancelled');
     }
     try {
-      await client.checkProxy((fd: number, done: (ok: boolean) => void) => {
-        this.protectCoreSocket(fd).then(done, () => done(false));
-      });
+      if (this.host) {
+        await this.host.checkProxy();
+      } else {
+        await client.checkProxy((fd: number, done: (ok: boolean) => void) => {
+          this.protectCoreSocket(fd).then(done, () => done(false));
+        });
+      }
     } catch (error) {
       const stage = (error as Error)?.message;
       if (['host', 'interface', 'addresses', 'missing', 'flags', 'ambiguous', 'device',
@@ -189,6 +205,16 @@ export class SystemTunnel {
   }
 
   private async release(vpn: vpnExtension.VpnConnection, id: string): Promise<void> {
+    let drained = true;
+    if (this.host) {
+      try {
+        await this.host.drain();
+        hilog.info(0, 'CoreProbe', 'extension.socket_guard_drained');
+      } catch {
+        drained = false;
+        hilog.error(0, 'CoreProbe', 'extension.socket_guard_pending');
+      }
+    }
     try {
       await vpn.destroy(id);
       this.id = '';
@@ -196,6 +222,9 @@ export class SystemTunnel {
     } catch {
       hilog.error(0, 'CoreProbe', 'extension.vpn_destroy_failed');
       throw new Error('Cannot confirm VPN removal');
+    }
+    if (!drained) {
+      throw new Error('Socket protection cleanup unconfirmed');
     }
   }
 }

@@ -3,6 +3,7 @@ import { Fault, LOCAL_REVISION, Phase, TunnelSnapshot } from './TunnelSnapshot';
 export interface Lease {
   active: () => boolean;
   attaching: () => void;
+  onStop: (cancel: () => void) => void;
   hold: (check: () => Promise<void>) => Promise<void>;
   releasing: () => void;
   uncertain: () => void;
@@ -22,6 +23,7 @@ export class TunnelCoordinator {
   private wanted: boolean = false;
   private timer: number = -1;
   private wake?: () => void;
+  private cancel?: () => void;
   private deadline: number = 0;
 
   constructor(instance: string, run: (lease: Lease) => Promise<void>, now: () => number) {
@@ -79,6 +81,15 @@ export class TunnelCoordinator {
       attaching: (): void => {
         if (this.live(generation) && this.phase === Phase.Preparing) {
           this.move(Phase.Attaching);
+        }
+      },
+      onStop: (cancel: () => void): void => {
+        if (!this.live(generation)) {
+          cancel();
+        } else if (this.cancel) {
+          throw new Error('Stop handler already attached');
+        } else {
+          this.cancel = cancel;
         }
       },
       hold: (check: () => Promise<void>): Promise<void> => this.hold(generation, check),
@@ -141,7 +152,14 @@ export class TunnelCoordinator {
     this.move(Phase.Stopping);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.unknown(generation), 5000);
+    this.interrupt();
+  }
+
+  private interrupt(): void {
+    const cancel = this.cancel;
+    this.cancel = undefined;
     this.wake?.();
+    cancel?.();
   }
 
   private unknown(generation: number): void {
@@ -152,7 +170,7 @@ export class TunnelCoordinator {
     this.wanted = false;
     this.fault = Fault.Cleanup;
     this.move(Phase.Unknown);
-    this.wake?.();
+    this.interrupt();
   }
 
   private async hold(generation: number, check: () => Promise<void>): Promise<void> {

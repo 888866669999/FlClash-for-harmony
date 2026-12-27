@@ -9,6 +9,7 @@ public:
 
     int Prepare();
     const char* Check(const char* interfaceName) noexcept;
+    static bool BindLoopback(int fd);
     static int CopySocket(int fd);
     static void ReleaseSocket(int fd);
 

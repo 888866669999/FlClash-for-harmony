@@ -1,20 +1,13 @@
 #include "socket_guard.h"
+#include "platform_host.h"
 #include "proxy_probe.h"
+#include "socket_reply.h"
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <utility>
-
-extern "C" {
-struct ConcordOhosHost {
-    void* context;
-    bool (*protect)(void*, int32_t);
-    void (*release)(void*);
-};
-int32_t concord_set_platform_host(const ConcordOhosHost* host);
-}
 
 struct GuardState {
     using Clock = std::chrono::steady_clock;
@@ -39,11 +32,17 @@ struct GuardState {
 
 namespace {
 using State = std::shared_ptr<GuardState>;
-std::mutex hostOwner;
 
 struct Pending {
     State state;
     int fd = -1;
+
+    bool Live() const {
+        std::lock_guard lock(state->mutex);
+        return !state->closed && !state->answered && GuardState::Clock::now() < state->deadline;
+    }
+
+    void Reject() { state->Answer(false); }
 
     void Finish(bool ok) {
         if (fd < 0) return;
@@ -53,44 +52,6 @@ struct Pending {
 
     ~Pending() { Finish(false); }
 };
-
-void Finalize(napi_env, void* data, void*) {
-    delete static_cast<Pending*>(data);
-}
-
-napi_value Answer(napi_env env, napi_callback_info info) {
-    size_t count = 1;
-    napi_value value;
-    void* data = nullptr;
-    if (napi_get_cb_info(env, info, &count, &value, nullptr, &data) == napi_ok && data) {
-        bool ok = false;
-        static_cast<Pending*>(data)->Finish(count == 1 && napi_get_value_bool(env, value, &ok) == napi_ok && ok);
-    }
-    napi_value result = nullptr;
-    napi_get_undefined(env, &result);
-    return result;
-}
-
-void Dispatch(napi_env env, napi_value callback, void*, void* data) {
-    std::unique_ptr<Pending> pending(static_cast<Pending*>(data));
-    if (!pending || !env || !callback) return;
-    {
-        std::lock_guard lock(pending->state->mutex);
-        if (pending->state->closed || pending->state->answered ||
-            GuardState::Clock::now() >= pending->state->deadline) return;
-    }
-    napi_value receiver, args[2];
-    if (napi_get_undefined(env, &receiver) != napi_ok || napi_create_int32(env, pending->fd, &args[0]) != napi_ok ||
-        napi_create_function(env, "answer", NAPI_AUTO_LENGTH, Answer, pending.get(), &args[1]) != napi_ok ||
-        napi_add_finalizer(env, args[1], pending.get(), Finalize, nullptr, nullptr) != napi_ok) return;
-    // Keep the duplicated socket alive until the OS call settles, even if the core already timed out.
-    auto* job = pending.release();
-    if (napi_call_function(env, receiver, callback, 2, args, nullptr) != napi_ok) {
-        napi_value error;
-        napi_get_and_clear_last_exception(env, &error);
-        job->state->Answer(false);
-    }
-}
 
 bool Protect(void* context, int32_t fd) noexcept try {
     if (!context) return false;
@@ -138,7 +99,8 @@ bool SocketGuard::Prepare(napi_env env, napi_value protect) {
         if (!state_->closed || state_->running) return false;
     }
     auto state = std::make_shared<GuardState>();
-    if (napi_create_threadsafe_function(env, protect, nullptr, label, 1, 1, nullptr, nullptr, nullptr, Dispatch,
+    if (napi_create_threadsafe_function(env, protect, nullptr, label, 1, 1, nullptr, nullptr, nullptr,
+                                        SocketReply::Dispatch<Pending>,
                                         &state->callback) != napi_ok) return false;
     napi_threadsafe_function previous = nullptr;
     if (state_) {
@@ -152,7 +114,7 @@ bool SocketGuard::Prepare(napi_env env, napi_value protect) {
 }
 
 const char* SocketGuard::Check(ProxyProbe& probe, const char* interfaceName) {
-    std::unique_lock owner(hostOwner, std::try_to_lock);
+    HostLease owner;
     if (!owner) return "host";
     State state;
     {

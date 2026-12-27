@@ -89,6 +89,10 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 - TUN 原 FD 与保护用副本是两种所有权。前者归系统，`F_DUPFD_CLOEXEC` 的 TUN 副本交 [concord_adopt_fd](../../concord/crates/ffi/src/abi.rs) 后归核心；后者仅用于等待 `protect`，由宿主释放。测试要分别统计原 FD、被采纳句柄、保护副本、TSFN 上下文和会话，不以进程消失替代配对检查。
 - OHOS `find_owner=None`、`default_interface=None`、`system_dns=Some(empty)`，不会替宿主获取进程归属或物理 DNS，也没有 Tailscale 平台集成。[宿主能力](../../concord/crates/engine/src/host.rs)采用继承 TUN，`loopback_guard` 关闭，MITM 能力非自动禁用；[OHOS Cargo 特性](../../concord/bins/ohos/Cargo.toml)包含脚本。上游存在能力不表示允许订阅启用它。按白名单限制，不能靠默认安全假设。
 
+[限时实验实现](../native/service_socket_guard.cpp)将“已答复”“副本已释放”“核心已释放宿主”“TSFN 已终结”分开记录。清理先锁内撤销与唤醒，解锁后才调用核心解绑，允许 `release` 同步返回；注册失败且核心已同步释放时不再重复解绑。共享的[进程独占权](../native/platform_host.h)只在全部条件满足后归还。普通包只编入一次性检查，不包含这组服务方法。
+
+分层验证：Windows 临时 Node-API 夹具用真实 TSFN、模拟核心和 FD 计数，9 组覆盖 32 路乱序回执、重复回执、满队列、超时和迟到、同一原件多副本、拒绝过滤、取消风暴、延迟释放、注册失败与批量结果。该夹具不执行系统 `protect`。鸿蒙电脑模拟器（API 26、x86_64）另用只声明 `INTERNET` 的临时组件应用直链 `network_socket.cpp`，真实 POSIX 检查通过 186 项、跳过 1 项可选检查，覆盖双栈 TCP/UDP、共享套接字状态、描述符复用、过滤与回收，不涉及 VPN。[MatePad 实测](../README.md#r3-限时服务的套接字保护)才覆盖系统保护与本机路由。
+
 ### DNS、接口与断网
 
 | 层面 | 填什么 | 怎么验证 |

@@ -137,7 +137,7 @@ export class EngineCheck {
       this.enter(system ? 'route' : 'echo');
       hilog.info(0, 'CoreProbe', 'extension.tun_started');
       if (system) {
-        await system.verify(client);
+        await system.verify(client, this.lease);
         this.enter('proxy');
         await system.checkTraffic(client);
       } else {

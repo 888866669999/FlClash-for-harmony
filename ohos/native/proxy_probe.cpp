@@ -151,11 +151,15 @@ int ProxyProbe::Prepare() {
     return ntohs(local.sin_port);
 }
 
-int ProxyProbe::CopySocket(int fd) {
+bool ProxyProbe::BindLoopback(int fd) {
     int kind = 0;
     socklen_t length = sizeof(kind);
-    if (fd < 0 || getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &length) != 0 || kind != SOCK_STREAM ||
-        !Bind(fd, INADDR_LOOPBACK)) return -1;
+    return fd >= 0 && getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &length) == 0 && kind == SOCK_STREAM &&
+           Bind(fd, INADDR_LOOPBACK);
+}
+
+int ProxyProbe::CopySocket(int fd) {
+    if (!BindLoopback(fd)) return -1;
     return fcntl(fd, F_DUPFD_CLOEXEC, 3);
 }
 

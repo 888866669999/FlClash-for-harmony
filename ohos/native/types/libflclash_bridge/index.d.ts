@@ -1,4 +1,12 @@
-export interface CoreSession {
+export interface ServiceProtection {
+  openSocketGuard(protect: (fd: number, done: (ok: boolean) => void) => void): void;
+  checkSocketBatch(): Promise<void>;
+  checkServiceProxy(): Promise<void>;
+  closeSocketGuard(): void;
+  socketGuardDrained(): boolean;
+}
+
+export interface CoreSession extends ServiceProtection {
   request(message: string): Promise<string>;
   prepareLoopback(): number;
   checkLoopback(): Promise<void>;
