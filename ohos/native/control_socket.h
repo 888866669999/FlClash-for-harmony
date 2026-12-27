@@ -14,10 +14,11 @@ public:
     std::string Read();
     bool Reply(const std::string& data);
     bool MarkPending();
-    bool ConfirmCleanup();
+    bool ConfirmCleanup(const std::string& result);
     void Close();
 
     static std::string Exchange(const std::string& filesDir, const std::string& data);
+    static std::string ReadResult(const std::string& filesDir);
     static bool Absent(const std::string& filesDir);
 
 private:
@@ -41,4 +42,5 @@ private:
     Clock::time_point peerDeadline_{};
     std::string socketPath_;
     std::string lockPath_;
+    std::string resultPath_;
 };

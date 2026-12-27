@@ -10,7 +10,7 @@ function setup(options = {}) {
   const listeners = new Map(), queue = [], frames = [], changes = [], stats = {
     starts: 0, stops: 0, opens: 0, closes: 0, observers: 0, runs: 0, releases: 0, checks: 0,
   };
-  let extension, socket, current, pending = false;
+  let extension, socket, current, receipt = '', pending = false;
   const bridge = {
     serviceLab: options.lab ?? true,
     listenControl(directory) {
@@ -20,7 +20,13 @@ function setup(options = {}) {
       stats.opens++;
       socket = {
         markPending() { pending = true; return !options.markFailure; },
-        confirmCleanup() { pending = !!options.clearFailure; return !pending; },
+        confirmCleanup(value) {
+          assert.equal(pending, true);
+          if (options.clearFailure) return false;
+          receipt = value;
+          pending = false;
+          return true;
+        },
         read() { current = queue.shift(); return current?.raw ?? ''; },
         reply(value) {
           const { raw, resolve } = current;
@@ -35,6 +41,11 @@ function setup(options = {}) {
         },
       };
       return socket;
+    },
+    async readControlResult(directory) {
+      assert.equal(directory, filesDir);
+      assert(!socket && !pending);
+      return options.receipt?.(receipt) ?? receipt;
     },
     async exchangeControl(directory, raw) {
       assert.equal(directory, filesDir);
@@ -184,6 +195,75 @@ test('two page reconnections and a new controller attach without restarting, the
   assert.equal(x.stats.stops, 1);
   assert.equal(x.ops().includes('Stop'), false);
   assert.equal(x.timers.size, 0);
+});
+
+test('a page missing the entire terminal window recovers the final count without replay or background polling', async () => {
+  const x = setup();
+  await x.start();
+  assert.deepEqual(x.changes.at(-1), ['ServiceRun', 1]);
+  x.ui.hide();
+  const frames = x.frames.length;
+  await x.advance(70000);
+  assert.equal(x.frames.length, frames);
+  assert.equal(x.stats.closes, 1);
+  x.ui.show();
+  await x.advance(0);
+  assert.deepEqual(x.changes.at(-1), ['ServiceComplete', 12]);
+  assert.deepEqual(x.ops().slice(frames), ['GetSnapshot']);
+  assert.equal(x.timers.size, 0);
+  x.ui.start();
+  await x.advance(150);
+  assert.deepEqual(x.changes.at(-1), ['ServiceRun', 1]);
+  assert.equal(x.stats.starts, 2);
+});
+
+for (const [name, receipt] of [
+  ['missing', () => ''], ['malformed', () => '{'], ['oversized', value => value.padEnd(1025)],
+  ['other instance', value => JSON.stringify({ ...JSON.parse(value), instance: randomUUID() })],
+  ['still running', value => JSON.stringify({ ...JSON.parse(value), phase: 'running' })],
+  ['older count', value => JSON.stringify({ ...JSON.parse(value), checks: 0 })],
+  ['wrong generation', value => JSON.stringify({ ...JSON.parse(value), generation: 2 })],
+]) {
+  test(`cleanup receipt cannot clear a lost link or rearm Start: ${name}`, async () => {
+    const x = setup({ receipt });
+    await x.start();
+    x.ui.hide();
+    await x.advance(66000);
+    x.ui.show();
+    await x.advance(3500);
+    x.ui.start();
+    assert.equal(x.state(), 'ServiceLost');
+    assert.equal(x.stats.starts, 1);
+    assert.equal(x.timers.size, 0);
+  });
+}
+
+test('a page detached immediately after Stop recovers the same count with no second Stop', async () => {
+  const x = setup();
+  await x.start();
+  await x.advance(5500);
+  x.ui.stop(); x.ui.hide();
+  await x.advance(6000);
+  assert.equal(x.stats.closes, 1);
+  x.ui.show();
+  await x.advance(0);
+  assert.deepEqual(x.changes.at(-1), ['ServiceComplete', 2]);
+  assert.equal(x.ops().filter(op => op === 'Stop').length, 1);
+  assert.equal(x.timers.size, 0);
+});
+
+test('a missed startup failure is not reported as success or inherited by a new controller', async () => {
+  const x = setup({ startupFailure: true });
+  await x.start();
+  x.ui.hide();
+  await x.advance(6000);
+  x.ui.show();
+  await x.advance(0);
+  assert.equal(x.state(), 'ServiceFailed');
+  x.ui.hide();
+  x.page();
+  await x.advance(0);
+  assert.equal(x.state(), 'Idle');
 });
 
 test('a lost Start response reconciles through Attach without replay, even after a detached stop', async () => {

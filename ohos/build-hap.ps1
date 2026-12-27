@@ -6,7 +6,6 @@ param(
 )
 
 $Abi = $Abi.ToLowerInvariant()
-if ($ServiceLab -and $Abi -ne 'x86_64') { throw 'ServiceLab is restricted to the x86_64 emulator.' }
 
 $ErrorActionPreference = 'Stop'
 if (!$Tools) { throw 'Pass -Tools <command-line-tools> or set HARMONY_CLI_HOME.' }

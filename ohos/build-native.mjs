@@ -12,7 +12,6 @@ const clangTarget = arch + '-linux-ohos';
 const machine = arch === 'aarch64' ? 'AArch64' : 'Advanced Micro Devices X86-64';
 const out = join(root, 'build', 'ohos', abi);
 const lab = process.env.FLCLASH_SERVICE_LAB === '1';
-if (lab && abi !== 'x86_64') throw new Error('ServiceLab requires x86_64.');
 const labSources = lab ? ['ohos/native/service_stream.cpp', 'ohos/native/control_socket.cpp',
   'ohos/native/control_bridge.cpp'] : [];
 const library = 'libconcord.so';
@@ -30,6 +29,13 @@ function readPin(file, pattern) {
 
 function checkElf(readelf, file, soname, dependencies, { exports = [], imports = [] }) {
   const bytes = readFileSync(file);
+  if (soname === bridge) {
+    for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream']) {
+      if (bytes.includes(method + '\0') !== lab) {
+        throw new Error('Unexpected ServiceLab variant for ' + abi + ': ' + method);
+      }
+    }
+  }
   for (const directory of [homedir(), resolve(root), resolve(process.env.OHOS_SDK_NATIVE)]) {
     if (bytes.includes(directory) || bytes.includes(directory.replaceAll('\\', '/'))) {
       throw new Error(soname + ' contains a local build path.');

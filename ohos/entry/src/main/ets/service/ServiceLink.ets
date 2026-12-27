@@ -1,6 +1,6 @@
 import { util } from '@kit.ArkTS';
 import bridge from 'libflclash_bridge.so';
-import { Operation, request, response } from './ControlProtocol';
+import { cleanupResult, Operation, request, response } from './ControlProtocol';
 import { Phase, TunnelSnapshot } from './TunnelSnapshot';
 
 export enum LinkState {
@@ -72,8 +72,13 @@ export class ServiceLink {
     const attach = this.failures > 0 || !this.snapshot;
     const current = await this.exchange(attach ? Operation.Attach : Operation.Snapshot);
     if (!current) {
-      const clean = this.snapshot && this.snapshot.phase === Phase.Idle && (this.snapshot.generation > 0 || this.sent);
-      if (!clean && (this.expected || this.snapshot || this.failures > 0)) {
+      if (this.snapshot) {
+        const idle = this.snapshot.phase === Phase.Idle && (this.snapshot.generation > 0 || this.sent);
+        if (!idle) {
+          const result: Promise<string> = bridge.readControlResult(this.directory);
+          this.snapshot = cleanupResult(await result, this.snapshot);
+        }
+      } else if (this.expected || this.failures > 0) {
         throw new Error('Extension no longer reachable');
       }
       this.closed = true;

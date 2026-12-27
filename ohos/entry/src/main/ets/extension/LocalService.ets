@@ -77,7 +77,9 @@ export class LocalService {
       clearTimeout(this.timer);
       this.coordinator.stop();
       try {
-        if (this.coordinator.settled && this.coordinator.snapshot().phase === Phase.Idle && !this.socket.confirmCleanup()) {
+        const state = this.coordinator.snapshot();
+        if (this.coordinator.settled && state.phase === Phase.Idle && state.generation === 1 &&
+          !this.socket.confirmCleanup(JSON.stringify(state))) {
           hilog.warn(0, 'CoreProbe', 'service.lock_pending');
         }
       } finally {

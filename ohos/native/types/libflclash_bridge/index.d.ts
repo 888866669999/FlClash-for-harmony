@@ -18,7 +18,7 @@ export interface ServiceStream {
 
 export interface LocalControl {
   markPending(): boolean;
-  confirmCleanup(): boolean;
+  confirmCleanup(result: string): boolean;
   read(): string;
   reply(frame: string): boolean;
   close(): void;
@@ -30,6 +30,7 @@ interface FlClashBridge {
   profile(filesDir: string, operation: string, expected: number, input: ArrayBuffer): Promise<string>;
   openServiceStream(receive: (frame: string) => void): ServiceStream;
   listenControl(filesDir: string): LocalControl;
+  readControlResult(filesDir: string): Promise<string>;
   exchangeControl(filesDir: string, frame: string): Promise<string>;
   readonly version: string;
   open(): CoreSession;

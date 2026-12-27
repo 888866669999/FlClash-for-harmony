@@ -3,6 +3,13 @@ import bridge from 'libflclash_bridge.so';
 import { coreProbe, ProbeState } from '../diagnostic/CoreProbe';
 import { brand, Destination, Workspace } from './Workspace';
 
+function probeInfo(): Resource {
+  if (!bridge.serviceLab) {
+    return $r('app.string.probe_info');
+  }
+  return bridge.emulatorBuild ? $r('app.string.service_info') : $r('app.string.service_device_info');
+}
+
 @ComponentV2
 export struct ProbeView {
   @Require @Param scroller: Scroller;
@@ -91,7 +98,8 @@ export struct ProbeView {
       case ProbeState.StopFailed:
         return $r('app.string.probe_stop_failed');
       default:
-        return bridge.serviceLab ? $r('app.string.service_warning') : $r('app.string.probe_warning');
+        return bridge.serviceLab && bridge.emulatorBuild ?
+          $r('app.string.service_warning') : $r('app.string.probe_warning');
     }
   }
 
@@ -117,7 +125,7 @@ export struct ProbeView {
       .fontSize(30)
       .fontWeight(FontWeight.Bold)
       .fontColor($r('app.color.primary_text'))
-    Text(bridge.serviceLab ? $r('app.string.service_info') : $r('app.string.probe_info'))
+    Text(probeInfo())
       .fontSize(16)
       .lineSpacing(LengthMetrics.vp(5))
       .fontColor($r('app.color.secondary_text'))

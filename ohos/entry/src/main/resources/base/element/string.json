@@ -93,6 +93,10 @@
       "value": "Could not confirm that the test tunnel closed. Check your connection in VPN settings before retrying."
     },
     {
+      "name": "service_device_info",
+      "value": "The 60-second test repeatedly exchanges local data over an app-only VPN. It continues if you leave this page. No check contacts the internet or reads your profiles."
+    },
+    {
       "name": "service_info",
       "value": "HarmonyOS emulators do not support VPNs. Use these developer checks to test failed starts, cancellation and timeouts, not tunnel traffic."
     },

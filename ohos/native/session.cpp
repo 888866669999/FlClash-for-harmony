@@ -361,6 +361,7 @@ napi_value Init(napi_env env, napi_value exports) {
 #if FLCLASH_SERVICE_LAB
         {"openServiceStream", nullptr, OpenServiceStream, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"listenControl", nullptr, ListenControl, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"readControlResult", nullptr, ReadControlResult, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"exchangeControl", nullptr, ExchangeControl, nullptr, nullptr, nullptr, napi_default, nullptr},
 #endif
     };

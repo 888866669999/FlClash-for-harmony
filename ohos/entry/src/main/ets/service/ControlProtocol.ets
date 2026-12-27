@@ -44,8 +44,26 @@ export function response(raw: string, id: string, instance: string, previous?: T
     throw new Error('Missing snapshot');
   }
   const data = JSON.parse(raw) as Response;
-  const state = data.state;
-  if (data.v !== 1 || data.id !== id || Object.keys(data).length !== 3 || !state || Object.keys(state).length !== 8 ||
+  if (data.v !== 1 || data.id !== id || Object.keys(data).length !== 3) {
+    throw new Error('Invalid response');
+  }
+  return validate(data.state, instance, previous);
+}
+
+export function cleanupResult(raw: string, previous: TunnelSnapshot): TunnelSnapshot {
+  if (!raw || raw.length > 1024 || previous.phase === Phase.Unknown) {
+    throw new Error('Missing cleanup result');
+  }
+  const state = validate(JSON.parse(raw) as TunnelSnapshot, previous.instance, previous);
+  if (state.phase !== Phase.Idle || state.generation !== 1 || state.seq <= previous.seq ||
+    (previous.phase === Phase.Stopping && (state.errorCode !== previous.errorCode || state.checks !== previous.checks))) {
+    throw new Error('Invalid cleanup result');
+  }
+  return state;
+}
+
+function validate(state: TunnelSnapshot, instance: string, previous?: TunnelSnapshot): TunnelSnapshot {
+  if (!state || Object.keys(state).length !== 8 ||
     !uuid(state.instance) || (instance !== '' && state.instance !== instance) || state.revision !== LOCAL_REVISION ||
     state.scope !== 'app-local' || !count(state.generation) || !count(state.seq) || !count(state.checks) ||
     !phases.includes(state.phase) || !faults.includes(state.errorCode) ||

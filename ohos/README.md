@@ -9,6 +9,7 @@
 | --- | --- | --- |
 | x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
 | ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
+| ARM64 `-ServiceLab` | 诊断及「测试本机隧道 60 秒」等实验入口 | MatePad 真机连续 10 轮，验证跨进程控制、重复收发、页面重建和回收。 |
 | x86_64 `-ServiceLab` | 诊断及「测试本机隧道 60 秒」等实验入口 | 仅用于复现启动无回应、取消与超时。独立测试包另验控制通道和进程内核心收发。 |
 
 构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
@@ -17,7 +18,7 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 已实现限时本机测试，60 秒持有仍待真机联调。R2 已实现离线草稿与单步恢复，尚未生成或应用受限配置。R3 验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 已实现离线草稿与单步恢复，尚未生成或应用受限配置。R3 验证受限出站。R4 提前完成了现有页面的窗口适配，完整客户端和上游同步演练待做。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -65,6 +66,7 @@ $env:RUSTUP_HOME = (Resolve-Path ../rustup-ohos).Path
 $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 .\ohos\build-hap.ps1 -Tools $cli
 .\ohos\build-hap.ps1 -Tools $cli -Abi x86_64
+.\ohos\build-hap.ps1 -Tools $cli -Abi arm64-v8a -ServiceLab
 .\ohos\build-hap.ps1 -Tools $cli -Abi x86_64 -ServiceLab
 ~~~
 
@@ -72,6 +74,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 | --- | --- |
 | `arm64-v8a`，默认 | `build/ohos/FlClash-Harmony-arm64-unsigned.hap` |
 | `x86_64` | `build/ohos/FlClash-Harmony-x86_64-unsigned.hap` |
+| `arm64-v8a -ServiceLab` | `build/ohos/FlClash-Harmony-arm64-service-lab-unsigned.hap` |
 | `x86_64 -ServiceLab` | `build/ohos/FlClash-Harmony-x86_64-service-lab-unsigned.hap` |
 
 1. [原生编译](build-native.mjs)读取 [Rust 版本](../concord/rust-toolchain.toml)和[客户端版本](../pubspec.yaml)，
@@ -79,7 +82,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
    只对本次 dev 构建的 `age` 和 `rust-embed` 禁用调试断言，让翻译随库嵌入，而不是运行时读取构建机文件。
 2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入。`build/ohos/<abi>/` 中的 `libconcord.so` 和
    `libflclash_bridge.so` 必须成对打包。Cargo 原始产物名为 `libconcord_ohos.so`，但 SONAME 是 `libconcord.so`。
-   去除符号不等于 Release 构建。
+   桥内的 4 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
 3. [资源准备](prepare.mjs)核对客户端版本，从 [声明版本](../lib/common/constant.dart)和[中英文 ARB](../arb/) 生成声明，
    复制图标及选定架构的库。生成文件不入库；换架构会移除 `entry/libs` 中另一架构的这两份库，不删除已输出的 HAP。
 4. ohpm 解析本地类型依赖，Hvigor 编译并打包 debug HAP，再执行 CodeLinter。脚本拒绝非空签名配置，校验包内版本、
@@ -183,11 +186,13 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 4. **怎样发现异常**：[监控客户端](entry/src/main/ets/extension/ServiceClient.ets)另开核心会话，分别处理 `engine.state`（初始额度 4）和
    `config.general`，核实事件序号并按批补额度。断流、丢批、异常状态或[原生队列](native/service_stream.cpp)超限（单帧 64 KiB、累计 32 帧或 1 MiB）均停止测试。
    [引擎](entry/src/main/ets/extension/EngineCheck.ets)依次回收 TUN、引擎和系统 VPN，并核对原路由。5 秒内清理未确认则标记 `cleanupUnknown`，禁止自动重启。
-5. **页面重建**：[ServiceLink](entry/src/main/ets/service/ServiceLink.ets)每秒取快照，脱离页面不等于停止。重连先 `Attach`，不重放 `Start`。
-   终态保留约 4 秒。已运行的服务须先确认 `idle`、再确认端点消失；单独失联不算停止成功。
-6. **未确认释放**：实验服务在引擎启动前向持锁的 `control.lock` 写入标记并同步，只有协调器结束且回到 `idle` 才清除。未确认时即便端点消失，非空锁也阻止重新绑定和判定服务不存在。实验版没有自动解锁路径，不能因此推断系统仍在转发。系统 `destroy` 失败则保留 VPN ID，允许所有者重试；并发释放共享同一次进行中的请求。
+5. **页面重建**：[ServiceLink](entry/src/main/ets/service/ServiceLink.ets)在页面可见时每秒取快照，离开不停止测试，返回不重发 `Start`。
+   初次连接或失联重试用 `Attach`，已有绑定用 `GetSnapshot`。扩展保留终态约 4 秒。通常 UI 先看到 `idle`，再确认端点消失且锁已释放。
+6. **错过终态**：启动引擎前，扩展向独占的 `control.lock` 写入标记并同步。仅当本次运行已结束且回到 `idle`，才把最终快照写入私有 `control.result`（`0600`，最多 1024 字节），同步成功后清除锁标记。回执不含票据、配置或节点信息。下一实例成功监听后清除旧回执。
+   已绑定但错过终态的 UI 可异步补读。读前读后均须确认无端点和待清理的锁，且回执与已知实例、代次一致，序号递增、计数不倒退。已观察到停止时，结果不得再改变计数或错误码。新控制器不继承旧结果。
+7. **未确认释放**：单独失联、回执不符或 `cleanupUnknown` 都不能算成功。非空锁即使在端点消失后也阻止重新绑定和判定服务不存在。实验版没有自动解锁路径，不能据此推断系统仍在转发。系统 `destroy` 失败则保留 VPN ID，允许所有者重试；并发释放共享同一次进行中的请求。
 
-### R1 验证记录（2026-12-27）
+### R1 早期验证：主机与模拟器（2026-12-27）
 
 | 环境 | 结果与限制 |
 | --- | --- |
@@ -199,11 +204,25 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 模拟器 shell 中独立程序的本地监听和套接字对发送曾返回 `EACCES`，应用沙箱没有复现。独立测试包不是仓库构建目标；
 它证明了该沙箱内的通信和引擎行为，**不证明 UI 与 VPN 扩展共享路径、UID 或可持续运行**。该轮实验没有使用真机、订阅或外网代理。
 
-### R1 的 60 秒持有：模拟器不支持系统 VPN，真机未测
+### 模拟器限制
 
 API 26 的 `canIUse` 返回真，但系统连接 `com.huawei.hmos.vpndialog` 失败（`2097152`），启动 Promise 在观察期内没有完成。详见[系统限制](research/network-and-references.md)。不能用普通应用沙箱、切换模拟器镜像或构建成功代替 VPN 验收。
 
-仅在允许使用且具备相应能力的设备和专门审核过的构建上，再核实授权、UI 与扩展通信、10 轮启停、持有期间至少 3 次复验、2 次页面重建、满 60 秒自动回收及中途停止。实验包目前只为 x86_64 构建。每轮核对系统路由、进程、资源残留；拒绝、撤权、调用进程退出、服务进程退出与复用分别记录。
+### R1 的 60 秒持有：MatePad 实机（2026-12-27）
+
+ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。只用应用内置测试对端，未使用订阅或外部节点。修复前曾在「本地配置」停留到扩展退出，再回诊断页时误报无法确认；下表只统计修复后同一 UI 进程的连续 10 轮。
+
+| 轮次 | 操作 | 实测结果 |
+| --- | --- | --- |
+| 1 | 启动后离开诊断页，停留到扩展退出后约 6 秒再返回 | 运行 60.011 秒，补读到 12 次通过，下一轮可正常启动。 |
+| 2 | 运行中两次进入「本地配置」并返回，再等待到期 | 两次返回计数从 1 到 4、从 4 到 7，同一扩展未重启。运行 60.008 秒，12 次通过。 |
+| 3–10 | 每次确认接口双向包数增长，再按「停止测试」 | 每轮 5 次通过。UI 进入清理状态至引擎确认原路由恢复为 339–480 ms。 |
+
+- **收发与退出**：10/10 轮，64 次 `proxy_protected` 与 64 次 `proxy_verified` 逐轮和 UI 最终计数相符。每轮仅一个独立扩展进程，依次确认 TUN、引擎停止，VPN 销毁、目标路由恢复和扩展销毁。进程列表未见扩展残留，10 轮扩展进程号均不同。
+- **系统侧核对**：运行时检查 `ifconfig -a`、`/proc/net/dev` 及 `/proc/net/route`。本机接口为 `multitun-vpn1`，不能只匹配 `^tun`。退出后接口及对应直连路由均消失；针对 `192.0.2.2` 的选路恢复由引擎另验，不把直连路由当作完整的系统策略路由表。
+- **计时口径**：取设备 HiLog 的 `vpn_verified` 至 `tun_stopped` 作为持有区间。10 轮从 `tun_stopped` 到 `vpn_restored` 为 257–416 ms，之后约 4 秒是终态观察期，不是隧道继续转发。以上不代表外网延迟或其他应用的断网时长。
+- **回归**：主机 Node 251/251、离线 Rust 28/28；ARM64 和 x86_64 的普通包、实验包均通过构建与检查。结束后同签恢复普通包，确认限时入口不存在，核心和系统隧道短检查各通过一次，无测试接口、路由或扩展进程残留。
+- **未测**：首次授权、拒绝、取消、撤权、强制结束进程、调用进程退出、扩展进程复用、后台长期持有和外网数据面。页面重建不等于调用进程重启，实测扩展自停不代表所有系统版本都保证退出。
 
 ## R1 之前的一次性诊断记录
 
@@ -259,7 +278,7 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
    不同输入法、辅助功能放大、明暗切换、重启后的声明状态及 120 Hz 拖窗帧耗时。未同意当前版本或未主动发起测试时，不应启动核心或触发 VPN 授权。
 2. 由设备使用者处理系统弹窗。按 [VPN 扩展指南](https://github.com/openharmony/docs/blob/master/zh-cn/application-dev/network/net-vpnExtension.md)
    补验首次允许、拒绝、取消、超时和撤权，核实停止后扩展实际退出。已授权连续检查的结果不能替代这些场景。
-3. 验证 UI 重建、扩展进程复用和回收行为。早期一次性实机检查只观察到扩展每次新建，不能据此假设系统总是新建进程。
+3. 补验调用进程退出、扩展进程复用和异常回收。一次性检查和限时实机验收都只观察到扩展每次新建，不能据此假设系统总是新建进程。
    持久连接时只允许扩展持有核心、平台回调和 VPN 连接。UI 重建只重连和读状态，不启动第二份核心。
 4. [嵌入契约](../concord/.agents/embedding.md)规定 `concord_start` 每进程只构造一次，失败也不在原进程重试。
    R1 使用自管控制通道。仅作后续方案对照：若采用核心现有 IPC，扩展监听权限 0600 的 Unix 套接字，UI 主动连接，

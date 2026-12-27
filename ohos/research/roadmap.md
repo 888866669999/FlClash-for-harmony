@@ -3,7 +3,7 @@
 调研快照：2026-12-26 · FlClash `3bd22c49` · Concord `75f4014f` · prism_ui `c661c804` · SDK API 26。
 本文保留 2026-12-26 的设计依据，R1–R4 是工作包编号，不改变上游版本号。当前进度以[工程验证记录](../README.md)为准，不能把下文的验收目标当作通过记录。
 
-- R1 已验证非 VPN 组件和启动失败路径。获准恢复真机测试后，在 MatePad 上复测了普通包的一次性核心与系统隧道检查；这不覆盖实验包的 60 秒持有。
+- R1 在已获 VPN 授权的 MatePad 上已跑通普通包的一次性检查和 ARM64 实验包的 10 轮限时本机隧道，包括主动停止、满 60 秒回收及错过终态后的页面恢复。首次授权、撤权和进程异常退出等仍待实测。
 - R2 已有离线草稿，受限派生、核心应用及 R3 出站仍未完成。窗口测试只用合成配置，不依赖真实订阅或远端节点。
 - R4 提前实现了现有 ArkUI 页面的[三端窗口适配](../README.md#手机平板与-pc-的窗口适配)，用 MatePad 真机和手机、PC 模拟器验证。服务状态、代理组和上游同步演练仍按后文单独验收。
 
@@ -36,7 +36,7 @@
 
 ## R1 · 让“连接”和“检查”成为两件事
 
-**R1 实装与设计的差异**：实验包使用[自管 NDK 套接字](../native/control_socket.cpp)（`AF_UNIX / SOCK_SEQPACKET`），不使用 ArkTS LocalSocket 或通用核心监听器。[控制协议](../entry/src/main/ets/service/ControlProtocol.ets)每个扩展实例仅允许一次 `Start`，固定 `local-v1`，不接收外部配置、路径或版本选择。UI 通过定时全量快照重连；[第二个核心会话](../entry/src/main/ets/extension/ServiceClient.ets)在持有期间监听引擎状态。模拟器普通应用父子进程测试已通过，UI 与 VPN 扩展互通仍待验。
+**R1 实装与设计的差异**：实验包使用[自管 NDK 套接字](../native/control_socket.cpp)（`AF_UNIX / SOCK_SEQPACKET`），不使用 ArkTS LocalSocket 或通用核心监听器。[控制协议](../entry/src/main/ets/service/ControlProtocol.ets)每个扩展实例仅允许一次 `Start`，固定 `local-v1`，不接收外部配置、路径或版本选择。UI 通过定时全量快照重连；[第二个核心会话](../entry/src/main/ets/extension/ServiceClient.ets)在持有期间监听引擎状态。模拟器验证了普通应用父子进程交换；MatePad 实机另验证了 UI 与 VPN 扩展通信。错过终态的已绑定控制器可在确认端点和锁已释放后核对私有清理回执，不凭失联推断成功。
 
 以下为原设计和验收条件，文件路径相对 `ohos/entry/src/main/ets/`。完整产品的多轮启动与增量状态不等同于本版实验入口。
 

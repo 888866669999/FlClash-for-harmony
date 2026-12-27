@@ -26,6 +26,7 @@ using Deadline = Clock::time_point;
 
 constexpr char kSocketName[] = "control.sock";
 constexpr char kLockName[] = "control.lock";
+constexpr char kResultName[] = "control.result";
 constexpr size_t kMaxData = 1024;
 constexpr auto kExchangeTimeout = std::chrono::milliseconds(1500);
 constexpr auto kRequestHold = std::chrono::milliseconds(1000);
@@ -70,6 +71,7 @@ private:
 struct Paths {
     std::string socket;
     std::string lock;
+    std::string result;
 };
 
 bool ValidDirectoryPath(const std::string& path) {
@@ -96,6 +98,7 @@ bool BuildPaths(const std::string& filesDir, Paths& paths) {
     if (socket.size() + 1 > kSunPathSize) return false;
     paths.socket = std::move(socket);
     paths.lock = filesDir + "/" + kLockName;
+    paths.result = filesDir + "/" + kResultName;
     return true;
 }
 
@@ -388,8 +391,10 @@ bool ControlSocket::Listen(const std::string& filesDir) {
     }
     if (listen(ownedSocket.Get(), kBacklog) != 0) return false;
 
+    if (unlink(paths.result.c_str()) != 0 && errno != ENOENT) return false;
     socketPath_ = paths.socket;
     lockPath_ = paths.lock;
+    resultPath_ = paths.result;
     socketDev_ = current.st_dev;
     socketIno_ = current.st_ino;
     lockDev_ = lockDevice;
@@ -467,8 +472,27 @@ bool ControlSocket::MarkPending() {
     return lock_ >= 0 && pwrite(lock_, "1", 1, 0) == 1 && fsync(lock_) == 0;
 }
 
-bool ControlSocket::ConfirmCleanup() {
-    return lock_ >= 0 && ftruncate(lock_, 0) == 0;
+bool ControlSocket::ConfirmCleanup(const std::string& result) {
+    if (lock_ < 0 || !ValidPayload(result)) return false;
+    UniqueFd fd(open(resultPath_.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, kPrivateMode));
+    if (fd.Get() < 0 || write(fd.Get(), result.data(), result.size()) != static_cast<ssize_t>(result.size()) ||
+        fsync(fd.Get()) != 0) return false;
+    return ftruncate(lock_, 0) == 0;
+}
+
+std::string ControlSocket::ReadResult(const std::string& filesDir) {
+    Paths paths;
+    if (!BuildPaths(filesDir, paths) || !Absent(filesDir)) return {};
+    UniqueFd fd(open(paths.result.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    struct stat info{};
+    if (fd.Get() < 0 || fstat(fd.Get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid() ||
+        (info.st_mode & kModeMask) != kPrivateMode || info.st_nlink != 1 || info.st_size <= 0 ||
+        info.st_size > static_cast<off_t>(kMaxData)) return {};
+    std::string result(static_cast<size_t>(info.st_size), '\0');
+    if (read(fd.Get(), result.data(), result.size()) != info.st_size || !ValidPayload(result) || !Absent(filesDir)) {
+        return {};
+    }
+    return result;
 }
 
 void ControlSocket::Close() {
@@ -495,6 +519,7 @@ void ControlSocket::Close() {
     }
     socketPath_.clear();
     lockPath_.clear();
+    resultPath_.clear();
     socketDev_ = 0;
     socketIno_ = 0;
     lockDev_ = 0;

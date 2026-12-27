@@ -83,3 +83,25 @@ test('snapshots reject unknown fields, cross-instance replies and regressing or 
   }
   for (const diff of [{ id: randomUUID() }, { v: 0 }, { extra: true }]) assert.throws(() => read({ ...original, ...diff }));
 });
+
+test('a cleanup result cannot replace the checks or fault observed at Stop', async () => {
+  const x = setup();
+  x.send('Start', 0, x.ticket);
+  const stopping = x.send('Stop', 1);
+  await x.advance(0);
+  const idle = x.coordinator.snapshot();
+  const read = diff => x.cleanupResult(JSON.stringify({ ...idle, ...diff }), stopping);
+  assert.deepEqual(read({}), idle);
+  for (const diff of [{ checks: stopping.checks + 1 }, { errorCode: 'check' }, { seq: stopping.seq }, { ticket: x.ticket }]) {
+    assert.throws(() => read(diff));
+  }
+});
+
+test('an uncertain release stays uncertain even with a newer idle result for that instance', async () => {
+  const x = setup();
+  x.send('Start', 0, x.ticket);
+  const stopping = x.send('Stop', 1);
+  await x.advance(0);
+  const unknown = { ...stopping, phase: 'cleanupUnknown', errorCode: 'cleanup' };
+  assert.throws(() => x.cleanupResult(JSON.stringify(x.coordinator.snapshot()), unknown));
+});

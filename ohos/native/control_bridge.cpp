@@ -51,21 +51,21 @@ napi_value Read(napi_env env, napi_callback_info info) try {
     return Fail(env);
 }
 
-napi_value Reply(napi_env env, napi_callback_info info) try {
+template<bool (ControlSocket::*Action)(const std::string&)>
+napi_value Submit(napi_env env, napi_callback_info info) try {
     napi_value argument, value;
     auto* socket = Receiver(env, info, &argument);
-    std::string reply;
-    if (!socket || !String(env, argument, reply)) return Fail(env);
-    return napi_get_boolean(env, socket->Reply(reply), &value) == napi_ok ? value : Fail(env);
+    std::string payload;
+    if (!socket || !String(env, argument, payload)) return Fail(env);
+    return napi_get_boolean(env, (socket->*Action)(payload), &value) == napi_ok ? value : Fail(env);
 } catch (...) {
     return Fail(env);
 }
 
-template<bool (ControlSocket::*Action)()>
-napi_value UpdateLock(napi_env env, napi_callback_info info) {
+napi_value MarkPending(napi_env env, napi_callback_info info) {
     auto* socket = Receiver(env, info);
     napi_value value;
-    if (!socket || napi_get_boolean(env, (socket->*Action)(), &value) != napi_ok) return Fail(env);
+    if (!socket || napi_get_boolean(env, socket->MarkPending(), &value) != napi_ok) return Fail(env);
     return value;
 }
 
@@ -91,8 +91,12 @@ struct Exchange {
 void Execute(napi_env, void* data) noexcept try {
     auto& work = *static_cast<Exchange*>(data);
     if (!Prepare(work.directory)) return;
-    work.response = ControlSocket::Absent(work.directory) ? "absent" :
-        ControlSocket::Exchange(work.directory, work.request);
+    if (work.request.empty()) {
+        work.response = ControlSocket::ReadResult(work.directory);
+    } else {
+        work.response = ControlSocket::Absent(work.directory) ? "absent" :
+            ControlSocket::Exchange(work.directory, work.request);
+    }
 } catch (...) {
     static_cast<Exchange*>(data)->response.clear();
 }
@@ -118,9 +122,9 @@ napi_value ListenControl(napi_env env, napi_callback_info info) try {
     std::string path;
     const napi_property_descriptor methods[] = {
         {"read", nullptr, Read, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"reply", nullptr, Reply, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"markPending", nullptr, UpdateLock<&ControlSocket::MarkPending>, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"confirmCleanup", nullptr, UpdateLock<&ControlSocket::ConfirmCleanup>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"reply", nullptr, Submit<&ControlSocket::Reply>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"markPending", nullptr, MarkPending, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"confirmCleanup", nullptr, Submit<&ControlSocket::ConfirmCleanup>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     auto socket = std::make_unique<ControlSocket>();
@@ -135,12 +139,13 @@ napi_value ListenControl(napi_env env, napi_callback_info info) try {
     return Fail(env);
 }
 
-napi_value ExchangeControl(napi_env env, napi_callback_info info) try {
+namespace {
+napi_value Schedule(napi_env env, napi_callback_info info, size_t expected) try {
     size_t count = 2;
     napi_value args[2], name, promise;
     auto work = std::make_unique<Exchange>();
-    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 2 ||
-        !String(env, args[0], work->directory) || !String(env, args[1], work->request) ||
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != expected ||
+        !String(env, args[0], work->directory) || (count == 2 && !String(env, args[1], work->request)) ||
         napi_create_string_utf8(env, "FlClash.control", NAPI_AUTO_LENGTH, &name) != napi_ok ||
         napi_create_promise(env, &work->deferred, &promise) != napi_ok) return Fail(env);
     if (napi_create_async_work(env, nullptr, name, Execute, Complete, work.get(), &work->task) != napi_ok ||
@@ -152,4 +157,13 @@ napi_value ExchangeControl(napi_env env, napi_callback_info info) try {
     return promise;
 } catch (...) {
     return Fail(env);
+}
+}  // namespace
+
+napi_value ExchangeControl(napi_env env, napi_callback_info info) {
+    return Schedule(env, info, 2);
+}
+
+napi_value ReadControlResult(napi_env env, napi_callback_info info) {
+    return Schedule(env, info, 1);
 }

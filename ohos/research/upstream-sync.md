@@ -155,11 +155,13 @@ if ($LASTEXITCODE) { throw 'offline profile checks failed' }
 if ($LASTEXITCODE) { throw 'arm64 build failed' }
 & ./ohos/build-hap.ps1 -Tools $cli -Abi x86_64
 if ($LASTEXITCODE) { throw 'x86_64 build failed' }
+& ./ohos/build-hap.ps1 -Tools $cli -Abi arm64-v8a -ServiceLab
+if ($LASTEXITCODE) { throw 'arm64 service lab build failed' }
 & ./ohos/build-hap.ps1 -Tools $cli -Abi x86_64 -ServiceLab
 if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 ```
 
-5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，和 `libflclash_bridge.so` 配对。现检 8 个导出：`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。[build-hap.ps1](../build-hap.ps1) 当前只接受 `INTERNET` 和规定库；需要 `GET_NETWORK_INFO` 或 Flutter HAR 时为产品/实验新增独立预期清单，不能取消检查。debug 去符号不等于正式 Release。
+5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，和 `libflclash_bridge.so` 配对。现检 8 个导出：`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对实验包的桥含 `listenControl`、`exchangeControl`、`readControlResult`、`openServiceStream` 四个方法名，普通包均不含。[build-hap.ps1](../build-hap.ps1) 当前只接受 `INTERNET` 和规定库；需要 `GET_NETWORK_INFO` 或 Flutter HAR 时为产品/实验新增独立预期清单，不能取消检查。debug 去符号不等于正式 Release。
 6. **系统行为**：模拟器按[路线](roadmap.md)测试支持的项目，其余保留未测。真实授权、路由、物理网络、后台、帧率与功耗另经许可验证。`bash tool/check_changed.sh` 按实际范围运行；合入 `main` 前必须本地 `dart run tool/test.dart` 跑全套，记录未通过/未运行项。
 
 ## 4. 回退与长期节奏
