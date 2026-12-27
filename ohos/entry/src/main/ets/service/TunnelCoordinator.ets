@@ -23,7 +23,7 @@ export class TunnelCoordinator {
   private wanted: boolean = false;
   private timer: number = -1;
   private wake?: () => void;
-  private cancel?: () => void;
+  private cancellations: Array<() => void> = [];
   private deadline: number = 0;
 
   constructor(instance: string, run: (lease: Lease) => Promise<void>, now: () => number) {
@@ -86,10 +86,8 @@ export class TunnelCoordinator {
       onStop: (cancel: () => void): void => {
         if (!this.live(generation)) {
           cancel();
-        } else if (this.cancel) {
-          throw new Error('Stop handler already attached');
         } else {
-          this.cancel = cancel;
+          this.cancellations.push(cancel);
         }
       },
       hold: (check: () => Promise<void>): Promise<void> => this.hold(generation, check),
@@ -156,10 +154,16 @@ export class TunnelCoordinator {
   }
 
   private interrupt(): void {
-    const cancel = this.cancel;
-    this.cancel = undefined;
+    const callbacks = this.cancellations;
+    this.cancellations = [];
     this.wake?.();
-    cancel?.();
+    for (const cancel of callbacks) {
+      try {
+        cancel();
+      } catch {
+        this.unknown(this.generation);
+      }
+    }
   }
 
   private unknown(generation: number): void {

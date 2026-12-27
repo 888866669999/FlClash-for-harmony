@@ -7,6 +7,7 @@ const version = 'test-version';
 const requiredMethods = [
   'core.init', 'config.validate', 'config.apply', 'config.general', 'rule.list',
   'core.stats', 'engine.state', 'engine.start', 'tun.start', 'tun.stop', 'engine.stop',
+  'network.update',
 ];
 
 function hello(overrides = {}) {
@@ -149,6 +150,7 @@ test('real validateHello and initial health checks reject before subscribing', a
     hello({ protocol: 2 }),
     hello({ platform: { os: 'ohos', privileged: false, capabilities: ['host.protect'] } }),
     hello({ methods: requiredMethods.filter(method => method !== 'engine.state') }),
+    hello({ methods: requiredMethods.filter(method => method !== 'network.update') }),
     hello({ engine: { state: 'stopped' } }),
     hello({ engine: { state: 'running', faults: ['service'] } }),
   ];
@@ -158,6 +160,7 @@ test('real validateHello and initial health checks reject before subscribing', a
     await flush();
     h.reply(1, reply);
     await flush();
+    assert.deepEqual(h.sent.map(frame => frame.method), ['core.hello']);
     const done = await result;
     assert.equal(done.ok, false);
     assert.match(done.error.message, /Could not establish engine monitor/);
@@ -429,3 +432,73 @@ test('close while RPCs are pending rejects watch and ignores late replies', asyn
   assert.deepEqual(h.failures, []);
   assert.equal(h.closed, 1);
 });
+
+test('network updates require a live subscription with a validated snapshot', async () => {
+  const h = setup();
+  const blocked = async () => {
+    const count = h.sent.length;
+    await assert.rejects(h.client.updateNetwork([], false), /not ready/);
+    assert.equal(h.sent.length, count);
+  };
+  await blocked();
+  const watch = await begin(h);
+  await blocked();
+  assert((await complete(h, watch)).ok);
+  h.client.close();
+  await blocked();
+  assert.deepEqual(h.failures, []);
+  assert.equal(h.x.timers.size, 0);
+});
+
+test('network.update correlates by ID alongside engine.state batches and accepts only empty ACKs', async () => {
+  const h = setup();
+  await establish(h);
+  const servers = ['192.0.2.53:53', '[2001:db8::53]:53'];
+  const first = h.client.updateNetwork(servers, false);
+  const second = h.client.updateNetwork([], true);
+  assert.deepEqual(h.sent.slice(3), [
+    { jsonrpc: '2.0', id: 4, method: 'network.update', params: { dnsServers: servers, interfaceChanged: false } },
+    { jsonrpc: '2.0', id: 5, method: 'network.update', params: { dnsServers: [], interfaceChanged: true } },
+  ]);
+  h.event({ sub: 7, seq: 1, data: [status()] });
+  assert.deepEqual(h.sent.at(-1), { jsonrpc: '2.0', method: '$/credit', params: { sub: 7, n: 1 } });
+  h.reply(5, {});
+  assert.equal(await second, undefined);
+  assert.equal(h.x.timers.size, 1);
+  h.reply(4, {});
+  assert.equal(await first, undefined);
+  h.event({ sub: 7, seq: 2, data: [status()] });
+  assert.deepEqual(h.failures, []);
+  assert.equal(h.x.timers.size, 0);
+  h.client.close();
+});
+
+for (const mode of ['invalid', 'error', 'refuse', 'throw', 'timeout', 'stop']) {
+  test(`network.update ${mode} closes the stream once and rejects pending calls without retry`, async () => {
+    const h = setup();
+    await establish(h);
+    h.setSend(frame => {
+      if (frame.method !== 'network.update' || frame.id !== 5) return true;
+      if (mode === 'throw') throw new Error('send failed');
+      return mode !== 'refuse';
+    });
+    const first = outcome(h.client.updateNetwork(['192.0.2.53:53'], false));
+    const second = outcome(h.client.updateNetwork([], true));
+    if (mode === 'invalid') h.reply(5, { accepted: true });
+    if (mode === 'error') h.error(5);
+    if (mode === 'stop') h.client.close();
+    if (mode === 'timeout') {
+      await h.x.advance(2999);
+      assert.equal(h.closed, 0);
+      await h.x.advance(1);
+    }
+    assert(!(await first).ok && !(await second).ok);
+    h.reply(4, {});
+    h.reply(5, {});
+    h.event({ sub: 7, seq: 1, data: [status()] });
+    assert.deepEqual(h.failures, mode === 'stop' ? [] : ['failed']);
+    assert.deepEqual([h.closed, h.x.timers.size], [1, 0]);
+    assert.deepEqual(h.sent.map(frame => frame.method).slice(3), ['network.update', 'network.update', '$/cancel']);
+    assert.deepEqual(h.sent.at(-1).params, { id: 2 });
+  });
+}

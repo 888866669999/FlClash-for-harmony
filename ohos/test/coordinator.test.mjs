@@ -107,3 +107,22 @@ test('failure and in-flight stop never count a late exchange or start another on
     assert.deepEqual([calls, closed, snapshot().checks, snapshot().errorCode], [1, true, 1, stop ? 'none' : 'check']);
   }
 });
+
+test('stop notifies every resource once, including after a throwing handler and stale registration', async () => {
+  const seen = [];
+  let owner;
+  const x = setup(async lease => {
+    owner = lease;
+    lease.onStop(() => seen.push('guard'));
+    lease.onStop(() => { seen.push('stream'); throw new Error('unknown'); });
+    lease.onStop(() => seen.push('network'));
+    await hold(lease);
+  });
+  x.service.start();
+  x.service.stop();
+  x.service.stop();
+  owner.onStop(() => seen.push('late'));
+  assert.deepEqual(seen, ['guard', 'stream', 'network', 'late']);
+  await x.advance(6000);
+  assert.deepEqual([x.snapshot().phase, x.timers.size], ['cleanupUnknown', 0]);
+});

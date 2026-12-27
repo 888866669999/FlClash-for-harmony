@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
 | ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
-| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 R1 的 10 轮限时隧道，另验 [R3 并发保护](#r3-限时服务的套接字保护)；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
+| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 R1 的 10 轮限时隧道，另验 [R3 并发保护](#r3-限时服务的套接字保护)和[默认网络监听](#r3-默认网络监听)；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
 | x86_64 `-ServiceLab` | 同上 | 验证窗口布局、启动无回应、取消与超时。独立沙箱另验[EL4 下丢回执与重开恢复](research/profile-storage.md#el4-运行目录与丢回执)。 |
 
 构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
@@ -18,7 +18,7 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 已验证限时服务的并发套接字保护，尚未验证远端代理出站。R4 提前完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 已验证限时服务的并发套接字保护与默认网络上报，尚未验证实际 DNS 解析或远端代理出站。R4 提前完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -82,11 +82,11 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
    只对本次 dev 构建的 `age` 和 `rust-embed` 禁用调试断言，让翻译随库嵌入，而不是运行时读取构建机文件。
 2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入，包括 `libasset_ndk.z.so` 和 5 个 `OH_Asset_*` 符号。`build/ohos/<abi>/` 中的 `libconcord.so` 和
    `libflclash_bridge.so` 必须成对打包。Cargo 原始产物名为 `libconcord_ohos.so`，但 SONAME 是 `libconcord.so`。
-   桥内的 10 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
+   桥内的 11 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
 3. [资源准备](prepare.mjs)核对客户端版本，从 [声明版本](../lib/common/constant.dart)和[中英文 ARB](../arb/) 生成声明，
-   复制图标及选定架构的库。生成文件不入库；换架构会移除 `entry/libs` 中另一架构的这两份库，不删除已输出的 HAP。
+   复制图标及选定架构的库。按变体生成 `extension/ServiceNetwork.ets`，普通包只导出拒绝启动的实现。生成文件不入库；换架构会移除 `entry/libs` 中另一架构的这两份库，不删除已输出的 HAP。
 4. ohpm 解析本地类型依赖，Hvigor 编译并打包 debug HAP，再执行 CodeLinter。脚本拒绝非空签名配置，校验包内版本、
-   [入口、扩展和权限](entry/src/main/module.json5)、资源、两份库的路径和 SHA-256。另对照 `pack.info` 和 `module.json` 的设备类型，
+   [入口、扩展和权限](entry/src/main/module.json5)、资源、两份库的路径和 SHA-256。普通包仅声明 `INTERNET`，实验包的[构建插件](entry/hvigorfile.ts)另加 `GET_NETWORK_INFO`。逐包检查权限全集及 `ets/modules.abc` 的监听事件和上报标记。另对照 `pack.info` 和 `module.json` 的设备类型，
    检查窗口模式、最小尺寸、旋转、挖孔避让和[跟随系统字号](AppScope/resources/base/profile/configuration.json)，全部通过后复制产物并打印摘要。
 
 [上游构建计划](../concord/crates/tsnet/build_plan.rs)排除了 OHOS 目标的 Tailscale 库。当前也不提供按 UID 识别进程、
@@ -183,7 +183,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 | 手机模拟器 · 独立无权限沙箱 | 两份沙箱包的桥和核心均与 x86_64 实验包逐字节一致。在同一进程执行合成草稿准备、扩展事务和事后复核。冷启动从无记录到 `good=A`；下一轮真实核心已接受 B，在交给事务前丢弃成功回执，得到失败且 `good=A, pending=B`。保留数据覆盖重开后先恢复 A，再通过完整回退，最终 `good=A, pending=空`。这是回执故障注入，不是断电、进程强杀或模拟器 VPN 成功。 |
 | 手机、PC 模拟器 · 交付前布局基线 | 手机竖横屏往返；PC 从 2090 × 1394 拖至 1366 × 1000 单列、1368 × 1000 双列、2050 × 723 矮窗和 608 × 456 最小窗。修正状态提示被裁切后，最小窗用两次 Page Down 或触控滑动均能点击实验按钮、看到完整等待提示及取消按钮。取消后系统未回应，提示完整，重复启动禁用。 |
 
-主机回归：Node 320/320、Rust 默认及全特性各 42/42、Clippy 无警告；Flutter 静态分析和 9 项本地化相关测试通过。[双进程测试](profile/src/journal_tests.rs)验证了持锁时拒绝并发换稿、子进程未关闭事务即退出后释放两把锁、重开后先恢复 A；另测删除重建、同修订不同请求、损坏文件和[过期回执](test/probe.test.mjs)。沙箱故障注入不包含在主机回归中。ARM64、x86_64 普通包及实验包均通过构建与 ArkTS 检查。逐包检查原生桥：只有实验包包含五个实验接口、`profile-handoff` 和 `profile-trial` 目录名，声明权限与同架构普通包一致。
+主机回归：Node 320/320、Rust 默认及全特性各 42/42、Clippy 无警告；Flutter 静态分析和 9 项本地化相关测试通过。[双进程测试](profile/src/journal_tests.rs)验证了持锁时拒绝并发换稿、子进程未关闭事务即退出后释放两把锁、重开后先恢复 A；另测删除重建、同修订不同请求、损坏文件和[过期回执](test/probe.test.mjs)。沙箱故障注入不包含在主机回归中。ARM64、x86_64 普通包及实验包均通过构建与 ArkTS 检查。逐包检查原生桥：只有实验包包含五个实验接口、`profile-handoff` 和 `profile-trial` 目录名，当时的声明权限与同架构普通包一致。
 
 ## ARM64 普通包与实验包的一次性检查
 
@@ -291,6 +291,13 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 - 停止立即拒绝新请求并唤醒等待线程。拆除 TUN 和引擎后，最多异步等约 2 秒确认核心已释放回调、线程安全函数已终结且所有副本已归还。排空失败仍尝试销毁系统 VPN，清理未确认时不能自动再启动。
 - MatePad：连续 4 轮，3 次主动停止、1 次满 60 秒自动停止。128 个 UDP 原件通过选路检查；各轮分别完成 4、3、12、6 次**串行** TCP 回显。每轮均观察到保护队列排空、系统 VPN 销毁、原路由恢复、测试接口和扩展进程退出。随后覆盖恢复普通包，复查一次性系统诊断。未验证远端中继、DNS 解析或并发 TCP 吞吐量。
 
+## R3 默认网络监听
+
+- 在限时实验进入运行态前，[网络监听](entry/src/main/ets/extension/NetworkMonitor.ets)先注册再读取[非 VPN 默认网络](entry/src/main/ets/extension/NetworkSnapshot.ets)，经同一[监控流](entry/src/main/ets/extension/ServiceClient.ets)向核心发送 `network.update`。初次更新必须收到空对象回执。监听止于本次隧道，不申请切网，不将网络标识、接口或 DNS 地址写入诊断日志。
+- 事件合并、网络切换与[无法确认的读数](research/network-and-references.md#dns接口与断网)按不同情形处理。停止时立即废弃在途读取，等待监听注销后再拆 TUN。注销超过 1.5 秒或失败时仍回收隧道，但标记清理未确认，不能自动重启。
+- MatePad 默认网络保持不变，连续 4 轮分别通过 3、3、12、6 次本机回显，其中第 3 轮满 60 秒自动停止。每轮各一次注册、上报回执和注销，注销均先于 `tun.stop`，测试接口、路由和扩展进程均已退出。实验未设置系统 VPN DNS 或 TUN DNS，未发外部解析请求；切网、断网恢复及解析结果未做真机验收。
+- 恢复同签普通包后，首次一次性系统检查在 TCP 收发前后出现 `rxDropped` 增长，判为失败；同包再做 4 次均通过。5 轮没有网络监听事件，结束后未见测试路由、接口或扩展进程残留。该计数是[多类丢包之和](../concord/crates/tun/src/stack/stats.rs)，不能由一次差量判定来源，未放宽检查。
+
 ## R1 之前的一次性诊断记录
 
 | 检查 | 结果 |
@@ -328,7 +335,7 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。R3 覆盖[平台宿主的并发、超时和停止](test/platform-host.test.mjs)。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。R3 覆盖[平台宿主的并发、超时和停止](test/platform-host.test.mjs)以及[默认网络事件、过期读取和注销](test/network-monitor.test.mjs)。
 另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell

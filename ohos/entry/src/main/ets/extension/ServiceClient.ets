@@ -40,6 +40,11 @@ interface Credit {
   n: number;
 }
 
+interface NetworkUpdate {
+  dnsServers: string[];
+  interfaceChanged: boolean;
+}
+
 interface Subscribe {
   credit: number;
 }
@@ -80,7 +85,7 @@ export class ServiceClient {
       throw new Error('Monitor already used');
     }
     try {
-      const hello = validateHello(await this.call('core.hello', helloParams()));
+      const hello = validateHello(await this.call('core.hello', helloParams()), ['network.update']);
       if (!running(hello)) {
         throw new Error('Not running');
       }
@@ -102,6 +107,18 @@ export class ServiceClient {
     } catch {
       this.fail();
       throw new Error('Could not establish engine monitor');
+    }
+  }
+
+  async updateNetwork(dnsServers: string[], interfaceChanged: boolean): Promise<void> {
+    if (!this.sub || this.closed) {
+      throw new Error('Monitor not ready');
+    }
+    const params: NetworkUpdate = { dnsServers, interfaceChanged };
+    const reply = await this.call('network.update', params);
+    if (Object.keys(reply).length !== 0) {
+      this.fail();
+      throw new Error('Unexpected network reply');
     }
   }
 

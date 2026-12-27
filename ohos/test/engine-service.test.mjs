@@ -12,6 +12,7 @@ const rules = [
 
 function setup(options = {}) {
   const events = [], requests = [], logs = [], files = [], sessions = [], tunnels = [], monitors = [];
+  const networks = [];
   const failed = new Set(options.fail ?? []);
   let state = 'created', route = 'original', owned = 0, peak = 0;
 
@@ -147,6 +148,7 @@ function setup(options = {}) {
     async watch() {
       this.watchCalls++;
       events.push('monitor.watch');
+      if (options.onWatch) await options.onWatch(this);
       if (options.watchFail) {
         this.fail();
         throw new Error('monitor failed');
@@ -162,6 +164,40 @@ function setup(options = {}) {
       this.closed = true;
       this.closeCalls++;
       events.push('monitor.close');
+      if (options.onMonitorClose) options.onMonitorClose(this);
+    }
+  }
+
+  class NetworkMonitor {
+    constructor(monitor, lease) {
+      assert.equal(monitor, monitors.at(-1));
+      assert.equal(monitor.watchCalls, 1);
+      assert.equal(typeof lease.onStop, 'function');
+      assert(lease.active());
+      this.monitor = monitor;
+      this.lease = lease;
+      this.closed = false;
+      this.startCalls = 0;
+      this.closeCalls = 0;
+      networks.push(this);
+      events.push('network.open');
+    }
+    async start() {
+      this.startCalls++;
+      events.push('network.start');
+      if (options.onNetworkStart) await options.onNetworkStart(this);
+      if (options.networkStartFail || !this.lease.active()) {
+        throw new Error('Could not start network monitor');
+      }
+    }
+    async close() {
+      this.closeCalls++;
+      if (this.closed) return;
+      this.closed = true;
+      assert.equal(this.lease.active(), false);
+      events.push('network.close');
+      if (options.onNetworkClose) await options.onNetworkClose(this);
+      if (options.networkCloseFail) throw new Error('network close failed');
     }
   }
 
@@ -174,6 +210,7 @@ function setup(options = {}) {
       },
     },
     './CoreClient': { CoreClient },
+    './ServiceNetwork': { NetworkMonitor },
     './ServiceClient': { ServiceClient },
     './SystemTunnel': { SystemTunnel },
   };
@@ -188,7 +225,7 @@ function setup(options = {}) {
   }, x.now);
 
   return {
-    ...x, service, events, requests, logs, files, sessions, tunnels, monitors,
+    ...x, service, events, requests, logs, files, sessions, tunnels, monitors, networks,
     snapshot: () => service.snapshot(), route: () => route, owned: () => owned, peak: () => peak,
   };
 }
@@ -202,6 +239,7 @@ test('service check runs the first check, rechecks serially, then stops once in 
     'core.open', 'core.hello', 'proxy.prepare', 'core.init', 'config.validate', 'config.apply',
     'config.general', 'rule.list', 'engine.state', 'engine.start', 'engine.state', 'vpn.create',
     'tun.adopt', 'tun.start', 'vpn.verify', 'vpn.traffic', 'engine.state', 'monitor.open', 'monitor.watch',
+    'network.open', 'network.start',
   ]);
   assert.deepEqual(x.requests, [
     'core.hello', 'proxy.prepare', 'core.init', 'config.validate', 'config.apply', 'config.general',
@@ -215,8 +253,10 @@ test('service check runs the first check, rechecks serially, then stops once in 
   const first = x.snapshot();
   assert.deepEqual([first.phase, first.generation, first.checks, first.errorCode, x.timers.size],
     ['running', 1, 1, 'none', 2]);
-  assert.deepEqual([x.tunnels[0].owned, x.route(), x.monitors[0].closeCalls, x.sessions[0].closed],
-    [true, 'tunnel', 0, false]);
+  assert.deepEqual([
+    x.tunnels[0].owned, x.route(), x.monitors[0].closeCalls, x.networks[0].startCalls,
+    x.networks[0].closeCalls, x.sessions[0].closed,
+  ], [true, 'tunnel', 0, 1, 0, false]);
 
   await x.advance(10000);
   assert.deepEqual([x.snapshot().phase, x.snapshot().checks, x.tunnels[0].trafficCalls, x.timers.size],
@@ -230,13 +270,14 @@ test('service check runs the first check, rechecks serially, then stops once in 
   const last = x.snapshot();
   assert.deepEqual([last.phase, last.checks, last.errorCode, x.timers.size], ['idle', 3, 'none', 0]);
   assert.deepEqual(x.events, [
-    'monitor.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy', 'route:original', 'core.close',
+    'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy',
+    'route:original', 'core.close',
   ]);
   assert.deepEqual(x.requests.slice(-3), ['tun.stop', 'engine.stop', 'engine.state']);
   assert.deepEqual([
     x.tunnels[0].owned, x.route(), x.owned(), x.peak(), x.tunnels[0].destroyCalls,
-    x.tunnels[0].routeChecks, x.monitors[0].closeCalls,
-  ], [false, 'original', 0, 1, 1, 1, 1]);
+    x.tunnels[0].routeChecks, x.monitors[0].closeCalls, x.networks[0].closeCalls,
+  ], [false, 'original', 0, 1, 1, 1, 1, 1]);
   assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
   assert(x.logs.includes('extension.vpn_restored'));
 });
@@ -253,6 +294,7 @@ test('monitor failure closes once and preserves the completed check count', asyn
       ]);
       assert.deepEqual([x.snapshot().phase, x.snapshot().errorCode, x.snapshot().checks, x.timers.size],
         ['idle', 'check', 0, 0]);
+      assert.equal(x.networks.length, 0);
     } else {
       await x.advance(0);
       await x.advance(5000);
@@ -262,17 +304,120 @@ test('monitor failure closes once and preserves the completed check count', asyn
       assert.deepEqual([x.snapshot().phase, x.snapshot().errorCode], ['stopping', 'check']);
       await x.advance(0);
       assert.deepEqual(x.events, [
-        'monitor.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy', 'route:original', 'core.close',
+        'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy',
+        'route:original', 'core.close',
       ]);
       assert.deepEqual([x.snapshot().phase, x.snapshot().checks, x.snapshot().errorCode, x.timers.size],
         ['idle', 2, 'check', 0]);
     }
     assert.deepEqual([x.tunnels[0].destroyCalls, x.tunnels[0].routeChecks, x.monitors[0].closeCalls],
       [1, 1, 1]);
+    assert.equal(x.networks.length, stage === 'running' ? 1 : 0);
+    if (stage === 'running') assert.deepEqual([x.networks[0].startCalls, x.networks[0].closeCalls], [1, 1]);
     assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
     assert(x.logs.includes('extension.vpn_restored'));
   }
 });
+
+test('network start failure unwinds monitor, network, tunnel, and engine', async () => {
+  const monitorPhases = [];
+  const x = setup({
+    networkStartFail: true,
+    onMonitorClose: () => monitorPhases.push(x.snapshot().phase),
+  });
+  x.service.start();
+  await x.advance(0);
+
+  assert.deepEqual(monitorPhases, ['stopping']);
+  assert.deepEqual([x.snapshot().phase, x.snapshot().generation, x.snapshot().checks,
+    x.snapshot().errorCode, x.timers.size], ['idle', 1, 0, 'startup', 0]);
+  assert.deepEqual(x.events.slice(x.events.indexOf('network.open')), [
+    'network.open', 'network.start', 'monitor.close', 'network.close',
+    'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy', 'route:original', 'core.close',
+  ]);
+  assert.deepEqual([
+    x.tunnels[0].owned, x.route(), x.owned(), x.peak(), x.tunnels[0].destroyCalls,
+    x.tunnels[0].routeChecks, x.monitors[0].closeCalls, x.networks[0].startCalls,
+    x.networks[0].closeCalls, x.sessions.every(session => session.closed && session.closeCalls === 1),
+  ], [false, 'original', 0, 1, 1, 1, 1, 1, 1, true]);
+  assert(x.logs.includes('extension.vpn_restored'));
+});
+
+test('network close failure marks cleanup unknown and still unwinds tunnel, engine, and VPN', async () => {
+  const close = Promise.withResolvers();
+  const x = setup({
+    networkCloseFail: true,
+    onNetworkClose: () => close.promise,
+  });
+  x.service.start();
+  await x.advance(0);
+  x.events.length = 0;
+  x.service.stop();
+  await x.advance(0);
+
+  assert.deepEqual(x.events, ['monitor.close', 'network.close']);
+  assert.deepEqual([x.snapshot().phase, x.tunnels[0].owned, x.tunnels[0].destroyCalls, x.timers.size],
+    ['stopping', true, 0, 1]);
+
+  close.resolve();
+  await x.advance(0);
+
+  assert.deepEqual(x.events, [
+    'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy',
+    'route:original', 'core.close',
+  ]);
+  assert.deepEqual([x.snapshot().phase, x.snapshot().checks, x.snapshot().errorCode, x.timers.size],
+    ['cleanupUnknown', 1, 'cleanup', 0]);
+  assert.deepEqual([
+    x.tunnels[0].owned, x.route(), x.owned(), x.tunnels[0].destroyCalls, x.tunnels[0].routeChecks,
+    x.monitors[0].closeCalls, x.networks[0].closeCalls,
+  ], [false, 'original', 0, 1, 1, 1, 1]);
+  assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
+  assert(x.logs.includes('extension.vpn_restored'));
+
+  const before = x.snapshot();
+  x.service.start();
+  x.service.stop();
+  await x.advance(1000);
+  assert.deepEqual(x.snapshot(), before);
+  assert.deepEqual([x.sessions.length, x.tunnels.length, x.networks.length], [1, 1, 1]);
+});
+
+for (const stage of ['watch', 'start']) {
+  test(`stop while ${stage} is pending never enters hold`, async () => {
+    const gate = Promise.withResolvers();
+    const x = setup(stage === 'watch'
+      ? { onWatch: () => gate.promise }
+      : { onNetworkStart: () => gate.promise });
+    x.service.start();
+    await x.advance(0);
+
+    assert.deepEqual([x.snapshot().phase, x.snapshot().checks, x.timers.size], ['attaching', 0, 1]);
+    assert.equal(x.events.at(-1), stage === 'watch' ? 'monitor.watch' : 'network.start');
+    assert.equal(x.networks.length, stage === 'watch' ? 0 : 1);
+
+    x.service.stop();
+    assert.deepEqual([x.snapshot().phase, x.events.at(-1)], ['stopping', 'monitor.close']);
+    gate.resolve();
+    await x.advance(0);
+
+    assert.deepEqual([x.snapshot().phase, x.snapshot().checks, x.snapshot().errorCode, x.timers.size],
+      ['idle', 0, 'none', 0]);
+    const close = x.events.indexOf('monitor.close');
+    assert.deepEqual(x.events.slice(close), stage === 'watch'
+      ? ['monitor.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy', 'route:original', 'core.close']
+      : [
+        'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'engine.state',
+        'vpn.destroy', 'route:original', 'core.close',
+      ]);
+    assert.deepEqual([
+      x.tunnels[0].owned, x.route(), x.owned(), x.tunnels[0].destroyCalls, x.tunnels[0].routeChecks,
+      x.monitors[0].closeCalls, x.networks.length,
+    ], [false, 'original', 0, 1, 1, 1, stage === 'watch' ? 0 : 1]);
+    if (stage === 'start') assert.equal(x.networks[0].closeCalls, 1);
+    assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
+  });
+}
 
 for (const [label, options, tail] of [
   ['create', { createFail: true }, ['vpn.create', 'engine.stop', 'engine.state', 'vpn.destroy', 'route:original', 'core.close']],
@@ -295,6 +440,7 @@ for (const [label, options, tail] of [
     ], [false, 'original', 0, 1, 1, 1, true, 0]);
     assert.deepEqual(x.requests.filter(method => method === 'tun.stop'), label === 'tun start' ? ['tun.stop'] : []);
     assert.equal(x.monitors.length, 0);
+    assert.equal(x.networks.length, 0);
     assert(x.logs.includes('extension.vpn_restored'));
   });
 }
@@ -310,16 +456,21 @@ for (const failure of ['tun.stop', 'engine.stop', 'destroy', 'route']) {
     await x.advance(0);
 
     const expected = failure === 'engine.stop'
-      ? ['monitor.close', 'tun.stop', 'engine.stop', 'vpn.destroy', 'route:original', 'core.close']
-      : ['monitor.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy', 'route:original', 'core.close'];
+      ? [
+        'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'vpn.destroy', 'route:original', 'core.close',
+      ]
+      : [
+        'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy',
+        'route:original', 'core.close',
+      ];
     assert.deepEqual(x.events, expected);
     assert.deepEqual([x.snapshot().phase, x.snapshot().checks, x.snapshot().errorCode, x.timers.size],
       ['cleanupUnknown', 1, 'cleanup', 0]);
     assert.deepEqual([
-      x.tunnels[0].destroyCalls, x.tunnels[0].routeChecks, x.monitors[0].closeCalls,
+      x.tunnels[0].destroyCalls, x.tunnels[0].routeChecks, x.monitors[0].closeCalls, x.networks[0].closeCalls,
       x.requests.filter(method => method === 'tun.stop').length,
       x.requests.filter(method => method === 'engine.stop').length,
-    ], [1, 1, 1, 1, 1]);
+    ], [1, 1, 1, 1, 1, 1]);
     assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
 
     const before = x.snapshot();
@@ -341,8 +492,8 @@ test('RPC loss uses fresh cleanup sessions but retains the original route baseli
   assert.deepEqual([
     x.owned(), x.peak(), x.route(), x.tunnels[0].trafficCalls, x.tunnels[0].destroyCalls,
     x.tunnels[0].routeChecks, x.requests.filter(method => method === 'tun.stop').length,
-    x.requests.filter(method => method === 'engine.stop').length,
-  ], [0, 1, 'original', 2, 1, 1, 1, 1]);
+    x.requests.filter(method => method === 'engine.stop').length, x.networks[0].closeCalls,
+  ], [0, 1, 'original', 2, 1, 1, 1, 1, 1]);
   assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
   const snapshot = x.snapshot();
   assert.deepEqual([snapshot.phase, snapshot.generation, snapshot.checks, snapshot.errorCode, x.timers.size],
@@ -377,8 +528,8 @@ test('delayed cancellation drains the old generation before starting the next an
   let snapshot = x.snapshot();
   assert.deepEqual([snapshot.phase, snapshot.generation, snapshot.checks, snapshot.errorCode, x.timers.size],
     ['running', 2, 1, 'none', 2]);
-  assert.deepEqual([x.tunnels.length, x.sessions.length, x.monitors.length, x.owned(), x.peak(), x.route()],
-    [2, 2, 1, 1, 1, 'tunnel']);
+  assert.deepEqual([x.tunnels.length, x.sessions.length, x.monitors.length, x.networks.length,
+    x.owned(), x.peak(), x.route()], [2, 2, 1, 1, 1, 1, 'tunnel']);
   assert.deepEqual([
     x.tunnels[0].owned, x.tunnels[0].destroyCalls, x.tunnels[0].routeChecks,
     x.tunnels[0].trafficCalls, x.sessions[0].closed,
@@ -392,11 +543,14 @@ test('delayed cancellation drains the old generation before starting the next an
   assert.deepEqual([snapshot.phase, snapshot.generation, snapshot.checks, snapshot.errorCode, x.timers.size],
     ['idle', 2, 1, 'none', 0]);
   assert.deepEqual(x.events, [
-    'monitor.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy', 'route:original', 'core.close',
+    'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy',
+    'route:original', 'core.close',
   ]);
   assert.deepEqual([x.owned(), x.peak(), x.route(), x.sessions.every(session => session.closed)],
     [0, 1, 'original', true]);
-  assert.deepEqual([x.tunnels[0].destroyCalls, x.tunnels[1].destroyCalls, x.tunnels[1].routeChecks], [1, 1, 1]);
+  assert.deepEqual([
+    x.tunnels[0].destroyCalls, x.tunnels[1].destroyCalls, x.tunnels[1].routeChecks, x.networks[0].closeCalls,
+  ], [1, 1, 1, 1]);
 });
 
 for (const method of ['tun.stop', 'engine.stop']) {
@@ -410,6 +564,7 @@ for (const method of ['tun.stop', 'engine.stop']) {
     assert.equal(x.snapshot().phase, 'cleanupUnknown');
     assert.equal(x.tunnels[0].routeChecks, 1);
     assert.equal(x.route(), 'original');
+    assert.equal(x.networks[0].closeCalls, 1);
     assert(x.sessions.every(session => session.closeCalls === 1));
   });
 }

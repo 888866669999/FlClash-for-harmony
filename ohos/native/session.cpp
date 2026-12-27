@@ -1,6 +1,7 @@
 #include "control_bridge.h"
 #include "service_stream.h"
 #if FLCLASH_SERVICE_LAB
+#include "dns_address.h"
 #include "service_probe.h"
 #endif
 #include "packet_probe.h"
@@ -433,6 +434,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"exportProfile", nullptr, ExportProfile, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"open", nullptr, Open, nullptr, nullptr, nullptr, napi_default, nullptr},
 #if FLCLASH_SERVICE_LAB
+        {"dnsAddress", nullptr, DnsAddress, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"profileTrial", nullptr, ProfileTrial, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openServiceStream", nullptr, OpenServiceStream, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"listenControl", nullptr, ListenControl, nullptr, nullptr, nullptr, napi_default, nullptr},

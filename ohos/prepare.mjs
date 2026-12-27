@@ -39,6 +39,9 @@ writeFileSync(output(resources + 'base/element/revision.json'), JSON.stringify({
 copyFileSync(join(root, 'android/app/src/main/ic_launcher-playstore.png'),
   output('AppScope/resources/base/media/app_icon.png'));
 copyFileSync(join(root, 'assets/images/icon.png'), output(resources + 'base/media/glyph.png'));
+const observer = process.env.FLCLASH_SERVICE_LAB === '1' ? 'NetworkMonitor' : 'UnavailableNetwork';
+writeFileSync(output('entry/src/main/ets/extension/ServiceNetwork.ets'),
+  `export { NetworkMonitor } from './${observer}';\n`);
 for (const name of ['libconcord.so', 'libflclash_bridge.so']) {
   copyFileSync(join(root, 'build/ohos', abi, name), output(join('entry/libs', abi, name)));
   for (const other of targets.keys()) {

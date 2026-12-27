@@ -25,7 +25,7 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 
 华为 [VPN 扩展开发指南](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-vpnextension)（`net-vpnextension.md`）将调用 `startVpnExtensionAbility` 的应用进程退出、VPN 服务进程销毁都列为系统停止条件。页面重新挂载与进程重启必须分开测试；私有通道重连不提供进程保活保证。
 
-下表 `vpnExt` 为 `@ohos.net.vpnExtension.d.ts`。当前[清单](../entry/src/main/module.json5)只声明 `ohos.permission.INTERNET`，导出入口 `EntryAbility`，VPN 扩展 `type: vpn`、`exported: false`。不要把内置 VPN 的 `@ohos.net.vpn`、系统级 `MANAGE_VPN` 与第三方扩展混用。
+下表 `vpnExt` 为 `@ohos.net.vpnExtension.d.ts`。普通包[清单](../entry/src/main/module.json5)只声明 `ohos.permission.INTERNET`，实验包在[构建时](../entry/hvigorfile.ts)另加 `ohos.permission.GET_NETWORK_INFO`，导出入口 `EntryAbility`，VPN 扩展 `type: vpn`、`exported: false`。不要把内置 VPN 的 `@ohos.net.vpn`、系统级 `MANAGE_VPN` 与第三方扩展混用。
 
 | 声明依据 | 已核对的约束 | 对 FlClash 的影响 |
 | --- | --- | --- |
@@ -36,7 +36,7 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 | `vpnExt:230–276` | API 11 `protect(socketFd)` 单个 socket；API 22 `protectProcessNet()` 作用于进程。 | 本包既是受测客户端又有核心出站，只允许核心出站获得保护。不能用进程保护掩盖测试端绕过 TUN；进程保护对既有 FD 的时序需独立验证。 |
 | `vpnExt:284–365` | `addresses` 必填；MTU 576–1500；IPv4 默认开、IPv6 默认关，打开的族需配相应地址；默认非阻塞。 | 系统配置和 `tun.start` 用同一份计划；首轮单栈 IPv4、非阻塞、MTU 1400。IPv6 未覆盖不能称“无泄漏”。 |
 | `vpnExt:293–309,366–389` | API 23 起最多 2,000 地址、10,000 路由，`trustedApplications` / `blockedApplications` 各最多 256 个包名且互斥。 | 先检查容量再提交，超限明确拒绝，不能静默截断。应用分流是系统作用域，域名和复杂规则留给核心，不把规则逐条膨胀为系统路由。 |
-| `@ohos.net.connection.d.ts:125–152,251–270,620–636,1459–1602,2093–2127` | `getDefaultNet` 返回非 VPN 默认网络，`netId=0` 表示无网；取默认网络、读网络属性与注册监听均要核对 `GET_NETWORK_INFO`，`dnses` 可能为空。 | R3 独立审核产品权限及构建断言。当前诊断包不增加权限，不能据其成功推断已经支持后台切网。 |
+| `@ohos.net.connection.d.ts:64–89,124–152,251–270,620–636,1475–1602,1670,1808,2099,2249` | `getDefaultNet` 返回非 VPN 默认网络，`netId=0` 表示无网；取默认网络、读网络属性与注册监听均要核对 `GET_NETWORK_INFO`，`dnses` 可能为空。 | 仅限时实验注册默认网络监听。普通包不编入监听实现，检查清单和 ABC 两处。 |
 | `native/sysroot/usr/include/network/netmanager/net_connection.h:76,279` | `OH_NetConn_GetDefaultNet` 需 `GET_NETWORK_INFO`；`OH_NetConn_BindSocket` 自 API 12 提供指定网络绑定。 | 作为实现对照。指定物理网络与 VPN 豁免是不同契约，未证明等价前不作为 `protect` 失败的降级。 |
 
 **调用方存活是产品约束。** [指南的退出说明](https://github.com/openharmony/docs/blob/f41b9345badd47c7ab0c263344cd7f4b5a549afb/zh-cn/application-dev/network/net-vpnExtension.md#L270-L275)列出调用进程退出、VPN 服务进程销毁等停止条件。页面重建、应用切后台、调用进程死亡、扩展死亡是四种事件。分别观察 UI、系统路由和扩展，不将主动退订推导为后台常驻，也不因 `onDestroy` 没出现就断言仍在运行。
@@ -101,7 +101,11 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 | [`tun.start.dns`](../../concord/crates/engine/src/tun.rs) | 核心需要接管的 IP，映射到 53 端口 | 核实目的地址和路由确实进入 TUN；设置数组不代表所有 DNS 类型被截获 |
 | [`network.update`](../../concord/crates/api/src/control/network.rs) | 非 VPN 网络的 `dnsServers` **socket 地址**，如 `192.0.2.53:53`、`[2001:db8::53]:53`（仅格式示例），以及 `interfaceChanged` | 验证请求实际到新解析器、旧链路关闭、重配后沿用新值，不能只看 RPC 成功 |
 
-建议先注册变更，再取快照，以单调序号丢弃过期查询。`netAvailable`、`netLost`、`netConnectionPropertiesChange` 可能成组到达；重新取得当前非 VPN 默认网络，按 netId 和规范化 DNS 列表去重。断网与暂时读不到属性不能混同：已确认无可用 DNS 才显式传 `[]` 清空，不把未知写成系统自动兜底。接口真实变更才置 `interfaceChanged:true`，避免每个 DNS 事件都断开已有连接。停止时注销监听并取消未完成任务。
+[限时实验](../entry/src/main/ets/extension/NetworkMonitor.ets)先注册无参数 `createNetConnection()` 的监听，再取快照。可用、丢失、不可用、能力和属性事件只触发重读，150 ms 合并，不用事件载荷作为新默认网。一次只做一项读取或上报，本代失效、序号改变或读取前后默认网不同就丢弃旧读数。
+
+- [快照](../entry/src/main/ets/extension/NetworkSnapshot.ets)要求 Internet 和非 VPN 能力、非 VPN 承载及有效接口；[地址规范化](../native/dns_address.cpp)保序去重，最多 16 项，默认端口 53。只有两次确认无网或有效网络明确给出空列表才传 `[]`。异常、缺字段或任何地址不适用时整次读数未知，500 ms 后再读，不把部分结果写入核心。
+- 相同网络、接口和有序 DNS 列表不重复上报。仅两次有效网络间的网络 ID 或接口变化传 `interfaceChanged:true`；初次、单独 DNS 变化、掉线和从无网恢复均为 `false`。上游在 `true` 时会关连接，`false` 也会刷新解析器，不能用重复上报代替心跳。
+- 注册与首个有效回执、后续每轮变化各限 4.5 秒，RPC 限 3 秒，失败不重放。停止时立即使在途结果失效；注册迟到成功仍须注销。事件风暴、断网、换网、迟到和注销失败由[模拟 SDK 与时钟测试](../test/network-monitor.test.mjs)覆盖，不等同于真机切换。
 
 [更新实现](../../concord/crates/engine/src/engine.rs)异步解析 `SocketAddr`，无效项会被过滤，序号保证新值优先，写入 runtime settings 并更新运行时；[重配](../../concord/crates/engine/src/engine/update.rs)沿用设置。`network.reset` 仅重置解析器连接，不是传入新 DNS 的替代。还要核对[原版配方](../../lib/common/recipe.dart)中 `system://` 的追加和覆写顺序；首版使用受控固定目标，不能把 DNS 尚未验证说成通过。
 

@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CoreClient } from './CoreClient';
 import { applyChecked, claimEngine, healthy, initialize, Profile, releaseEngine, verifyState } from './Configuration';
 import { Lease } from '../service/TunnelCoordinator';
+import { NetworkMonitor } from './ServiceNetwork';
 import { ServiceClient } from './ServiceClient';
 import { SystemTunnel } from './SystemTunnel';
 
@@ -158,8 +159,13 @@ export class EngineCheck {
 
   private async maintain(client: CoreClient, system: SystemTunnel, lease: Lease): Promise<void> {
     const monitor = new ServiceClient(() => lease.failed());
+    let network: NetworkMonitor | undefined;
+    lease.onStop(() => monitor.close());
     try {
       await monitor.watch();
+      this.enter('network');
+      network = new NetworkMonitor(monitor, lease);
+      await network.start();
       this.enter('hold');
       if (client.route() !== 'tunnel') {
         throw new Error('Lost test route');
@@ -172,7 +178,12 @@ export class EngineCheck {
         await system.checkTraffic(client);
       });
     } finally {
-      monitor.close();
+      lease.releasing();
+      try {
+        await network?.close();
+      } catch {
+        lease.uncertain();
+      }
     }
   }
 

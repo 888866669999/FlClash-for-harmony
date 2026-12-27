@@ -37,6 +37,8 @@ function Test-DeveloperHap($path) {
         $app = (Get-Content -LiteralPath 'AppScope/app.json5' -Raw | ConvertFrom-Json).app
         $module = $manifest.module
         $extension = $module.extensionAbilities
+        $permissions = @('ohos.permission.INTERNET')
+        if ($ServiceLab) { $permissions += 'ohos.permission.GET_NETWORK_INFO' }
         if ($pack.summary.modules.Count -ne 1 -or $pack.summary.modules[0].apiVersion.compatible -ne 26 -or
             $pack.summary.modules[0].apiVersion.target -ne 26 -or $pack.summary.app.bundleName -cne $app.bundleName -or
             $manifest.app.bundleName -cne $app.bundleName -or $manifest.app.debug -ne $true -or
@@ -44,8 +46,8 @@ function Test-DeveloperHap($path) {
             $manifest.app.compileSdkVersion -ne $sdk.data.version -or $module.mainElement -cne 'EntryAbility' -or
             $module.abilities.Count -ne 1 -or $module.abilities[0].name -cne 'EntryAbility' -or
             $extension.Count -ne 1 -or $extension[0].type -cne 'vpn' -or $extension[0].exported -ne $false -or
-            $extension[0].name -cne 'CoreVpnExtensionAbility' -or $module.requestPermissions.Count -ne 1 -or
-            $module.requestPermissions[0].name -cne 'ohos.permission.INTERNET') {
+            $extension[0].name -cne 'CoreVpnExtensionAbility' -or $module.requestPermissions.Count -ne $permissions.Count -or
+            (($module.requestPermissions.name | Sort-Object) -join ',') -cne (($permissions | Sort-Object) -join ',')) {
             throw 'Unexpected Developer HAP manifest.'
         }
         $ability = $module.abilities[0]
@@ -63,6 +65,11 @@ function Test-DeveloperHap($path) {
         foreach ($asset in 'ets/modules.abc', 'resources.index', 'resources/base/media/app_icon.png',
                 'resources/base/media/glyph.png', 'resources/base/profile/main_pages.json') {
             if (!$archive.GetEntry($asset).Length) { throw "Missing HAP resource: $asset" }
+        }
+        $reader = [IO.StreamReader]::new($archive.GetEntry('ets/modules.abc').Open(), [Text.Encoding]::ASCII)
+        try { $abc = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        foreach ($marker in 'extension.network_reported', 'netConnectionPropertiesChange') {
+            if ($abc.Contains($marker) -ne [bool]$ServiceLab) { throw "Unexpected network observer variant: $marker" }
         }
         $libraries = @($archive.Entries | Where-Object { $_.FullName -like '*.so' })
         if ($libraries.Count -ne 2) { throw 'Expected exactly two native libraries.' }

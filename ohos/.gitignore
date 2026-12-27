@@ -13,6 +13,7 @@ local.properties
 *.keystore
 /signing/
 /entry/libs/
+/entry/src/main/ets/extension/ServiceNetwork.ets
 /AppScope/resources/base/media/app_icon.png
 /entry/src/main/resources/base/media/glyph.png
 /entry/src/main/resources/*/element/terms.json
