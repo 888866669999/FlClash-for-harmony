@@ -114,8 +114,7 @@ bool Transfer(int fd, std::string_view bytes, bool sending, Deadline deadline) {
     return true;
 }
 
-bool Handshake(int fd, Deadline deadline) {
-    constexpr std::string_view prefix = "CONNECT 192.0.2.2:18080 HTTP/1.1\r\nHost: 192.0.2.2:18080\r\n";
+bool ReadHeader(int fd, Deadline deadline, std::string_view prefix) {
     std::array<char, 1024> data;
     size_t used = 0;
     while (used < data.size() && Ready(fd, POLLIN, deadline)) {
@@ -126,11 +125,16 @@ bool Handshake(int fd, Deadline deadline) {
         std::string_view head(data.data(), used);
         const auto end = head.find("\r\n\r\n");
         if (end != std::string_view::npos) {
-            return end + 4 == used && head.substr(0, prefix.size()) == prefix &&
-                   Transfer(fd, "HTTP/1.1 200 Connection Established\r\n\r\n", true, deadline);
+            return end + 4 == used && head.substr(0, prefix.size()) == prefix;
         }
     }
     return false;
+}
+
+bool Handshake(int fd, Deadline deadline) {
+    constexpr std::string_view prefix = "CONNECT 192.0.2.2:18080 HTTP/1.1\r\nHost: 192.0.2.2:18080\r\n";
+    return ReadHeader(fd, deadline, prefix) &&
+           Transfer(fd, "HTTP/1.1 200 Connection Established\r\n\r\n", true, deadline);
 }
 }  // namespace
 
@@ -151,12 +155,35 @@ int ProxyProbe::Prepare() {
     return ntohs(local.sin_port);
 }
 
-bool ProxyProbe::BindLoopback(int fd) {
+bool ProxyProbe::BindLoopback(int fd, uint16_t* port) {
     int kind = 0;
     socklen_t length = sizeof(kind);
-    return fd >= 0 && getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &length) == 0 && kind == SOCK_STREAM &&
-           Bind(fd, INADDR_LOOPBACK);
+    if (fd < 0 || getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &length) != 0 || kind != SOCK_STREAM ||
+        !Bind(fd, INADDR_LOOPBACK)) return false;
+    if (!port) return true;
+    sockaddr_in local{};
+    length = sizeof(local);
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) != 0 || length != sizeof(local) ||
+        local.sin_family != AF_INET || ntohl(local.sin_addr.s_addr) != INADDR_LOOPBACK || !local.sin_port) return false;
+    *port = ntohs(local.sin_port);
+    return true;
 }
+
+#if FLCLASH_SERVICE_LAB
+bool ProxyProbe::CheckDelay(const std::atomic<uint16_t>& sourcePort) const noexcept {
+    constexpr std::string_view request = "HEAD /generate_204 HTTP/1.1\r\nHost: 192.0.2.2:18080\r\n"
+                                         "User-Agent: Go-http-client/1.1\r\n\r\n";
+    const auto deadline = Clock::now() + std::chrono::seconds(2);
+    if (listener_ < 0 || !Ready(listener_, POLLIN, deadline)) return false;
+    sockaddr_in remote{};
+    socklen_t length = sizeof(remote);
+    const Socket server(accept4(listener_, reinterpret_cast<sockaddr*>(&remote), &length, kFlags));
+    return server.fd >= 0 && length == sizeof(remote) && remote.sin_family == AF_INET &&
+           ntohl(remote.sin_addr.s_addr) == INADDR_LOOPBACK && remote.sin_port && ntohs(remote.sin_port) == sourcePort &&
+           Handshake(server.fd, deadline) && ReadHeader(server.fd, deadline, request) &&
+           Transfer(server.fd, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n", true, deadline);
+}
+#endif
 
 int ProxyProbe::CopySocket(int fd) {
     if (!BindLoopback(fd)) return -1;

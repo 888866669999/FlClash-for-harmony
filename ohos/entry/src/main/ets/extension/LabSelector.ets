@@ -8,7 +8,8 @@ export function labRoutes(primary: number, alternate: number): string {
   if (primary === alternate) {
     throw new Error('Expected independent proxies');
   }
-  return `proxies:
+  return `unified-delay: false
+proxies:
   - {name: ${PRIMARY}, type: http, server: 127.0.0.1, port: ${primary}}
   - {name: ${ALTERNATE}, type: http, server: 127.0.0.1, port: ${alternate}}
 proxy-groups:

@@ -1,7 +1,8 @@
 import {
-  Fault, LOCAL_REVISION, Phase, SelectionMode, TrafficSample, TrafficTotals, TunnelSnapshot, validTraffic
+  Fault, LOCAL_REVISION, Phase, SelectionMode, TrafficSample, TrafficTotals, TunnelSnapshot, validDelay, validTraffic
 } from './TunnelSnapshot';
 
+type Check = (alternate: boolean) => Promise<number>;
 type Sampler = () => Promise<TrafficTotals>;
 
 export interface Lease {
@@ -9,7 +10,7 @@ export interface Lease {
   cancelled: () => boolean;
   attaching: () => void;
   onStop: (cancel: () => void) => void;
-  hold: (check: (alternate: boolean) => Promise<void>, sample?: Sampler) => Promise<void>;
+  hold: (firstDelay: number, check: Check, sample?: Sampler) => Promise<void>;
   releasing: () => void;
   uncertain: () => void;
   failed: () => void;
@@ -24,6 +25,7 @@ export class TunnelCoordinator {
   private phase: Phase = Phase.Idle;
   private fault: Fault = Fault.None;
   private checks: number = 0;
+  private delayMs: number = 0;
   private sample?: Sampler;
   private sampling: boolean = false;
   private traffic?: TrafficSample;
@@ -52,7 +54,7 @@ export class TunnelCoordinator {
     const state: TunnelSnapshot = {
       instance: this.instance, generation: this.generation, seq: this.seq, phase: this.phase,
       revision: LOCAL_REVISION, scope: 'app-local', errorCode: this.fault, checks: this.checks,
-      mode: this.mode, alternate: this.alternate,
+      mode: this.mode, alternate: this.alternate, delayMs: this.delayMs,
       checking: this.phase === Phase.Running && (this.immediate || this.target !== undefined)
     };
     if (this.traffic) {
@@ -136,6 +138,7 @@ export class TunnelCoordinator {
   private move(phase: Phase): void {
     this.phase = phase;
     if (phase !== Phase.Running) {
+      this.delayMs = 0;
       this.sample = undefined;
       this.traffic = undefined;
       this.sampling = false;
@@ -169,8 +172,8 @@ export class TunnelCoordinator {
           this.cancellations.push(cancel);
         }
       },
-      hold: (check: (alternate: boolean) => Promise<void>, sample?: Sampler): Promise<void> =>
-        this.hold(generation, check, sample),
+      hold: (firstDelay: number, check: Check, sample?: Sampler): Promise<void> =>
+        this.hold(generation, firstDelay, check, sample),
       releasing: (): void => {
         if (this.active(generation)) {
           this.release(this.phase === Phase.Running ? Fault.Check : Fault.Startup);
@@ -269,10 +272,11 @@ export class TunnelCoordinator {
     return elapsed;
   }
 
-  private async hold(generation: number, check: (alternate: boolean) => Promise<void>, sample?: Sampler): Promise<void> {
-    if (!this.live(generation) || this.phase !== Phase.Attaching) {
+  private async hold(generation: number, firstDelay: number, check: Check, sample?: Sampler): Promise<void> {
+    if (!this.live(generation) || this.phase !== Phase.Attaching || !validDelay(firstDelay)) {
       throw new Error('Stale tunnel');
     }
+    this.delayMs = firstDelay;
     this.checks = 1;
     this.sample = sample;
     this.move(Phase.Running);
@@ -288,8 +292,13 @@ export class TunnelCoordinator {
       const target = this.mode === SelectionMode.Auto ? !this.alternate : this.mode === SelectionMode.Alternate;
       this.target = target;
       this.seq++;
-      await check(target);
+      const pending: Promise<number> = check(target);
+      const delay = await pending;
       if (this.live(generation)) {
+        if (!validDelay(delay)) {
+          throw new Error('Invalid delay receipt');
+        }
+        this.delayMs = delay;
         this.target = undefined;
         this.alternate = target;
         this.checks++;

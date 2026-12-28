@@ -174,7 +174,7 @@ export class EngineCheck {
   }
 
   private async verifyProxy(client: CoreClient, system: SystemTunnel, monitor: ServiceClient,
-    target: boolean = false): Promise<void> {
+    target: boolean = false): Promise<number> {
     this.enter('selection');
     this.checkRoute(client);
     const alternate = await monitor.verifyProxy((selected: boolean) => {
@@ -185,9 +185,15 @@ export class EngineCheck {
     if (alternate !== target) {
       throw new Error('Incorrect proxy selection');
     }
+    this.enter('delay');
+    this.checkRoute(client);
+    const delay = await monitor.measureDelay((selected: boolean) => system.serveDelay(selected), alternate);
     this.enter('rule');
+    this.checkRoute(client);
+    hilog.info(0, 'CoreProbe', 'extension.delay_verified');
     hilog.info(0, 'CoreProbe', alternate ? 'extension.selector_alternate' : 'extension.selector_primary');
     hilog.info(0, 'CoreProbe', 'extension.rule_verified');
+    return delay;
   }
 
   private async maintain(client: CoreClient, system: SystemTunnel, lease: Lease): Promise<void> {
@@ -203,14 +209,14 @@ export class EngineCheck {
       await monitor.watchProxies();
       this.enter('traffic');
       const initial = await monitor.sampleTraffic();
-      await this.verifyProxy(client, system, monitor);
+      const firstDelay = await this.verifyProxy(client, system, monitor);
       await this.verified(client, true);
       this.enter('network');
       network = new NetworkMonitor(monitor, lease);
       await network.start();
       this.enter('hold');
       this.checkRoute(client);
-      await lease.hold((alternate: boolean) => this.verifyProxy(client, system, monitor, alternate),
+      await lease.hold(firstDelay, (alternate: boolean) => this.verifyProxy(client, system, monitor, alternate),
         async (): Promise<TrafficTotals> => {
           const current = await monitor.sampleTraffic();
           return { upload: current.upload - initial.upload, download: current.download - initial.download };

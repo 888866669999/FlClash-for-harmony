@@ -173,6 +173,10 @@
       "value": "Local tunnel active. Successful checks: %1$d."
     },
     {
+      "name": "service_delay",
+      "value": "Local latency %1$s"
+    },
+    {
       "name": "service_upload",
       "value": "Uploaded %1$s · %2$s"
     },

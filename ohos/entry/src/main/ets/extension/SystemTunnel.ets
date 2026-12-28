@@ -195,6 +195,13 @@ export class SystemTunnel {
     return port;
   }
 
+  serveDelay(alternate: boolean): Promise<void> {
+    if (!this.host || !this.owned || !this.active() || this.closing) {
+      throw new Error('Inactive delay responder');
+    }
+    return this.host.serveDelay(alternate);
+  }
+
   destroy(): Promise<void> {
     if (!this.owned || !this.connection) {
       return Promise.resolve();

@@ -7,6 +7,9 @@ const names = ['netAvailable', 'netLost', 'netUnavailable', 'netCapabilitiesChan
 const a = '192.0.2.53';
 const b = '2001:db8::53';
 const physical = { networkCap: [12, 15], bearerTypes: [1] };
+const FIRST_DELAY = 240;
+const PRIMARY_DELAY = 180;
+const ALTERNATE_DELAY = 420;
 
 function setup(options = {}) {
   const events = [], logs = [], updates = [], listeners = [], formatted = [];
@@ -59,7 +62,8 @@ function setup(options = {}) {
     } }, lease);
     try {
       await monitor.start();
-      await lease.hold(async () => {});
+      await lease.hold(options.firstDelay ?? FIRST_DELAY,
+        async alternate => alternate ? ALTERNATE_DELAY : PRIMARY_DELAY);
     } finally {
       lease.releasing();
       try { await monitor.close(); } catch { lease.uncertain(); }
@@ -68,7 +72,14 @@ function setup(options = {}) {
   return { ...x, service, state, logs, updates, events, formatted, listeners, read: () => readNetwork(() => true),
     emit: name => listeners.at(-1).emit(name), status: () => service.snapshot(),
     start: async () => { service.start(); await x.advance(0); },
-    stop: async () => { service.stop(); await x.advance(0); assert.equal(x.timers.size, 0); },
+    stop: async () => {
+      service.stop();
+      const stopping = service.snapshot();
+      await x.advance(0);
+      const idle = service.snapshot();
+      assert.deepEqual([stopping.delayMs, idle.delayMs], [0, 0]);
+      assert.equal(x.timers.size, 0);
+    },
   };
 }
 
@@ -78,6 +89,7 @@ test('first authoritative read follows registration, ignores event payloads and 
     { address: a, family: 1, port: 53 });
   await x.start();
   assert.equal(x.status().phase, 'running');
+  assert.deepEqual([x.status().revision, x.status().checks, x.status().delayMs], ['local-v5', 1, FIRST_DELAY]);
   assert.deepEqual(x.events, ['register', 'net', 'caps:101', 'props:101', 'net', 'update']);
   assert.deepEqual(x.formatted, [[a, 0, 0], [b.toUpperCase(), 2, 5353], [b, 0, 5353], [a, 1, 53]]);
   assert.deepEqual(x.updates, [[[`${a}:53`, `[${b}]:5353`], false]]);
@@ -149,17 +161,21 @@ test('superseded reads do not run subsequent SDK calls; stale generations cannot
   const gate = Promise.withResolvers();
   const x = setup({ net: () => gate.promise });
   await x.start();
+  assert.deepEqual([x.status().phase, x.status().delayMs], ['attaching', 0]);
   x.emit();
   await x.advance(700);
   assert.deepEqual(x.events, ['register', 'net']);
   await x.stop();
   await x.start();
+  assert.deepEqual([x.status().phase, x.status().generation, x.status().delayMs], ['attaching', 2, 0]);
   gate.resolve({ netId: 101 });
   await x.advance(0);
   assert.deepEqual(x.events, ['register', 'net', 'unregister', 'register', 'net', 'caps:101', 'props:101', 'net', 'update']);
+  assert.deepEqual([x.status().phase, x.status().generation, x.status().delayMs], ['running', 2, FIRST_DELAY]);
   x.listeners[0].emit('netLost');
   await x.advance(1000);
-  assert.deepEqual([x.status().phase, x.status().generation, x.updates.length, x.events.at(-1)], ['running', 2, 1, 'update']);
+  assert.deepEqual([x.status().phase, x.status().generation, x.status().delayMs, x.updates.length, x.events.at(-1)],
+    ['running', 2, FIRST_DELAY, 1, 'update']);
   await x.stop();
 });
 
@@ -181,7 +197,7 @@ test('an event during properties discards that read and a newer event during an 
   reply.resolve();
   await x.advance(150);
   assert.deepEqual(x.updates, [[[`${a}:53`], false], [[`${a}:53`], true]]);
-  assert.equal(x.status().phase, 'running');
+  assert.deepEqual([x.status().phase, x.status().delayMs], ['running', FIRST_DELAY]);
   await x.stop();
 });
 
@@ -189,17 +205,19 @@ test('a transient read failure is retried; a persistent unknown stops without cl
   let failed = true;
   const x = setup({ props() { if (failed) throw new Error('read'); return x.state.props; } });
   await x.start();
+  assert.deepEqual([x.status().phase, x.status().delayMs], ['attaching', 0]);
   failed = false;
   await x.advance(499);
   assert.equal(x.status().phase, 'attaching');
   await x.advance(1);
-  assert.equal(x.status().phase, 'running');
+  assert.deepEqual([x.status().phase, x.status().delayMs], ['running', FIRST_DELAY]);
   failed = true;
   x.emit();
   for (let i = 0; i < 9; i++) { await x.advance(499); x.emit(); }
   assert.equal(x.status().phase, 'running');
   await x.advance(9);
-  assert.deepEqual([x.status().phase, x.status().errorCode, x.events.at(-1), x.timers.size], ['idle', 'check', 'unregister', 0]);
+  assert.deepEqual([x.status().phase, x.status().errorCode, x.status().delayMs, x.events.at(-1), x.timers.size],
+    ['idle', 'check', 0, 'unregister', 0]);
   assert.deepEqual(x.updates, [[[`${a}:53`], false]]);
 });
 
@@ -211,7 +229,7 @@ test('hung reads and lost acknowledgements are bounded, with no late report or w
     await x.advance(4500);
     delay.resolve({ netId: 101 });
     await x.advance(10000);
-    assert.deepEqual([x.status().phase, x.status().errorCode, x.timers.size], ['idle', 'check', 0]);
+    assert.deepEqual([x.status().phase, x.status().errorCode, x.status().delayMs, x.timers.size], ['idle', 'check', 0, 0]);
     assert.equal(x.updates.length, stage === 'net' ? 0 : 1);
     assert.equal(x.events.at(-1), 'unregister');
     assert(!JSON.stringify(x.logs).includes('network_reported'));
@@ -225,13 +243,16 @@ test('late registration is removed once; after cleanup timeout a late success ca
     await x.start();
     x.service.stop();
     await x.advance(late ? 1500 : 1499);
-    assert.equal(x.status().phase, late ? 'cleanupUnknown' : 'stopping');
+    assert.deepEqual([x.status().phase, x.status().delayMs], [late ? 'cleanupUnknown' : 'stopping', 0]);
     finish();
     x.emit();
     await x.advance(0);
     assert.deepEqual(x.events, ['register', 'unregister']);
-    assert.equal(x.status().phase, late ? 'cleanupUnknown' : 'idle');
-    if (late) { x.service.start(); assert.equal(x.status().generation, 1); }
+    assert.deepEqual([x.status().phase, x.status().delayMs], [late ? 'cleanupUnknown' : 'idle', 0]);
+    if (late) {
+      x.service.start();
+      assert.deepEqual([x.status().generation, x.status().delayMs], [1, 0]);
+    }
     assert.equal(x.timers.size, 0);
   }
 });
@@ -247,8 +268,8 @@ for (const operation of ['register', 'unregister']) {
       if (operation === 'unregister') x.service.stop();
       await x.advance(6000);
       const unknown = operation === 'unregister' || mode === 'stall';
-      assert.deepEqual([x.status().phase, x.status().errorCode, x.timers.size],
-        unknown ? ['cleanupUnknown', 'cleanup', 0] : ['idle', 'check', 0]);
+      assert.deepEqual([x.status().phase, x.status().errorCode, x.status().delayMs, x.timers.size],
+        unknown ? ['cleanupUnknown', 'cleanup', 0, 0] : ['idle', 'check', 0, 0]);
       assert.equal(x.events.filter(e => e === 'unregister').length, Number(operation === 'unregister'));
     }
   });

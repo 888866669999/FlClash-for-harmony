@@ -83,6 +83,23 @@ test('the pinned core exposes the selector stream and selection protocol consume
   assert(requiredMethods.includes('proxy.select'));
 });
 
+test('delay.test schema pins one bounded proxy probe and its matched reply', () => {
+  const method = schema.methods.find(method => method.name === 'delay.test');
+  assert.deepEqual([method.kind, method.exec, method.params.$ref, method.result.$ref],
+    ['unary', 'concurrent', '#/$defs/DelayTestParams', '#/$defs/DelayResult']);
+  const params = schema.$defs.DelayTestParams;
+  assert.deepEqual(params.required, ['proxy']);
+  assert.equal(params.properties.proxy.type, 'string');
+  for (const name of ['url', 'expected']) assert(params.properties[name].type.includes('string'));
+  assert.deepEqual([params.properties.timeout.type.includes('integer'), params.properties.timeout.type.includes('null'),
+    params.properties.timeout.format, params.properties.timeout.minimum], [true, true, 'uint64', 0]);
+  const result = schema.$defs.DelayResult;
+  assert.deepEqual(result.required, ['name', 'url', 'value']);
+  assert.deepEqual([result.properties.name.type, result.properties.url.type, result.properties.value.type,
+    result.properties.value.format], ['string', 'string', 'integer', 'int32']);
+  assert(requiredMethods.includes('delay.test'));
+});
+
 function hello(overrides = {}) {
   return {
     protocol: 1,
@@ -112,6 +129,15 @@ function outcome(promise) {
   );
 }
 
+function tracked(promise) {
+  const state = { done: false };
+  state.result = outcome(promise).then(value => {
+    state.done = true;
+    return value;
+  });
+  return state;
+}
+
 function setup() {
   const sent = [];
   const rawSent = [];
@@ -139,6 +165,7 @@ function setup() {
     open() { throw new Error('CoreClient session is not used'); },
   };
   const x = sandbox({ 'libflclash_bridge.so': { default: bridge } });
+  x.modules['../service/TunnelSnapshot'] = x.types;
   x.load('extension/CoreClient');
   x.load('extension/ConnectionProof');
   x.load('extension/ProxyGroups');
@@ -231,6 +258,7 @@ test('real validateHello and initial health checks reject before subscribing', a
     hello({ methods: requiredMethods.filter(method => method !== 'proxy.watch') }),
     hello({ methods: requiredMethods.filter(method => method !== 'proxy.select') }),
     hello({ methods: requiredMethods.filter(method => method !== 'traffic.watch') }),
+    hello({ methods: requiredMethods.filter(method => method !== 'delay.test') }),
     hello({ engine: { state: 'stopped' } }),
     hello({ engine: { state: 'running', faults: ['service'] } }),
   ];
@@ -596,6 +624,7 @@ const closed = {
 
 const primary = 'LOCAL-A';
 const alternate = 'LOCAL-B';
+const DELAY_URL = 'http://192.0.2.2:18080/generate_204';
 
 function selectorGroup(now = primary, overrides = {}) {
   return {
@@ -1080,6 +1109,238 @@ test('rechecking the same leaf requires fresh proof without a redundant proxy.se
     h.client.close();
     cancelled(h);
   }
+});
+
+function delayResult(overrides = {}) {
+  return { name: primary, url: DELAY_URL, value: 321, ...overrides };
+}
+
+function delayRequest(h, leaf = primary) {
+  const frame = h.sent.at(-1);
+  assert(Number.isSafeInteger(frame.id));
+  assert.deepEqual(frame, {
+    jsonrpc: '2.0', id: frame.id, method: 'delay.test',
+    params: { proxy: leaf, url: DELAY_URL, expected: '204', timeout: 1500 },
+  });
+  return frame.id;
+}
+
+async function expectDelayBlocked(h, target = false) {
+  const count = h.sent.length;
+  let calls = 0;
+  const blocked = tracked(h.client.measureDelay(async () => { calls++; }, target));
+  await flush();
+  assert.equal(blocked.done, true);
+  assert.equal((await blocked.result).ok, false);
+  assert.equal(calls, 0);
+  assert.equal(h.sent.length, count);
+  assert.deepEqual(h.failures, []);
+}
+
+function delayCancelled(h, id, failed = true) {
+  assert.deepEqual(h.failures, failed ? ['failed'] : []);
+  assert.equal(h.closed, 1);
+  assert.equal(h.x.timers.size, 0);
+  assert.deepEqual(
+    h.sent.filter(frame => frame.method === '$/cancel').map(frame => frame.params.id)
+      .sort((a, b) => a - b),
+    [2, 4, 5, id].sort((a, b) => a - b),
+  );
+}
+
+test('delay measurement requires watched proxies, a matching selector and idle checking', async () => {
+  const pending = setup();
+  await watchConnections(pending);
+  const watch = outcome(pending.client.watchProxies());
+  await expectDelayBlocked(pending);
+  assert.equal(pending.closed, 0);
+  pending.client.close();
+  assert.equal((await watch).ok, false);
+  assert.equal(pending.x.timers.size, 0);
+
+  for (const target of [false, true]) {
+    const h = setup();
+    if (target) await confirmAlternate(h); else await subscribe(h);
+    await expectDelayBlocked(h, !target);
+    assert.equal(h.closed, 0);
+    h.client.close();
+    cancelled(h);
+  }
+
+  const full = setup();
+  await subscribe(full);
+  const pendingUpdates = [1, 2, 3, 4].map(() => outcome(full.client.updateNetwork([], false)));
+  await expectDelayBlocked(full);
+  assert.equal(full.closed, 0);
+  full.client.close();
+  await Promise.all(pendingUpdates);
+  cancelled(full);
+
+  const closed = setup();
+  await subscribe(closed);
+  closed.client.close();
+  const closedCount = closed.sent.length;
+  await expectDelayBlocked(closed);
+  assert.equal(closed.sent.length, closedCount);
+  assert.equal(closed.closed, 1);
+
+  const verifying = setup();
+  await subscribe(verifying);
+  const calls = [];
+  const proof = probe(verifying, calls);
+  await flush();
+  await expectDelayBlocked(verifying);
+  verifying.event({ sub: 12, seq: 1, data: [connectionDelta(primary, 1)] });
+  assert.deepEqual(await proof, { ok: true, value: false });
+  assert.deepEqual(calls, [false]);
+  verifying.client.close();
+  cancelled(verifying);
+});
+
+test('delay measurement starts serve synchronously, runs delay.test concurrently, and returns only after both succeed', async () => {
+  for (const target of [false, true]) {
+    for (const nativeFirst of [false, true]) {
+      const h = setup();
+      if (target) await confirmAlternate(h); else await ready(h);
+      const leaf = target ? alternate : primary;
+      const value = target ? 1500 : 1;
+      const native = Promise.withResolvers();
+      const calls = [];
+      const measured = tracked(h.client.measureDelay(selected => {
+        calls.push([selected, h.sent.filter(frame => frame.method === 'delay.test').length]);
+        return native.promise;
+      }, target));
+      assert.deepEqual(calls, [[target, 0]]);
+      const id = delayRequest(h, leaf);
+      const count = h.sent.length;
+      let overlapped = 0;
+      const second = tracked(h.client.measureDelay(async () => { overlapped++; }, target));
+      const verify = tracked(h.client.verifyProxy(async () => { overlapped++; return 45001; }, target));
+      await flush();
+      assert.deepEqual([second.done, verify.done], [true, true]);
+      assert.equal((await second.result).ok, false);
+      assert.equal((await verify.result).ok, false);
+      assert.deepEqual([overlapped, h.sent.length], [0, count]);
+      if (nativeFirst) {
+        native.resolve();
+        await flush();
+        assert.equal(measured.done, false);
+        h.reply(id, delayResult({ name: leaf, value }));
+      } else {
+        h.reply(id, delayResult({ name: leaf, value }));
+        await flush();
+        assert.equal(measured.done, false);
+        native.resolve();
+      }
+      assert.deepEqual(await measured.result, { ok: true, value });
+      const next = h.client.measureDelay(async () => {}, target);
+      h.reply(delayRequest(h, leaf), delayResult({ name: leaf, value: 2 }));
+      assert.equal(await next, 2);
+      assert.deepEqual(h.failures, []);
+      assert.equal(h.closed, 0);
+      assert.equal(h.x.timers.size, 0);
+      h.client.close();
+      cancelled(h);
+    }
+  }
+});
+
+test('delay rejects wrong name, URL and out-of-range values', async () => {
+  const replies = [
+    delayResult({ name: alternate }), delayResult({ url: DELAY_URL + '?retry=1' }),
+    ...[0, -1, -2, 1501, 1.5, '10'].map(value => delayResult({ value })),
+  ];
+  for (const reply of replies) {
+    const h = setup();
+    await subscribe(h);
+    const measured = outcome(h.client.measureDelay(async () => {}, false));
+    const id = delayRequest(h);
+    h.reply(id, reply);
+    assert.equal((await measured).ok, false);
+    assert.deepEqual(h.failures, ['failed']);
+    cancelled(h);
+  }
+});
+
+test('delay failures and close wait for native work and cancel an in-flight probe', async () => {
+  for (const [mode, action, failed, cancel] of [
+    ['invalid reply', (h, id) => h.reply(id, delayResult({ value: 0 })), true, false],
+    ['error reply', (h, id) => h.error(id), true, null],
+    ['close', h => h.client.close(), false, true],
+    ['timeout', async h => { await h.x.advance(2999); assert.equal(h.closed, 0); await h.x.advance(1); }, true, true],
+  ]) {
+    const h = setup();
+    await subscribe(h);
+    const native = Promise.withResolvers();
+    const measured = tracked(h.client.measureDelay(() => native.promise, false));
+    const id = delayRequest(h);
+    await action(h, id);
+    await flush();
+    assert.equal(measured.done, false, mode);
+    native.resolve();
+    assert.equal((await measured.result).ok, false, mode);
+    assert.deepEqual(h.failures, failed ? ['failed'] : [], mode);
+    assert.equal(h.closed, 1, mode);
+    if (cancel === true) delayCancelled(h, id, failed);
+    else if (cancel === false) cancelled(h);
+    else assert.equal(h.x.timers.size, 0, mode);
+  }
+
+  const late = setup();
+  await subscribe(late);
+  const native = Promise.withResolvers();
+  const measured = outcome(late.client.measureDelay(() => native.promise, false));
+  const id = delayRequest(late);
+  late.reply(id, delayResult({ value: 42 }));
+  native.resolve();
+  late.client.close();
+  assert.equal((await measured).ok, false);
+  assert.deepEqual(late.failures, []);
+  cancelled(late);
+});
+
+test('delay serve throws before any probe and a rejected serve cancels the probe', async () => {
+  const thrown = setup();
+  await subscribe(thrown);
+  const failed = await outcome(thrown.client.measureDelay(() => { throw new Error('serve failed'); }, false));
+  assert.equal(failed.ok, false);
+  assert(!thrown.sent.some(frame => frame.method === 'delay.test'));
+  assert.deepEqual(thrown.failures, ['failed']);
+  cancelled(thrown);
+
+  const rejected = setup();
+  await subscribe(rejected);
+  const native = Promise.withResolvers();
+  const measured = outcome(rejected.client.measureDelay(() => native.promise, false));
+  const id = delayRequest(rejected);
+  native.reject(new Error('serve failed'));
+  assert.equal((await measured).ok, false);
+  delayCancelled(rejected, id);
+});
+
+test('delay probe, traffic sample, and engine batches interleave without duplicate probes', async () => {
+  const h = setup();
+  await subscribe(h);
+  const native = Promise.withResolvers();
+  const measured = tracked(h.client.measureDelay(() => native.promise, false));
+  const delayId = delayRequest(h);
+  const traffic = h.client.sampleTraffic();
+  const trafficId = trafficRequest(h);
+  h.event({ sub: 7, seq: 1, data: [status()] });
+  h.reply(trafficId, { sub: 14, snapshot: trafficSnapshot({ totalUp: 90, totalDown: 120 }) });
+  assert.deepEqual(await traffic, { upload: 90, download: 120 });
+  h.event({ sub: 7, seq: 2, data: [status({ faults: [] })] });
+  h.reply(delayId, delayResult({ value: 1500 }));
+  await flush();
+  assert.equal(measured.done, false);
+  native.resolve();
+  assert.deepEqual(await measured.result, { ok: true, value: 1500 });
+  assert.equal(h.sent.filter(frame => frame.method === 'delay.test').length, 1);
+  assert.deepEqual(h.sent.filter(frame => frame.method === '$/credit').map(frame => frame.params),
+    [{ sub: 7, n: 1 }, { sub: 7, n: 1 }]);
+  assert.deepEqual(h.failures, []);
+  h.client.close();
+  cancelled(h, [trafficId, 5, 4, 2]);
 });
 
 function trafficSnapshot(overrides = {}) {

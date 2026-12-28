@@ -1,5 +1,5 @@
 import { TunnelCoordinator } from './TunnelCoordinator';
-import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot, validTraffic } from './TunnelSnapshot';
+import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot, validDelay, validTraffic } from './TunnelSnapshot';
 
 export enum Operation {
   Attach = 'Attach',
@@ -79,7 +79,8 @@ function validSelection(state: TunnelSnapshot): boolean {
 }
 
 function validate(state: TunnelSnapshot, instance: string, previous?: TunnelSnapshot): TunnelSnapshot {
-  if (!state || Object.keys(state).length !== (state.traffic === undefined ? 11 : 12) || !validSelection(state) ||
+  if (!state || Object.keys(state).length !== (state.traffic === undefined ? 12 : 13) || !validSelection(state) ||
+    (state.phase === Phase.Running ? !validDelay(state.delayMs) : state.delayMs !== 0) ||
     (state.traffic !== undefined && (state.phase !== Phase.Running || !validTraffic(state.traffic, previous?.traffic))) ||
     (previous?.traffic && state.phase === Phase.Running && !state.traffic) ||
     !uuid(state.instance) || (instance !== '' && state.instance !== instance) || state.revision !== LOCAL_REVISION ||
@@ -91,7 +92,8 @@ function validate(state: TunnelSnapshot, instance: string, previous?: TunnelSnap
     state.errorCode !== Fault.None)) || state.generation > 1 || state.seq < state.generation ||
     (previous && (state.instance !== previous.instance || state.generation < previous.generation ||
       state.checks < previous.checks || state.seq < previous.seq ||
-      (state.checks === previous.checks && state.alternate !== previous.alternate) ||
+      (state.checks === previous.checks && (state.alternate !== previous.alternate ||
+        (state.phase === Phase.Running && state.delayMs !== previous.delayMs))) ||
       (previous.phase === Phase.Stopping && state.mode !== previous.mode) ||
       (state.seq === previous.seq && JSON.stringify(previous) !== JSON.stringify(state))))) {
     throw new Error('Invalid snapshot');

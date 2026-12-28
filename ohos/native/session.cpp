@@ -115,7 +115,7 @@ using Handle = std::shared_ptr<Session>;
 enum class Action {
     Request, Loopback, Proxy,
 #if FLCLASH_SERVICE_LAB
-    SocketBatch, ServiceProxy,
+    SocketBatch, ServiceProxy, ServiceDelay,
 #endif
 };
 
@@ -153,6 +153,9 @@ void Execute(napi_env, void* data) noexcept {
             case Action::SocketBatch:
                 work.success = session.service.CheckBatch(session.tunnel);
                 break;
+            case Action::ServiceDelay:
+                work.success = session.service.CheckDelay(work.alternate ? session.alternate : session.proxy);
+                break;
             case Action::ServiceProxy:
                 work.failure = session.service.CheckProxy(work.alternate ? session.alternate : session.proxy,
                                                           session.tunnel.Interface(), work.sourcePort);
@@ -179,6 +182,9 @@ void Complete(napi_env env, napi_status status, void* data) {
     std::unique_ptr<Work> work(static_cast<Work*>(data));
     if (work->task) napi_delete_async_work(env, work->task);
     work->session->busy = false;
+#if FLCLASH_SERVICE_LAB
+    if (work->action == Action::ServiceDelay) work->session->service.Disarm();
+#endif
     if (work->action == Action::Proxy) work->session->guard.Cancel();
     const bool request = work->action == Action::Request;
     auto& inbox = *work->session->inbox;
@@ -287,7 +293,20 @@ napi_value Queue(napi_env env, std::unique_ptr<Work> work) {
     }
     work->session->busy = true;
     if (napi_create_async_work(env, nullptr, name, Execute, Complete, work.get(), &work->task) != napi_ok ||
+#if FLCLASH_SERVICE_LAB
+        (work->action == Action::ServiceDelay && !work->session->service.ArmDelay()) ||
+#endif
         napi_queue_async_work(env, work->task) != napi_ok) {
+#if FLCLASH_SERVICE_LAB
+        if (work->action == Action::ServiceDelay) {
+            work->session->service.Disarm();
+            work->session->busy = false;
+            if (work->task) napi_delete_async_work(env, work->task);
+            napi_value unused;
+            if (napi_get_undefined(env, &unused) == napi_ok) napi_resolve_deferred(env, work->deferred, unused);
+            return Fail(env, "Could not start delay responder");
+        }
+#endif
         Complete(env, napi_generic_failure, work.release());
     } else {
         work.release();
@@ -317,7 +336,8 @@ napi_value Request(napi_env env, napi_callback_info info) try {
 napi_value CheckPacket(napi_env env, napi_callback_info info, Action action) try {
 #if FLCLASH_SERVICE_LAB
     napi_value selection = nullptr;
-    Handle* handle = Unwrap(env, info, action == Action::ServiceProxy ? &selection : nullptr);
+    const bool selects = action == Action::ServiceProxy || action == Action::ServiceDelay;
+    Handle* handle = Unwrap(env, info, selects ? &selection : nullptr);
 #else
     Handle* handle = Unwrap(env, info);
 #endif
@@ -326,7 +346,7 @@ napi_value CheckPacket(napi_env env, napi_callback_info info, Action action) try
     work->session = *handle;
     work->action = action;
 #if FLCLASH_SERVICE_LAB
-    if (action == Action::ServiceProxy && napi_get_value_bool(env, selection, &work->alternate) != napi_ok) {
+    if (selects && napi_get_value_bool(env, selection, &work->alternate) != napi_ok) {
         return Fail(env, "Expected a boolean proxy selection");
     }
 #endif
@@ -357,6 +377,10 @@ napi_value CheckSocketBatch(napi_env env, napi_callback_info info) {
 
 napi_value CheckServiceProxy(napi_env env, napi_callback_info info) {
     return CheckPacket(env, info, Action::ServiceProxy);
+}
+
+napi_value CheckServiceDelay(napi_env env, napi_callback_info info) {
+    return CheckPacket(env, info, Action::ServiceDelay);
 }
 
 napi_value CloseSocketGuard(napi_env env, napi_callback_info info) {
@@ -442,6 +466,7 @@ napi_value Open(napi_env env, napi_callback_info) try {
         {"openSocketGuard", nullptr, OpenSocketGuard, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkSocketBatch", nullptr, CheckSocketBatch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkServiceProxy", nullptr, CheckServiceProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"checkServiceDelay", nullptr, CheckServiceDelay, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"closeSocketGuard", nullptr, CloseSocketGuard, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"socketGuardDrained", nullptr, SocketGuardDrained, nullptr, nullptr, nullptr, napi_default, nullptr},
 #endif

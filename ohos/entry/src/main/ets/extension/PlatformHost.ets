@@ -58,6 +58,17 @@ export class PlatformHost {
     return port;
   }
 
+  serveDelay(alternate: boolean): Promise<void> {
+    if (!this.live()) {
+      throw new Error('Inactive protection owner');
+    }
+    return this.session.checkServiceDelay(alternate).then(() => {
+      if (!this.live()) {
+        throw new Error('Delay check cancelled');
+      }
+    });
+  }
+
   private close(): void {
     if (!this.closed) {
       this.closed = true;

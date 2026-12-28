@@ -3,7 +3,7 @@ import { EngineStatus, helloParams, validateHello } from './CoreClient';
 import { ConnectionDelta, ConnectionProof } from './ConnectionProof';
 import { LabSelector, SelectParams } from './LabSelector';
 import { Groups } from './ProxyGroups';
-import { TrafficTotals } from '../service/TunnelSnapshot';
+import { DELAY_TIMEOUT_MS, TrafficTotals, validDelay } from '../service/TunnelSnapshot';
 
 interface Pending {
   resolve: (value: Object) => void;
@@ -53,6 +53,19 @@ interface Subscribe {
   credit: number;
   counters?: boolean;
   onlyProxy?: boolean;
+}
+
+interface DelayParams {
+  proxy: string;
+  url: string;
+  expected: string;
+  timeout: number;
+}
+
+interface DelayResult {
+  name: string;
+  url: string;
+  value: number;
 }
 
 interface Traffic {
@@ -115,6 +128,7 @@ export class ServiceClient {
   private readonly traffic: Subscription = new Subscription();
   private selector?: LabSelector;
   private checking: boolean = false;
+  private delayId: number = 0;
   private readonly proof: ConnectionProof = new ConnectionProof();
   private closed: boolean = false;
 
@@ -129,7 +143,7 @@ export class ServiceClient {
     }
     try {
       const hello = validateHello(await this.call('core.hello', helloParams()),
-        ['network.update', 'connection.watch', 'proxy.watch', 'proxy.select', 'traffic.watch']);
+        ['network.update', 'connection.watch', 'proxy.watch', 'proxy.select', 'traffic.watch', 'delay.test']);
       if (!running(hello)) {
         throw new Error('Not running');
       }
@@ -237,6 +251,42 @@ export class ServiceClient {
       this.fail();
       throw new Error('Could not verify proxy');
     } finally {
+      this.checking = false;
+    }
+  }
+
+  async measureDelay(serve: (alternate: boolean) => Promise<void>, alternate: boolean): Promise<number> {
+    const selector = this.selector;
+    if (this.closed || !selector || selector.alternate !== alternate || this.checking || this.pending.size >= 4) {
+      throw new Error('Delay check unavailable');
+    }
+    this.checking = true;
+    let listening: Promise<void> | undefined;
+    try {
+      const params: DelayParams = {
+        proxy: selector.leaf, url: 'http://192.0.2.2:18080/generate_204', expected: '204', timeout: DELAY_TIMEOUT_MS
+      };
+      listening = serve(alternate);
+      this.delayId = this.next;
+      const reply = this.call('delay.test', params).then((result: Object): number => {
+        const delay = result as DelayResult;
+        if (delay.name !== params.proxy || delay.url !== params.url || !validDelay(delay.value)) {
+          throw new Error('Invalid delay receipt');
+        }
+        return delay.value;
+      });
+      const results = await Promise.all([reply, listening]);
+      if (this.closed) {
+        throw new Error('Delay check cancelled');
+      }
+      return results[0];
+    } catch {
+      this.fail();
+      // The main session cannot process tun.stop until the responder worker returns.
+      await listening?.catch(() => {});
+      throw new Error('Could not verify delay');
+    } finally {
+      this.delayId = 0;
       this.checking = false;
     }
   }
@@ -357,6 +407,10 @@ export class ServiceClient {
     this.closed = true;
     this.selector?.close();
     this.proof.close();
+    if (this.pending.has(this.delayId)) {
+      const cancel: Cancel = { id: this.delayId };
+      this.send('$/cancel', cancel);
+    }
     for (const watch of [this.traffic, this.proxies, this.connections, this.engine]) {
       this.cancel(watch);
     }

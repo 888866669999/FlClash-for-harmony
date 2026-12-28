@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 class ProxyProbe {
@@ -11,7 +12,10 @@ public:
 
     int Prepare();
     const char* Check(const char* interfaceName, uint16_t* sourcePort = nullptr) noexcept;
-    static bool BindLoopback(int fd);
+#if FLCLASH_SERVICE_LAB
+    bool CheckDelay(const std::atomic<uint16_t>& sourcePort) const noexcept;
+#endif
+    static bool BindLoopback(int fd, uint16_t* port = nullptr);
     static int CopySocket(int fd);
     static void ReleaseSocket(int fd);
 

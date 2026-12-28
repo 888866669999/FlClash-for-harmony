@@ -1,4 +1,9 @@
-export const LOCAL_REVISION = 'local-v4';
+export const LOCAL_REVISION = 'local-v5';
+export const DELAY_TIMEOUT_MS = 1500;
+
+export function validDelay(ms: number): boolean {
+  return Number.isInteger(ms) && ms > 0 && ms <= DELAY_TIMEOUT_MS;
+}
 
 export enum SelectionMode {
   Auto = 'auto',
@@ -56,6 +61,7 @@ export interface TunnelSnapshot {
   scope: string;
   errorCode: Fault;
   checks: number;
+  delayMs: number;
   mode: SelectionMode;
   alternate: boolean;
   checking: boolean;

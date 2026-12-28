@@ -173,6 +173,10 @@
       "value": "本机隧道运行中，已通过 %1$d 次收发检查。"
     },
     {
+      "name": "service_delay",
+      "value": "本机时延 %1$s"
+    },
+    {
       "name": "service_upload",
       "value": "本次上传 %1$s · %2$s"
     },

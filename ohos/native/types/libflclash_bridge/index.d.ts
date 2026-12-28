@@ -3,6 +3,7 @@ export interface ServiceProtection {
   checkSocketBatch(): Promise<void>;
   prepareAlternateProxy(): number;
   checkServiceProxy(alternate: boolean): Promise<number>;
+  checkServiceDelay(alternate: boolean): Promise<void>;
   closeSocketGuard(): void;
   socketGuardDrained(): boolean;
 }

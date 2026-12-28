@@ -127,6 +127,13 @@ function setup(options = {}) {
       }
       return 45000 + this.trafficCalls;
     }
+    serveDelay(alternate) {
+      assert(this.owned && this.active() && route === 'tunnel');
+      assert.equal(alternate, options.leaves?.[this.trafficCalls - 1] ?? (this.trafficCalls % 2 === 0));
+      events.push('vpn.delay');
+      if (options.serveFailAt === this.trafficCalls) throw new Error('responder unavailable');
+      return options.onDelay?.(this.trafficCalls) ?? Promise.resolve();
+    }
     async destroy() {
       this.destroyCalls++;
       events.push('vpn.destroy');
@@ -206,6 +213,17 @@ function setup(options = {}) {
         throw new Error('missing proof');
       }
       return options.wrongTargetAt === this.checked ? !alternate : alternate;
+    }
+    async measureDelay(serve, alternate) {
+      assert(!this.closed);
+      assert.equal(events.at(-1), 'monitor.proof');
+      await serve(alternate);
+      if (options.delayFailAt === this.checked || this.closed) {
+        this.fail();
+        throw new Error('unconfirmed delay');
+      }
+      if (options.routeLostAfterDelayAt === this.checked) route = 'unknown';
+      return (alternate ? 100 : 10) + this.checked;
     }
     fail() {
       if (this.closed) return;
@@ -295,7 +313,7 @@ test('service check runs the first check, rechecks serially, then stops once in 
     'core.open', 'core.hello', 'proxy.prepare', 'proxy.alternate', 'core.init', 'config.validate', 'config.apply',
     'config.general', 'rule.list', 'engine.state', 'engine.start', 'engine.state', 'vpn.create',
     'tun.adopt', 'tun.start', 'vpn.verify', 'monitor.open', 'monitor.watch', 'monitor.connections',
-    'monitor.proxies', 'monitor.traffic', 'vpn.traffic', 'monitor.proof', 'engine.state',
+    'monitor.proxies', 'monitor.traffic', 'vpn.traffic', 'monitor.proof', 'vpn.delay', 'engine.state',
     'network.open', 'network.start',
   ]);
   assert.deepEqual(x.requests, [
@@ -305,7 +323,8 @@ test('service check runs the first check, rechecks serially, then stops once in 
   assert.equal(x.files.length, 1);
   assert.equal(x.files[0].path, profilePath);
   assert.equal(x.files[0].closed, true);
-  assert.equal(x.files[0].yaml.slice(x.files[0].yaml.indexOf('proxies:')), `proxies:
+  assert.equal(x.files[0].yaml.slice(x.files[0].yaml.indexOf('unified-delay:')), `unified-delay: false
+proxies:
   - {name: LOCAL-A, type: http, server: 127.0.0.1, port: 21777}
   - {name: LOCAL-B, type: http, server: 127.0.0.1, port: 21778}
 proxy-groups:
@@ -322,6 +341,7 @@ rules:
 `);
 
   const first = x.snapshot();
+  assert.equal(first.delayMs, 11);
   assert.deepEqual([first.phase, first.generation, first.checks, first.errorCode, x.timers.size],
     ['running', 1, 1, 'none', 2]);
   assert.deepEqual([
@@ -335,6 +355,8 @@ rules:
   assert.equal(x.monitors[0].sampleCalls, 1);
   assert.equal(x.logs.filter(e => e === 'extension.rule_verified').length, 3);
   assert.equal(x.monitors[0].checked, 3);
+  assert.equal(x.logs.filter(e => e === 'extension.delay_verified').length, 3);
+  assert.equal(x.snapshot().delayMs, 13);
   assert.deepEqual(x.logs.filter(e => e.startsWith('extension.selector_')),
     ['extension.selector_primary', 'extension.selector_alternate', 'extension.selector_primary']);
 
@@ -511,6 +533,10 @@ for (const [label, options, traffic, checks, samples, stage] of [
   ['traffic baseline', { sampleFailAt: 1 }, 0, 0, 1, 'traffic'],
   ['first proof', { proofFailAt: 1 }, 1, 0, 1, 'proxy'],
   ['repeat proof', { proofFailAt: 2 }, 2, 1, 1, 'proxy'],
+  ['responder startup', { serveFailAt: 2 }, 2, 1, 1, 'delay'],
+  ['first delay', { delayFailAt: 1 }, 1, 0, 1, 'delay'],
+  ['repeat delay', { delayFailAt: 2 }, 2, 1, 1, 'delay'],
+  ['route after delay', { routeLostAfterDelayAt: 2 }, 2, 1, 1, 'rule'],
 ]) {
   test(`failed ${label} cannot count an unproven transfer`, async () => {
     const x = setup(options);
@@ -524,6 +550,8 @@ for (const [label, options, traffic, checks, samples, stage] of [
     assert.equal(x.tunnels[0].destroyCalls, 1);
     assert.equal(x.monitors[0].sampleCalls, samples);
     assert.equal(x.logs.filter(e => e === 'extension.rule_verified').length, checks);
+    assert.equal(x.logs.filter(e => e === 'extension.delay_verified').length, checks);
+    assert.equal(x.snapshot().delayMs, 0);
     assert.equal(x.logs.includes('extension.vpn_verified'), checks === 1);
     assert(x.logs.includes(`extension.failed.${stage}`));
     assert(!x.logs.some(e => e.startsWith('extension.cancelled.')));
@@ -580,9 +608,48 @@ test('a stop during a selector change cancels the probe, but cannot hide a clean
   }
 });
 
+for (const trigger of ['stop', 'expiry', 'sample failure']) {
+  for (const destroyFail of [false, true]) {
+    test(`pending delay + queued selections + ${trigger} + destroy failure=${destroyFail}`, async () => {
+      const gate = Promise.withResolvers();
+      const x = setup({ onDelay: n => n === 2 ? gate.promise : undefined, destroyFail,
+        sampleFailAt: trigger === 'sample failure' ? 2 : undefined });
+      const { Primary, Alternate } = x.types.SelectionMode;
+      x.service.start();
+      await x.advance(0);
+      if (trigger !== 'expiry') assert(x.service.choose(Alternate));
+      await x.advance(trigger === 'expiry' ? 5000 : 0);
+      assert.equal(x.events.at(-1), 'vpn.delay');
+      for (const mode of [Primary, Alternate, Primary]) assert(x.service.choose(mode));
+      const pending = x.snapshot();
+      assert.deepEqual([pending.checks, pending.delayMs, pending.alternate, pending.checking], [1, 11, false, true]);
+      x.service.requestTraffic();
+      await x.advance(0);
+      assert.equal(x.monitors[0].sampleCalls, 2);
+      if (trigger === 'stop') x.service.stop();
+      if (trigger === 'expiry') await x.advance(55000);
+      const stopping = x.snapshot();
+      assert.deepEqual([stopping.phase, stopping.delayMs, stopping.traffic], ['stopping', 0, undefined]);
+      assert.equal(x.events.includes('tun.stop'), false);
+      gate.resolve();
+      await x.advance(0);
+      const end = x.snapshot();
+      const fault = trigger === 'sample failure' ? 'check' : 'none';
+      assert.deepEqual([end.phase, end.errorCode, end.checks, end.delayMs, end.checking],
+        [destroyFail ? 'cleanupUnknown' : 'idle', destroyFail ? 'cleanup' : fault, 1, 0, false]);
+      assert.equal(x.logs.filter(line => line === 'extension.delay_verified').length, 1);
+      assert.equal(x.events.filter(name => name === 'tun.stop').length, 1);
+      assert.deepEqual([x.tunnels[0].trafficCalls, x.tunnels[0].destroyCalls, x.timers.size], [2, 1, 0]);
+      if (destroyFail) x.service.start();
+      assert.equal(x.snapshot().generation, 1);
+    });
+  }
+}
+
 for (const [stage, hook] of [
   ['monitor.watch', 'onWatch'], ['monitor.connections', 'onConnections'], ['monitor.proxies', 'onProxies'],
-  ['monitor.traffic', 'onTraffic'], ['monitor.proof', 'onProof'], ['network.start', 'onNetworkStart'],
+  ['monitor.traffic', 'onTraffic'], ['monitor.proof', 'onProof'], ['vpn.delay', 'onDelay'],
+  ['network.start', 'onNetworkStart'],
 ]) {
   test(`stop while ${stage} is pending never enters hold`, async () => {
     const gate = Promise.withResolvers();
@@ -779,6 +846,7 @@ test('the lease verifies its fixed leaf repeatedly and resumes automatic rotatio
     assert(x.service.choose(mode));
     await x.advance(5000);
     assert.equal(x.snapshot().alternate, mode === Alternate);
+    assert.equal(x.snapshot().delayMs, (mode === Alternate ? 100 : 10) + x.snapshot().checks);
     assert.equal(x.snapshot().checking, false);
   }
   assert(x.service.choose(Auto));

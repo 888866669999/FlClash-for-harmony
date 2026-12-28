@@ -205,6 +205,11 @@ export struct ProbeView {
     .width('100%')
     if (bridge.serviceLab && this.state === ProbeState.ServiceRun) {
       Column({ space: 6 }) {
+        Text($r('app.string.service_delay', this.selection && !this.selection.checking ?
+          `${this.selection.delayMs} ms` : '—'))
+          .id('service-delay')
+          .fontSize(15)
+          .fontColor($r('app.color.primary_text'))
         Text($r('app.string.service_upload', bytes(this.selection?.traffic?.upload), rate(this.rates?.upload)))
           .id('service-upload')
           .fontSize(15)

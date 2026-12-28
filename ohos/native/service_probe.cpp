@@ -19,8 +19,11 @@ struct Datagrams {
 }  // namespace
 
 bool ServiceProbe::Open(napi_env env, napi_value callback) {
-    return guard_.Open(env, callback, [armed = armed_](int fd) {
-        return armed->exchange(false) && ProxyProbe::BindLoopback(fd);
+    return guard_.Open(env, callback, [gate = gate_](int fd) {
+        uint16_t port = 0;
+        if (!gate->armed.exchange(false) || !ProxyProbe::BindLoopback(fd, &port)) return false;
+        gate->port = port;
+        return true;
     });
 }
 
@@ -42,9 +45,23 @@ bool ServiceProbe::CheckBatch(const TunnelProbe& tunnel) {
 const char* ServiceProbe::CheckProxy(ProxyProbe& proxy, const char* interfaceName, uint16_t& sourcePort) {
     if (!verified_) return "host";
     const auto before = guard_.Granted();
-    *armed_ = true;
+    gate_->armed = true;
     const auto failure = proxy.Check(interfaceName, &sourcePort);
-    *armed_ = false;
+    Disarm();
     if (!failure && guard_.Granted() != before + 1) return "protect";
     return failure;
+}
+
+bool ServiceProbe::ArmDelay() {
+    if (!verified_ || gate_->armed) return false;
+    beforeDelay_ = guard_.Granted();
+    gate_->port = 0;
+    gate_->armed = true;
+    return true;
+}
+
+bool ServiceProbe::CheckDelay(ProxyProbe& proxy) {
+    const bool served = proxy.CheckDelay(gate_->port);
+    Disarm();
+    return served && guard_.Granted() == beforeDelay_ + 1;
 }
