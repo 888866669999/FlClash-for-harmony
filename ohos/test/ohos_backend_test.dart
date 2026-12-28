@@ -1,113 +1,20 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:fl_clash/common/app_localizations.dart';
-import 'package:fl_clash/core/api/frame_channel.dart';
 import 'package:fl_clash/core/desktop/model.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../test/core/api/fake_channel.dart';
 import '../flutter/ohos_backend.dart';
-
-final class _SessionChannel implements SessionFrameChannel {
-  final FakeFrameChannel inner = FakeFrameChannel();
-  final List<int> disconnectedGenerations = [];
-  final List<({int count, Completer<void> completer})> _helloWaiters = [];
-  int connectCount = 0;
-  bool isClosed = false;
-
-  @override
-  Stream<Uint8List> get frames => inner.frames;
-
-  @override
-  Stream<ChannelEvent> get events => inner.events;
-
-  @override
-  int? get generation => inner.generation;
-
-  int get helloCount => inner.calls('core.hello').length;
-
-  @override
-  Future<int> waitUntilConnected(Duration timeout) =>
-      inner.waitUntilConnected(timeout);
-
-  @override
-  void connect() {
-    connectCount++;
-    inner.connect();
-  }
-
-  @override
-  void disconnect([Object? error]) {
-    final generation = inner.generation;
-    if (generation != null) {
-      disconnectedGenerations.add(generation);
-    }
-    inner.disconnect(error: error);
-  }
-
-  @override
-  void send(List<int> frame) {
-    inner.send(frame);
-    _completeHelloWaiters();
-  }
-
-  @override
-  Future<void> close() async {
-    isClosed = true;
-    await inner.close();
-  }
-
-  Future<void> waitForHello(int count) {
-    if (helloCount >= count) {
-      return Future<void>.value();
-    }
-    final completer = Completer<void>();
-    _helloWaiters.add((count: count, completer: completer));
-    return completer.future;
-  }
-
-  void _completeHelloWaiters() {
-    final count = helloCount;
-    if (count == 0) {
-      return;
-    }
-    final ready = _helloWaiters
-        .where((waiter) => waiter.count <= count)
-        .toList();
-    for (final waiter in ready) {
-      _helloWaiters.remove(waiter);
-      if (!waiter.completer.isCompleted) {
-        waiter.completer.complete();
-      }
-    }
-  }
-
-  void answerHello({String os = 'ohos', bool privileged = false}) {
-    inner.answerHello(
-      extra: {
-        'platform': {
-          'os': os,
-          'privileged': privileged,
-          'capabilities': const <String>[],
-        },
-      },
-    );
-  }
-}
-
-Matcher _throwsStateError(String message) => throwsA(
-  isA<StateError>().having((error) => error.message, 'message', message),
-);
-
-Future<void> _noopStart() async {}
+import '../flutter/ohos_tunnel.dart';
+import 'session_channel.dart';
 
 HarmonyBackend _createBackend(
-  _SessionChannel channel, {
+  TestSessionChannel channel, {
   Future<void> Function()? start,
 }) {
-  final backend = HarmonyBackend(channel: channel, start: start ?? _noopStart);
+  final backend = HarmonyBackend(channel: channel, start: start ?? noopStart);
   addTearDown(() async {
     await backend.close();
   });
@@ -122,7 +29,7 @@ void main() {
   });
 
   test('accepts a real ohos hello and coalesces a later start', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     var starts = 0;
     final backend = _createBackend(
       channel,
@@ -161,13 +68,13 @@ void main() {
   });
 
   test('rejects a hello for another os and recovers on retry', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     final backend = _createBackend(channel);
 
     final rejected = backend.start();
     final rejection = expectLater(
       rejected,
-      _throwsStateError('Unexpected HarmonyOS core session'),
+      throwsStateErrorWith('Unexpected HarmonyOS core session'),
     );
     await channel.waitForHello(1);
     channel.answerHello(os: 'macos');
@@ -189,13 +96,13 @@ void main() {
   });
 
   test('rejects a privileged hello', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     final backend = _createBackend(channel);
 
     final rejected = backend.start();
     final rejection = expectLater(
       rejected,
-      _throwsStateError('Unexpected HarmonyOS core session'),
+      throwsStateErrorWith('Unexpected HarmonyOS core session'),
     );
     await channel.waitForHello(1);
     channel.answerHello(privileged: true);
@@ -207,7 +114,7 @@ void main() {
   });
 
   test('recovers after a launch failure', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     var attempts = 0;
     final backend = _createBackend(
       channel,
@@ -220,7 +127,7 @@ void main() {
     );
 
     final failed = backend.start();
-    final failure = expectLater(failed, _throwsStateError('launch failed'));
+    final failure = expectLater(failed, throwsStateErrorWith('launch failed'));
     await failure;
 
     expect(channel.connectCount, 0);
@@ -238,7 +145,7 @@ void main() {
   });
 
   test('a later start supersedes an in-flight start', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     final firstEntered = Completer<void>();
     final releaseFirst = Completer<void>();
     var starts = 0;
@@ -278,7 +185,7 @@ void main() {
   });
 
   test('reports unexpected loss once and allows a new handshake', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     final backend = _createBackend(channel);
     final ready = backend.start();
     await channel.waitForHello(1);
@@ -295,7 +202,7 @@ void main() {
   });
 
   test('restart replaces the active session with a new generation', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     var starts = 0;
     final backend = _createBackend(
       channel,
@@ -325,7 +232,7 @@ void main() {
   });
 
   test('the latest concurrent restart wins', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     final restartEntered = Completer<void>();
     final releaseRestart = Completer<void>();
     var starts = 0;
@@ -368,7 +275,7 @@ void main() {
   });
 
   test('close disconnects the active session and is terminal', () async {
-    final channel = _SessionChannel();
+    final channel = TestSessionChannel();
     final backend = _createBackend(channel);
 
     final started = backend.start();
@@ -389,15 +296,15 @@ void main() {
     expect(channel.isClosed, isTrue);
     await expectLater(backend.crashes, emitsDone);
 
-    await expectLater(backend.start(), _throwsStateError('Core closed'));
-    await expectLater(backend.restart(), _throwsStateError('Core closed'));
+    await expectLater(backend.start(), throwsStateErrorWith('Core closed'));
+    await expectLater(backend.restart(), throwsStateErrorWith('Core closed'));
     expect(backend.lifecycleRevision, 2);
   });
 
   test(
     'close supersedes an in-flight start and rejects later starts',
     () async {
-      final channel = _SessionChannel();
+      final channel = TestSessionChannel();
       final entered = Completer<void>();
       final release = Completer<void>();
       var starts = 0;
@@ -429,7 +336,70 @@ void main() {
       expect(channel.generation, isNull);
       expect(channel.isClosed, isTrue);
       await expectLater(backend.crashes, emitsDone);
-      await expectLater(backend.restart(), _throwsStateError('Core closed'));
+      await expectLater(backend.restart(), throwsStateErrorWith('Core closed'));
     },
   );
+
+  for (final missing in [...harmonyMethods, ...harmonyCapabilities]) {
+    test('refuses a session without $missing', () async {
+      final channel = TestSessionChannel();
+      final backend = _createBackend(channel);
+      final rejected = expectLater(backend.start(), throwsStateError);
+      await channel.waitForHello(1);
+      channel.answerHello(
+        methods: harmonyMethods.difference({missing}),
+        capabilities: harmonyCapabilities.difference({missing}),
+      );
+      await rejected;
+      expect(channel.generation, isNull);
+    });
+  }
+
+  for (final state in ['running', 'failed', 'unknown']) {
+    test('never adopts an engine already $state', () async {
+      final channel = TestSessionChannel();
+      final backend = _createBackend(channel);
+      final rejected = expectLater(backend.start(), throwsStateError);
+      await channel.waitForHello(1);
+      channel.answerHello(state: state);
+      await rejected;
+      expect(channel.inner.calls('engine.stop'), isEmpty);
+    });
+  }
+
+  test('refuses a configured engine with an existing fault', () async {
+    final channel = TestSessionChannel();
+    final backend = _createBackend(channel);
+    final rejected = expectLater(backend.start(), throwsStateError);
+    await channel.waitForHello(1);
+    channel.answerHello(state: 'configured', faulted: true);
+    await rejected;
+    expect(channel.generation, isNull);
+    expect(channel.inner.calls('engine.stop'), isEmpty);
+  });
+
+  for (final close in [false, true]) {
+    test(
+      'an unanswered hello cannot hold up ${close ? 'close' : 'restart'}',
+      () async {
+        final channel = TestSessionChannel();
+        final backend = _createBackend(channel);
+        final first = backend.start();
+        await channel.waitForHello(1);
+        final lateId = channel.inner.lastCall('core.hello')['id'];
+        final last = close ? backend.close() : backend.restart();
+        expect(
+          (await first.timeout(const Duration(seconds: 1))).outcome,
+          CoreLifecycleOutcome.superseded,
+        );
+        if (!close) {
+          await channel.waitForHello(2);
+          channel.inner.answer(lateId, helloBody);
+          channel.answerHello();
+        }
+        expect((await last).outcome, CoreLifecycleOutcome.applied);
+        expect(channel.disconnectedGenerations, [1]);
+      },
+    );
+  }
 }

@@ -8,8 +8,6 @@
 #include <array>
 #include <cstddef>
 
-extern "C" uint64_t concord_adopt_fd(int32_t fd);
-
 namespace {
 using Packet = std::array<uint8_t, 36>;
 constexpr size_t kIp = 20;
@@ -47,13 +45,12 @@ PacketProbe::~PacketProbe() {
     if (peer_ >= 0) close(peer_);
 }
 
-uint64_t PacketProbe::Prepare() {
-    if (peer_ >= 0) return 0;
+int PacketProbe::OpenEndpoint() {
+    if (peer_ >= 0) return -1;
     int fds[2];
-    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, fds) != 0) return 0;
+    if (socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, fds) != 0) return -1;
     peer_ = fds[0];
-    // Concord consumes the other end even when adoption fails.
-    return concord_adopt_fd(fds[1]);
+    return fds[1];
 }
 
 bool PacketProbe::Check() {

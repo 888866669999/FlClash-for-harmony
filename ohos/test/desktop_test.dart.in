@@ -3,8 +3,10 @@ import 'dart:convert';
 import 'package:fl_clash/common/layout.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
-import 'package:fl_clash/providers/app.dart';
-import 'package:fl_clash/providers/state.dart';
+import 'package:fl_clash/providers/providers.dart';
+import 'package:fl_clash/state.dart';
+import 'package:fl_clash/views/dashboard/dashboard.dart';
+import 'package:fl_clash/views/dashboard/widgets/widgets.dart';
 import 'package:fl_clash/views/navigation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -15,9 +17,96 @@ import 'package:prism_ui/scroll_behavior.dart';
 import 'package:prism_ui/text_selection_controls.dart';
 import 'package:prism_ui/theme_data.dart';
 
+import 'helpers/test_app.dart';
+import 'helpers/test_profiles.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  group('Desktop input', _inputTests);
+  testWidgets(
+    'free windows keep the desktop card geometry across live resizes',
+    _resizeDashboard,
+    variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+  );
+}
 
+Future<void> _resizeDashboard(WidgetTester tester) async {
+  harmonyDesktop.value = true;
+  addTearDown(() => harmonyDesktop.value = false);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final container = ProviderContainer(
+    overrides: [
+      initProvider.overrideWithBuild((_, _) => true),
+      profilesProvider.overrideWith(TestProfiles.new),
+    ],
+  );
+  addTearDown(container.dispose);
+  globalState.container = container;
+  container.listen(groupsProvider, (_, _) {});
+
+  Rect card(Type type) => tester.getRect(find.byType(type).first);
+  final baseline = <Size, List<Rect>>{};
+  for (final platform in [SupportPlatform.Windows, SupportPlatform.HarmonyOS]) {
+    final ohos = platform == SupportPlatform.HarmonyOS;
+    for (final size in const [
+      Size(1440, 900),
+      Size(800, 900),
+      Size(620, 700),
+      Size(320, 697),
+      Size(1440, 900),
+    ]) {
+      tester.view.physicalSize = size;
+      container.read(viewSizeProvider.notifier).value = size;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: TestApp(child: DashboardView(platform: platform)),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final status = card(StatusCard);
+      final geometry = [status];
+      if (size.width < 640) {
+        expect(status.width, size.width == 320 ? 288 : 560);
+        expect(status.center.dx, size.width / 2);
+        expect(find.byType(VpnCard), ohos ? findsOneWidget : findsNothing);
+        expect(
+          find.byType(NetworkTakeoverCard),
+          ohos ? findsNothing : findsOneWidget,
+        );
+        geometry.add(card(OutboundModeCard));
+      } else {
+        final mode = card(OutboundModeBar);
+        expect(find.byType(SpeedCard), findsNWidgets(2));
+        expect(find.byType(VpnTile), ohos ? findsOneWidget : findsNothing);
+        expect(
+          find.byType(NetworkTakeoverTile),
+          ohos ? findsNothing : findsNWidgets(2),
+        );
+        geometry.addAll([mode, card(SpeedCard)]);
+        if (size.width == 800) {
+          expect(mode.width, 760);
+          expect(find.byType(ConnectionsTableCard), findsNothing);
+        } else {
+          if (ohos) expect(card(VpnTile).size, mode.size);
+          geometry.add(card(ConnectionsTableCard));
+        }
+      }
+      if (!ohos && !baseline.containsKey(size)) {
+        baseline[size] = geometry;
+      } else {
+        expect(geometry, baseline[size], reason: '$platform at $size');
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  }
+}
+
+void _inputTests() {
   setUp(() {
     debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
     addTearDown(() {

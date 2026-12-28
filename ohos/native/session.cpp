@@ -22,6 +22,7 @@
 
 extern "C" {
 int32_t concord_start();
+uint64_t concord_adopt_fd(int32_t fd);
 uint64_t concord_open_callback(bool (*deliver)(void*, const uint8_t*, size_t), void* context,
                                void (*release)(void*));
 int32_t concord_send(uint64_t session, const uint8_t* message, size_t length);
@@ -242,7 +243,8 @@ napi_value Token(napi_env env, uint64_t token) {
 napi_value PrepareLoopback(napi_env env, napi_callback_info info) {
     auto* session = Connected(env, info);
     if (!session) return Fail(env, "Expected a connected session");
-    return Token(env, session->probe.Prepare());
+    const int fd = session->probe.OpenEndpoint();
+    return Token(env, fd < 0 ? 0 : concord_adopt_fd(fd));
 }
 
 napi_value AdoptTunnel(napi_env env, napi_callback_info info) {

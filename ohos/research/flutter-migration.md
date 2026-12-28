@@ -7,7 +7,7 @@
 - [投影脚本](../flutter/project.mjs)仅改临时构建目录。同步时比对五个 UI 目录和三份导航/布局文件。当前 257 个文件中 256 个字节一致，内存卡仅增加同进程条件，不改布局。它们不是 257 个已验收功能。
 - [窗口桥](../flutter/EntryAbility.ets)把 `TYPE_2IN1` 和系统自由多窗状态交给 Prism 选择输入交互，不用屏幕尺寸猜设备。桌面窄窗也按上游使用底栏。普通浮窗不等于进入系统自由多窗。
 - 路径、包信息、单文件选择与保存接入 Stage。偏好用上游 `AtomicFilePreferencesStore`。SQLite 由鸿蒙 NDK 编译。Material 暂用 CPF SDK 导出，需继续做渲染和输入对照。
-- [本地后端](../flutter/ohos_backend.dart)在独立开发包内用上游 FFI 通道，无 VPN 扩展。下文跨进程方案是**下一阶段设计**，不可将原生诊断包的真机结果算作共享客户端的联网验收。
+- [本地后端](../flutter/ohos_backend.dart)在独立开发包内使用上游 FFI。另一个[跨进程实验包](../flutter/README.md#跨进程实验包)验证同一核心与隔离对端的本机收发。两包都没有 VPN 扩展，原生诊断包的真机结果不计作共享客户端联网验收。
 
 下列框架与插件表保留初次调研的候选版本和参考实现。当前实际构建以固定的 `6a06546f` 和[构建脚本](../flutter/build.ps1)为准，不能混用预览分支头的引擎或 HAR。
 
@@ -70,13 +70,23 @@
 | 切面 | 上游入口 | 对接方法与不能跳过的检查 |
 | --- | --- | --- |
 | 平台识别 | [main.dart](../../lib/main.dart)、[system.dart](../../lib/common/system.dart)、[enum.dart](../../lib/enum/enum.dart)、[OHOS TargetPlatform](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/packages/flutter/lib/src/foundation/platform.dart) | 仅在投影中补 `SupportPlatform.HarmonyOS` 和 Prism 的 `TargetPlatform.ohos` 分支，不把鸿蒙标成 Android 或 Windows。 |
-| 核心入口 | [CoreController](../../lib/core/controller.dart)、[CoreManager](../../lib/manager/core_manager.dart) | 投影为 OHOS 分派 `HarmonyBackend`，复用 `CoreClient` 与协议 1。联网前必须以扩展所有的会话替换 UI 进程 FFI。 |
-| 状态与配置 | [state_sync](../../lib/core/state_sync.dart)、[recipe](../../lib/common/recipe.dart)、[proxies](../../lib/providers/actions/proxies.dart) | 优先复用纯模型、格式、原版输入/输出金样。订阅在扩展内，界面只收已裁剪快照，不复用原桌面 RPC 套接字生命周期。 |
-| 存储 | [路径](../../lib/common/path.dart)、[偏好](../../lib/common/preferences.dart)、[数据库](../../lib/database/profiles.dart) | 运行中的选择与已接受配置由扩展唯一写，UI 不另开同一数据库。迁移要覆盖旧样本、schema/version、回退，不能把主机 SQLite 能用等同于 OHOS 可装载。 |
+| 核心入口 | [CoreController](../../lib/core/controller.dart)、[CoreManager](../../lib/manager/core_manager.dart) | 投影为 OHOS 分派 `HarmonyBackend`，复用 `CoreClient` 与协议 1。系统隧道的所有权留在扩展，核心只运行一份。 |
+| 状态与配置 | [state_sync](../../lib/core/state_sync.dart)、[recipe](../../lib/common/recipe.dart)、[proxies](../../lib/providers/actions/proxies.dart) | 复用原版输入、输出和状态同步。必要的跨进程操作限定用途、会话和代次，不向对端暴露任意 RPC。 |
+| 存储 | [路径](../../lib/common/path.dart)、[偏好](../../lib/common/preferences.dart)、[数据库](../../lib/database/profiles.dart) | 保留一个配置写入者，另一进程不另开同一数据库。迁移要覆盖旧样本、schema/version 和回退。 |
 | 视觉和交互 | [首页](../../lib/views/dashboard/dashboard.dart)、[prism_ui](../../plugins/prism_ui/)、[动效规范](../../.agents/architecture.md)、[玻璃](../../.agents/liquid-glass.md) | 先还原状态布局、字体、超椭圆、滚动、键盘、返回手势、分栏，再测 shader、模糊/截图、前后台和帧时；没有可靠渲染证据时采用明确的轻量样式，不默认为等价。 |
 | 本地化与资源 | [arb](../../arb/)、[资源准备](../prepare.mjs) | 原版文案和免责声明作为来源，校验中英键、参数和复数；ArkUI 和 Flutter 不重复要求用户同意同一版本，未同意不启动服务。 |
 
-### 下一阶段：扩展进程与 UI 进程之间的边界
+### 单核心与跨进程边界
+
+**已验证的路线**：保留上游 Dart → `CoreClient` → FFI → Concord，让另一进程只处理系统能力。API 26 电脑模拟器用 [ChildProcess](../test/tunnel/TunnelPeer.ets) 代替扩展，用本机数据报代替 TUN，用回环绑定代替系统保护。实验包不监听公网、不设置系统路由。
+
+1. [控制通道](../native/control_socket.cpp)使用应用私有目录、锁、同 UID 校验和 `SOCK_SEQPACKET`。仅明确请求描述符的操作接受一个 `SCM_RIGHTS`，拒绝截断、额外描述符或不匹配的回执，收到的副本必须具有 `FD_CLOEXEC`。不能把进程内的描述符数字经 MethodChannel 发给另一个进程。
+2. [隧道生命周期](../flutter/ohos_tunnel.dart)从已配置且无故障的引擎启动，获取交付给 `concord_adopt_fd` 的句柄，调用 `tun.start`，验证数据面后再确认引擎状态。反向用主进程的出站套接字向对端请求一次回环绑定。扩展侧不需要再初始化 Concord。
+3. `HarmonyBackend` 串行处理生命周期。停止、重启、断线和关闭会使旧请求失效。回执丢失也按已请求的步骤清理：`tun.stop` → `engine.stop` → 核实状态 → 释放对端。变更超时或清理无法确认时拒绝在该后端实例上重试。断开 FFI 会话不等同于销毁进程内的核心。
+
+**真机准入**：将实验对端换为 `VpnExtensionAbility`，仅在扩展内创建和销毁系统连接；先用本包的单地址路由验证 TUN 交付、逐套接字 `protect`、授权撤销和回收。核对后台冻结、进程退出、切换网络及迟到回执。未通过不得启用共享客户端的连接按钮，也不能在保护失败时改走直连。`Developer` 的 [setup](../../lib/providers/actions/setup.dart) 还会跳过监听，不能只移除启动拦截就报告已连接。
+
+**对照路线**：若真机不能可靠地在主进程运行核心，将唯一的 Concord 迁入扩展，移除本地核心入口和内存条件，并验证受控会话重连。下图只描述该备选方案：
 
 ```text
 上游 Dart 页面 → 现有 Provider → CoreBackend
@@ -97,8 +107,8 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 | 切面 | 已验证 | 剩余门槛 |
 | --- | --- | --- |
 | 构建 | 固定 CPF、引擎与 HAR，API 26 双 ABI Debug；清单、SQLite 原生资产、Concord 导出和 ELF 检查 | 完整配置路径 Release/AOT、依赖许可证与正式分发 |
-| 页面与交互 | 手机、平板、电脑模拟器；同一代理页缩放、切页、选中保持、文件往返；逻辑宽度和桌面事件测试 | MatePad 上共享客户端、自由多窗动态切换、键鼠与输入法、无障碍、真机玻璃和掉帧 |
-| 服务 | 本地核心握手与配置处理；另一个包独立验证限时隧道 | 原版控制器经授权 IPC 接入扩展，处理授权与撤销、上下线、进程死亡重连、切网与回滚，再测真实 DNS 和出站 |
+| 页面与交互 | 手机、平板、电脑模拟器；同一代理页缩放、切页、选中保持、文件往返；仪表盘缩放与回宽、共享卡片在两种平台参数下的几何对照 | [窄窗首轮变形复查](../flutter/README.md#设备与输入)、MatePad 上共享客户端、自由多窗动态切换、键鼠与输入法、无障碍、真机玻璃和掉帧 |
+| 服务 | 本地核心握手和配置处理；[跨进程实验](../flutter/README.md#跨进程实验包)验证单核心双向传递描述符与取消回收；独立原生诊断包验证限时隧道 | 原版控制器经授权 IPC 接入扩展，处理授权与撤销、上下线、进程死亡重连、切网与回滚，再测真实 TUN、DNS 和出站 |
 | 维护 | 实际依赖锁、界面差异和锚点负例；保留独立诊断包 | 目标上游版本双 ABI 重建、冷启动和稳态/峰值 RSS、120 Hz 帧预算、升级与回退 |
 
 每次更新按[同步手册](upstream-sync.md)重新验收；不要由页面可见推断后端能力，也不要把模拟器帧率当作设备性能。

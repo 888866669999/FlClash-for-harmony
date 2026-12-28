@@ -1,0 +1,281 @@
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:ffi/ffi.dart';
+import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/core/api/rpc_core_api.dart';
+import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/core/ohos_backend.dart';
+import 'package:fl_clash/core/ohos_tunnel.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+const _host = MethodChannel('org.flclash.harmony/tunnelLab');
+String _profile(int port) =>
+    '''mixed-port: 0
+allow-lan: false
+mode: rule
+geo-auto-update: false
+profile:
+  store-selected: false
+dns:
+  enable: false
+geox-url:
+  mmdb: ""
+  asn: ""
+  geosite: ""
+unified-delay: false
+proxies:
+  - {name: LOCAL-CHECK, type: http, server: 127.0.0.1, port: $port}
+rules:
+  - MATCH,REJECT
+''';
+
+Future<void> _report(String stage) =>
+    _host.invokeMethod<void>('report', {'stage': stage});
+
+void _require(bool ok) {
+  if (!ok) throw StateError('Unexpected lab result');
+}
+
+Future<int> _request(String root, String id, String action) => Isolate.run(() {
+  final request = DynamicLibrary.open('libflclash_peer.so')
+      .lookupFunction<
+        Int32 Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>),
+        int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>)
+      >('peer_request');
+  final adopt = DynamicLibrary.open('libconcord.so')
+      .lookupFunction<Uint64 Function(Int32), int Function(int)>(
+        'concord_adopt_fd',
+      );
+  return using((arena) {
+    final result = request(
+      root.toNativeUtf8(allocator: arena),
+      id.toNativeUtf8(allocator: arena),
+      action.toNativeUtf8(allocator: arena),
+    );
+    return action == 'take' && result >= 3 ? adopt(result) : result;
+  });
+});
+
+typedef _Install = Pointer<NativeFunction<Int32 Function(Pointer<Void>)>>;
+
+void _hostForDelay([String? root, String? id]) {
+  final install = DynamicLibrary.open('libconcord.so')
+      .lookup<NativeFunction<Int32 Function(Pointer<Void>)>>(
+        'concord_set_platform_host',
+      );
+  final attach = DynamicLibrary.open('libflclash_peer.so')
+      .lookupFunction<
+        Int32 Function(_Install, Pointer<Utf8>, Pointer<Utf8>),
+        int Function(_Install, Pointer<Utf8>, Pointer<Utf8>)
+      >('peer_host');
+  using((arena) {
+    _require(
+      attach(
+            install,
+            root?.toNativeUtf8(allocator: arena) ?? nullptr,
+            id?.toNativeUtf8(allocator: arena) ?? nullptr,
+          ) ==
+          0,
+    );
+  });
+}
+
+Future<int> _waitForPeer(String root, String run, String action) async {
+  for (var retry = 0; retry < 60; retry++) {
+    final answer = await _request(root, run, action);
+    if (answer > 0) return answer;
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+  }
+  throw StateError('Peer deadline');
+}
+
+final class _Peer implements TunnelPort {
+  final String root;
+  final String id;
+  final CoreApi api;
+  final void Function()? onAdopted;
+  bool _released = false;
+  static const _url = 'http://192.0.2.2:18080/generate_204';
+
+  _Peer(this.root, this.id, this.api, {this.onAdopted});
+
+  @override
+  Future<InheritedTunnel> acquire() async {
+    final handle = await _request(root, id, 'take');
+    _require(!_released && handle > 0);
+    onAdopted?.call();
+    return (
+      handle: handle,
+      mtu: 1400,
+      address: const ['192.0.2.1/30'],
+      dns: const <String>[],
+    );
+  }
+
+  Future<int> _delay() async {
+    _require(!_released);
+    final result = await api.testDelay('LOCAL-CHECK', url: _url, timeout: 1500);
+    _require(!_released && result.name == 'LOCAL-CHECK' && result.url == _url);
+    return result.value;
+  }
+
+  @override
+  Future<void> verify() async {
+    _require(await _request(root, id, 'take') == -1);
+    final before = (await api.stats(view: StatsView.detail)).tun!;
+    _require(await _request(root, id, 'echo') == 1);
+    final after = (await api.stats(view: StatsView.detail)).tun!;
+    _require(
+      !_released &&
+          after.icmpEcho == before.icmpEcho! + 1 &&
+          after.rxPackets == before.rxPackets! + 1 &&
+          after.rxDropped == 0 &&
+          after.txErrors == 0,
+    );
+    try {
+      _hostForDelay(root, '$id:stale');
+      _require(await _delay() == -2 && !_released);
+      _hostForDelay(root, id);
+      final delay = await _delay();
+      _require(delay > 0 && delay <= 1500);
+      _require(await _request(root, id, 'served') == 1);
+      _require(await _delay() == -2 && !_released);
+      _hostForDelay(root, id);
+      _require(await _delay() == -2);
+    } finally {
+      if (!_released) _hostForDelay();
+    }
+    _require(await _delay() == -2);
+  }
+
+  @override
+  Future<void> release() async {
+    _released = true;
+    _hostForDelay();
+    _require(await _request(root, id, 'drop') == 1);
+    _require(await _request(root, id, 'drop') == -2);
+    _require(await _request(root, id, 'take') == -1);
+  }
+}
+
+Future<void> _configure(HarmonyBackend backend, String cache, int port) async {
+  final api = backend.api as RpcCoreApi;
+  final home = await Directory('$cache/tunnel-lab').create();
+  final profile = await File(
+    '${home.path}/reject.yaml',
+  ).writeAsString(_profile(port), flush: true);
+  await api.init(home: home.path);
+  final result = await api.client.call(
+    'config.apply',
+    params: {
+      'source': {
+        'whole': {'path': profile.path},
+      },
+    },
+    decode: (r) => ConfigApplyResult.fromJson(r as JsonMap),
+  );
+  _require(result.warnings.isEmpty && result.compose == null);
+  final general = await api.client.call(
+    'config.general',
+    decode: (r) => r as JsonMap,
+  );
+  for (final key in [
+    'port',
+    'mixedPort',
+    'redirPort',
+    'tproxyPort',
+    'socksPort',
+  ]) {
+    _require(general[key] == 0);
+  }
+  _require(
+    general['fellBack'] != true &&
+        general['allowLan'] == false &&
+        general['mode'] == 'rule' &&
+        general['geoAutoUpdate'] == false &&
+        (general['tun'] as JsonMap)['enable'] == false,
+  );
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  loadAppLocalizations(const Locale('en'));
+  final backend = HarmonyBackend();
+  var stage = 'launch';
+  var failure = '';
+  String? root;
+  String? run;
+  try {
+    final params = (await _host.invokeListMethod<String>('launch'))!;
+    root = params[0];
+    run = params[1];
+    stage = 'handshake';
+    await backend.start();
+    stage = 'peer';
+    final port = await _waitForPeer(root, run, 'ready');
+    stage = 'profile';
+    await _configure(backend, params[2], port);
+    stage = 'cancel';
+    Future<void>? drain;
+    final cancelled = _Peer(
+      root,
+      '$run:1',
+      backend.api,
+      onAdopted: () {
+        drain = backend.stopTunnel();
+      },
+    );
+    try {
+      await backend.startTunnel(cancelled);
+      throw StateError('Cancellation ignored');
+    } on StateError catch (error) {
+      _require(error.message == 'Tunnel cancelled' && drain != null);
+    }
+    await drain;
+    await _report('cancel.ok');
+    for (var i = 1; i <= 10; i++) {
+      stage = 'start.$i';
+      final tunnel = _Peer(root, '$run:${i + 1}', backend.api);
+      await backend.startTunnel(tunnel);
+      stage = 'stop.$i';
+      if (i % 3 == 0) {
+        await backend.restart();
+      } else if (i == 10) {
+        await backend.close();
+      } else {
+        await backend.stopTunnel();
+      }
+      await _report('round.$i.ok');
+    }
+  } catch (error, trace) {
+    final line = RegExp(
+      r'tunnel_lab.dart:(\d+)',
+    ).allMatches(trace.toString()).take(2).map((m) => m[1]).join('.');
+    final kind = switch (error) {
+      StateError() => 'StateError',
+      TimeoutException() => 'TimeoutException',
+      PlatformException() => 'PlatformException',
+      _ => 'Error',
+    };
+    failure = 'FAIL.$stage.$kind.${line.isEmpty ? '0' : line}';
+  } finally {
+    try {
+      await backend.close();
+    } catch (_) {
+      if (failure.isEmpty) failure = 'FAIL.close';
+    }
+    if (root != null && run != null) {
+      try {
+        _require(await _request(root, run, 'exit') == 1);
+        _require(await _waitForPeer(root, run, 'absent') == 1);
+      } catch (_) {
+        if (failure.isEmpty) failure = 'FAIL.peerExit';
+      }
+    }
+    await _report(failure.isEmpty ? 'PASS' : failure);
+  }
+}

@@ -49,14 +49,14 @@ export const edits = {
   'lib/main.dart': [
     ["import 'common/preferences_store.dart';", "import 'common/preferences_store.dart';\nimport 'common/ohos_picker.dart';\nimport 'common/ohos_window.dart';"],
     ['      WidgetsFlutterBinding.ensureInitialized();',
-      '      WidgetsFlutterBinding.ensureInitialized();\n      if (Platform.isOhos) registerHarmonyPicker();'],
-    ['if (Platform.isWindows || Platform.isLinux)', 'if (Platform.isOhos || Platform.isWindows || Platform.isLinux)'],
-    ['await RustLib.init();', 'if (Platform.isOhos) {\n          await harmonyWindow.initialize();\n        } else {\n          await RustLib.init();\n        }'],
+      '      WidgetsFlutterBinding.ensureInitialized();\n      if (system.isOhos) registerHarmonyPicker();'],
+    ['if (Platform.isWindows || Platform.isLinux)', 'if (system.isOhos || Platform.isWindows || Platform.isLinux)'],
+    ['await RustLib.init();', 'if (system.isOhos) {\n          await harmonyWindow.initialize();\n        } else {\n          await RustLib.init();\n        }'],
     ['defaultTargetPlatform == TargetPlatform.android ||',
       'defaultTargetPlatform == TargetPlatform.ohos ||\n      defaultTargetPlatform == TargetPlatform.android ||'],
   ],
   'lib/common/system.dart': [
-    ['bool get isAndroid =>', 'bool get isOhos => Platform.isOhos;\n\n  bool get isAndroid =>'],
+    ['bool get isAndroid =>', "bool get isOhos => Platform.operatingSystem == 'ohos';\n\n  bool get isAndroid =>"],
     ['    return native.osMajorVersion();', `    if (isOhos) {
       final version = await ${platform}.invokeMethod<int>('sdkApiVersion');
       if (version == null) throw StateError('Missing HarmonyOS API version');
@@ -68,10 +68,10 @@ export const edits = {
   'lib/common/picker.dart': [
     ['if (!system.isAndroid && uri != null', 'if (!system.isAndroid && !system.isOhos && uri != null'],
   ],
-  'lib/common/path.dart': [['      getDownloadsDirectory;', '      Platform.isOhos ? () async => null : getDownloadsDirectory;']],
+  'lib/common/path.dart': [['      getDownloadsDirectory;', '      system.isOhos ? () async => null : getDownloadsDirectory;']],
   'lib/enum/enum.dart': [
     ['  Android;', '  Android,\n  HarmonyOS;'],
-    ['    } else if (system.isAndroid) {', `    } else if (Platform.isOhos) {
+    ['    } else if (system.isAndroid) {', `    } else if (system.isOhos) {
       return SupportPlatform.HarmonyOS;
     } else if (system.isAndroid) {`],
     ['vpnButton(platforms: [SupportPlatform.Android])',
@@ -82,7 +82,7 @@ export const edits = {
       'List<DashboardWidget> get platformDefaultDashboardWidgets => !isDesktopPlatform'],
   ],
   'lib/application.dart': [
-    ['  final platformApp = isDesktop', `  if (Platform.isOhos) {
+    ['  final platformApp = isDesktop', `  if (system.isOhos) {
     return AppEnvManager(
       child: LocaleManager(
         child: ThemeManager(child: AppStateManager(child: CoreManager(child: child))),
@@ -90,7 +90,7 @@ export const edits = {
     );
   }
   final platformApp = isDesktop`],
-    ['      _autoUpdateProfilesTask();\n      _initLink();', `      if (!Platform.isOhos) {
+    ['      _autoUpdateProfilesTask();\n      _initLink();', `      if (!system.isOhos) {
         _autoUpdateProfilesTask();
         _initLink();
       }`],
@@ -104,7 +104,7 @@ export const edits = {
     ['if (!system.isAndroid)', 'if (!system.isAndroid && !system.isOhos)'],
   ],
   'lib/providers/actions/system.dart': [
-    ['      await app?.moveTaskToBack();', `      if (Platform.isOhos) {
+    ['      await app?.moveTaskToBack();', `      if (system.isOhos) {
         await ${platform}.invokeMethod<void>('background');
         return;
       }
@@ -112,11 +112,11 @@ export const edits = {
   ],
   'lib/bootstrap.dart': [
     ['    unawaited(_container.read(updateActionProvider.notifier).checkUpdate());',
-      '    if (!Platform.isOhos) unawaited(_container.read(updateActionProvider.notifier).checkUpdate());'],
+      '    if (!system.isOhos) unawaited(_container.read(updateActionProvider.notifier).checkUpdate());'],
     ['    if (!_bootDecision.isDegraded) {\n      unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());',
-      '    if (!Platform.isOhos && !_bootDecision.isDegraded) {\n      unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());'],
+      '    if (!system.isOhos && !_bootDecision.isDegraded) {\n      unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());'],
     ['    unawaited(_container.read(locationPermissionsProvider.notifier).refresh());',
-      '    if (!Platform.isOhos) unawaited(_container.read(locationPermissionsProvider.notifier).refresh());'],
+      '    if (!system.isOhos) unawaited(_container.read(locationPermissionsProvider.notifier).refresh());'],
   ],
   'lib/providers/config.dart': [
     ["import 'package:fl_clash/models/models.dart';",
@@ -134,16 +134,16 @@ export const edits = {
     ['config.vpnProps', 'config.vpnProps.copyWith(enable: false)', 2],
   ],
   'lib/providers/actions/setup.dart': [
-    ['final autoRun = ref.read(appSettingProvider).autoRun;', 'final autoRun = !Platform.isOhos && ref.read(appSettingProvider).autoRun;'],
+    ['final autoRun = ref.read(appSettingProvider).autoRun;', 'final autoRun = !system.isOhos && ref.read(appSettingProvider).autoRun;'],
     ['  Future<bool> setRunning(bool running, {bool initialize = false}) {', `  Future<bool> setRunning(bool running, {bool initialize = false}) {
-    if (Platform.isOhos && running) {
+    if (system.isOhos && running) {
       dialogs.showBanner(currentAppLocalizations.vpnServiceStartFailed, level: BannerLevel.error);
       return Future.value(false);
     }`],
   ],
   'lib/core/controller.dart': [
     ["import 'dart:io';", "import 'dart:io';\nimport 'ohos_backend.dart';"],
-    ['system.isAndroid ? coreLib! : coreService!', 'Platform.isOhos ? HarmonyBackend() : system.isAndroid ? coreLib! : coreService!'],
+    ['system.isAndroid ? coreLib! : coreService!', 'system.isOhos ? HarmonyBackend() : system.isAndroid ? coreLib! : coreService!'],
   ],
 };
 
@@ -231,7 +231,7 @@ function clean(out) {
   }
 }
 
-function project(out) {
+function project(out, lab) {
   checkInputs();
   clean(out);
   function copy(path) {
@@ -253,8 +253,14 @@ function project(out) {
   for (const name of ['ohos_picker', 'ohos_window']) {
     write(join(out, `lib/common/${name}.dart`), read(`ohos/flutter/${name}.dart`));
   }
+  if (lab) write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
-  write(join(out, 'lib/core/ohos_backend.dart'), read('ohos/flutter/ohos_backend.dart'));
+  for (const name of ['test_app', 'test_profiles']) {
+    write(join(out, `build/helpers/${name}.dart`), read(`test/helpers/${name}.dart`));
+  }
+  for (const name of ['ohos_backend', 'ohos_tunnel']) {
+    write(join(out, `lib/core/${name}.dart`), read(`ohos/flutter/${name}.dart`));
+  }
   write(join(out, 'cpf_material/lib/material_ui.dart'), "export 'package:flutter/material.dart';\n");
   write(join(out, 'cpf_material/pubspec.yaml'), `name: material_ui
 publish_to: none
@@ -268,7 +274,8 @@ dependencies:
   write(join(out, 'pubspec_overrides.yaml'), 'dependency_overrides:\n  material_ui:\n    path: cpf_material\n');
 }
 
-function host(out, target) {
+function host(out, target, lab) {
+  if (lab !== existsSync(join(out, 'lib/tunnel_lab.dart'))) throw new Error('Mismatched tunnel lab projection');
   checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'));
   checkFrontend(out);
   const dir = join(out, 'ohos');
@@ -286,41 +293,59 @@ function host(out, target) {
     'oh-package.json5', 'entry/build-profile.json5', 'AppScope/resources/base/profile/configuration.json',
     `${main}/resources/base/profile/main_pages.json`, `${main}/resources/base/element/color.json`,
     `${main}/resources/dark/element/color.json`]) copy(`ohos/${path}`, path);
-  copy('ohos/flutter/EntryAbility.ets', `${main}/ets/entryability/EntryAbility.ets`);
-  copy('ohos/flutter/Documents.ets', `${main}/ets/entryability/Documents.ets`);
+  const dependencies = { '@ohos/flutter_ohos': 'file:../flutter.har' };
+  if (lab) {
+    for (const name of ['EntryAbility', 'TunnelPeer']) {
+      copy(`ohos/test/tunnel/${name}.ets`, `${main}/ets/entryability/${name}.ets`);
+    }
+    const peer = 'libflclash_peer.so';
+    const types = join(dir, 'native', peer);
+    write(join(types, 'oh-package.json5'), JSON.stringify({ name: peer, version: '1.0.0', types: './index.d.ts' }));
+    write(join(types, 'index.d.ts'), 'export const serve: (params: string) => void;\n');
+    dependencies[peer] = `file:../native/${peer}`;
+  } else {
+    copy('ohos/flutter/EntryAbility.ets', `${main}/ets/entryability/EntryAbility.ets`);
+    copy('ohos/flutter/Documents.ets', `${main}/ets/entryability/Documents.ets`);
+  }
   copy('ohos/flutter/Index.ets', `${main}/ets/pages/Index.ets`);
   copy('android/app/src/main/ic_launcher-playstore.png', 'AppScope/resources/base/media/app_icon.png');
   copy('assets/images/icon.png', `${main}/resources/base/media/glyph.png`);
   const bundle = JSON.parse(read('ohos/AppScope/app.json5'));
-  bundle.app.bundleName = 'org.flclash.harmony.flutterlab';
+  bundle.app.bundleName = lab ? 'org.flclash.harmony.tunnellab' : 'org.flclash.harmony.flutterlab';
   const module = JSON.parse(read(`ohos/${main}/module.json5`));
   delete module.module.extensionAbilities;
-  module.module.requestPermissions.push({
-    name: 'ohos.permission.READ_PASTEBOARD', reason: '$string:paste_reason',
-    usedScene: { abilities: ['EntryAbility'], when: 'inuse' },
-  });
-  for (const [locale, value] of Object.entries({
-    base: 'Read the clipboard when you paste text or import a profile from it.',
-    zh_CN: '在你粘贴文本或从剪贴板导入配置时读取剪贴板。',
-    zh_TW: '在你貼上文字或從剪貼簿匯入設定時讀取剪貼簿。',
-  })) {
-    write(join(dir, `${main}/resources/${locale}/element/string.json`),
-      JSON.stringify({ string: [{ name: 'paste_reason', value }] }));
+  if (lab) {
+    module.module.deviceTypes = ['2in1'];
+  } else {
+    module.module.requestPermissions.push({
+      name: 'ohos.permission.READ_PASTEBOARD', reason: '$string:paste_reason',
+      usedScene: { abilities: ['EntryAbility'], when: 'inuse' },
+    });
+    for (const [locale, value] of Object.entries({
+      base: 'Read the clipboard when you paste text or import a profile from it.',
+      zh_CN: '在你粘贴文本或从剪贴板导入配置时读取剪贴板。',
+      zh_TW: '在你貼上文字或從剪貼簿匯入設定時讀取剪貼簿。',
+    })) {
+      write(join(dir, `${main}/resources/${locale}/element/string.json`),
+        JSON.stringify({ string: [{ name: 'paste_reason', value }] }));
+    }
   }
   write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
   write(join(dir, `${main}/module.json5`), JSON.stringify(module));
   write(join(dir, 'AppScope/resources/base/element/string.json'),
-    JSON.stringify({ string: [{ name: 'app_name', value: 'FlClash Flutter Dev' }] }));
+    JSON.stringify({ string: [{ name: 'app_name', value: lab ? 'FlClash Tunnel Lab' : 'FlClash Flutter Dev' }] }));
   write(join(dir, 'entry/hvigorfile.ts'), `import { hapTasks } from '@ohos/hvigor-ohos-plugin';
 export default { system: hapTasks, plugins: [] };
 `);
   write(join(dir, 'entry/oh-package.json5'), JSON.stringify({ name: 'entry', version: '1.0.0',
-    dependencies: { '@ohos/flutter_ohos': 'file:../flutter.har' } }));
+    dependencies }));
   cpSync(assets, join(dir, main, 'resources/rawfile/flutter_assets'), { recursive: true });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [, , step, target] = process.argv;
+  const [, , step, target, mode] = process.argv;
+  const lab = mode === 'tunnel-lab';
+  if ((mode && !lab) || (lab && target !== 'x64')) throw new Error('Expected x64 for the isolated tunnel lab');
   if (!['x64', 'arm64'].includes(target)) throw new Error('Expected x64 or arm64');
   let out = realpathSync(root);
   for (const name of ['build', 'ohos-flutter', target]) {
@@ -328,8 +353,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink() ||
         (existsSync(out) && realpathSync(out) !== out)) throw new Error(`Unexpected redirect: ${out}`);
   }
-  if (step === 'project') project(out);
-  else if (step === 'host') host(out, target);
+  if (step === 'project') project(out, lab);
+  else if (step === 'host') host(out, target, lab);
   else if (step === 'clean') clean(out);
   else throw new Error('Expected project, host or clean');
 }

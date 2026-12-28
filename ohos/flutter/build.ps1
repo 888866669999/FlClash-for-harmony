@@ -4,6 +4,7 @@ param(
     [string]$Flutter = $env:CPF_FLUTTER_ROOT,
     [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'x86_64',
     [switch]$Offline,
+    [switch]$TunnelLab,
     [switch]$KeepWork
 )
 
@@ -16,6 +17,23 @@ $repo = Split-Path (Split-Path $PSScriptRoot)
 $Abi = $Abi.ToLowerInvariant()
 $target = if ($Abi -eq 'x86_64') { 'x64' } else { 'arm64' }
 $arch = if ($Abi -eq 'x86_64') { 'x86_64' } else { 'aarch64' }
+$mode = @()
+$bundle = 'org.flclash.harmony.flutterlab'
+$devices = '2in1,phone,tablet'
+$permissions = 'ohos.permission.INTERNET,ohos.permission.READ_PASTEBOARD'
+$libraries = @('libflutter.so', 'libconcord.so', 'libflclash_sqlite3.so')
+$entry = 'lib/main.dart'
+$artifactName = "FlClash-Flutter-$Abi-unsigned.hap"
+if ($TunnelLab) {
+    if ($target -ne 'x64') { throw 'The tunnel lab requires the x86_64 simulator.' }
+    $mode += 'tunnel-lab'
+    $bundle = 'org.flclash.harmony.tunnellab'
+    $devices = '2in1'
+    $permissions = 'ohos.permission.INTERNET'
+    $libraries += 'libflclash_peer.so'
+    $entry = 'lib/tunnel_lab.dart'
+    $artifactName = 'FlClash-TunnelLab-x86_64-unsigned.hap'
+}
 $output = "$repo/build/ohos-flutter"
 $work = "$output/$target"
 $sdk = (Get-Content -LiteralPath "$cli/sdk/default/sdk-pkg.json" -Raw | ConvertFrom-Json).data
@@ -63,11 +81,11 @@ function Test-FlutterHap($path) {
         $module = $manifest.module
         $api = (Read-Entry $zip 'pack.info').summary.modules[0].apiVersion
         $ability = $module.abilities[0]
-        if ($manifest.app.bundleName -cne 'org.flclash.harmony.flutterlab' -or $manifest.app.debug -ne $true -or
+        if ($manifest.app.bundleName -cne $bundle -or $manifest.app.debug -ne $true -or
             $manifest.app.compileSdkVersion -ne $sdk.version -or $api.compatible -ne 26 -or $api.target -ne 26 -or
             $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -or
-            (($module.requestPermissions.name | Sort-Object) -join ',') -cne 'ohos.permission.INTERNET,ohos.permission.READ_PASTEBOARD' -or
-            (($module.deviceTypes | Sort-Object) -join ',') -cne '2in1,phone,tablet' -or
+            (($module.requestPermissions.name | Sort-Object) -join ',') -cne $permissions -or
+            (($module.deviceTypes | Sort-Object) -join ',') -cne $devices -or
             (($ability.supportWindowMode | Sort-Object) -join ',') -cne 'floating,fullscreen,split' -or
             $ability.minWindowWidth -ne 320 -or $ability.minWindowHeight -ne 240) {
             throw 'Unexpected Developer app identity, permission, device or window contract.'
@@ -76,8 +94,8 @@ function Test-FlutterHap($path) {
         $native = (Read-Entry $zip "$assets/NativeAssetsManifest.json").'native-assets'."ohos_$target"
         if (($native.'package:sqlite3/src/ffi/libsqlite3.g.dart' -join ',') -cne 'system,libflclash_sqlite3.so' -or
             !$zip.GetEntry("$assets/kernel_blob.bin").Length -or !$zip.GetEntry('ets/modules.abc').Length -or
-            @($zip.Entries | Where-Object { $_.Name -like '*.so' }).Count -ne 3) { throw 'Invalid Flutter assets.' }
-        foreach ($name in 'libflutter.so', 'libconcord.so', 'libflclash_sqlite3.so') {
+            @($zip.Entries | Where-Object { $_.Name -like '*.so' }).Count -ne $libraries.Count) { throw 'Invalid Flutter assets.' }
+        foreach ($name in $libraries) {
             $entry = $zip.GetEntry("libs/$Abi/$name")
             if (!$entry.Length) { throw "Missing $Abi/$name" }
             $stream = $entry.Open()
@@ -112,7 +130,7 @@ try {
     $env:FLCLASH_CONCORD_ONLY = '1'
     $pubArgs = @()
     if ($Offline) { $pubArgs += '--offline'; $env:CARGO_NET_OFFLINE = 'true' }
-    & $node "$PSScriptRoot/project.mjs" project $target
+    & $node "$PSScriptRoot/project.mjs" project $target @mode
     if ($LASTEXITCODE) { throw 'Flutter projection failed.' }
     $projected = $true
     & $node "$repo/ohos/build-native.mjs" $Abi
@@ -121,15 +139,33 @@ try {
     & "$cpf/bin/flutter.bat" --no-version-check pub get @pubArgs
     if ($LASTEXITCODE) { throw 'Flutter dependencies failed.' }
     $defines = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('DEVELOPER=true'))
-    & "$cpf/bin/flutter.bat" --no-version-check assemble "-dTargetPlatform=ohos-$target" '-dTargetFile=lib/main.dart' `
+    & "$cpf/bin/flutter.bat" --no-version-check assemble "-dTargetPlatform=ohos-$target" "-dTargetFile=$entry" `
         -dBuildMode=debug "-dDartDefines=$defines" --output=build/ohos debug_ohos_application
     if ($LASTEXITCODE) { throw 'Flutter assembly failed.' }
-    & $node "$PSScriptRoot/project.mjs" host $target
+    & $node "$PSScriptRoot/project.mjs" host $target @mode
     if ($LASTEXITCODE) { throw 'Host staging failed.' }
     Copy-Item -LiteralPath "$cpf/bin/cache/artifacts/engine/ohos-$target/flutter.har" -Destination 'ohos/flutter.har'
     $libs = "$work/ohos/entry/libs/$Abi"
     [void][IO.Directory]::CreateDirectory($libs)
     Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libconcord.so" -Destination $libs
+    if ($TunnelLab) {
+        $ndk = $env:OHOS_SDK_NATIVE
+        & "$ndk/llvm/bin/clang.exe" "--target=$arch-linux-ohos" "--sysroot=$ndk/sysroot" -D__MUSL__ -DFLCLASH_SERVICE_LAB=1 `
+            -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wextra -Werror -fPIC -O2 -shared `
+            '-Wl,-z,defs' '-Wl,-z,max-page-size=16384' '-Wl,-soname,libflclash_peer.so' '-Wl,--strip-all' "-I$repo/ohos/native" `
+            "$repo/ohos/native/control_socket.cpp" "$repo/ohos/native/packet_probe.cpp" "$repo/ohos/native/proxy_probe.cpp" `
+            "$repo/ohos/test/tunnel/peer.cpp" "$repo/ohos/test/tunnel/loopback_host.cpp" "$repo/ohos/test/tunnel/descriptors.cpp" `
+            '-lace_napi.z' -lc++_static -lc++abi -o "$libs/libflclash_peer.so"
+        if ($LASTEXITCODE) { throw 'Tunnel peer build failed.' }
+        $dynamic = & "$ndk/llvm/bin/llvm-readelf.exe" -d "$libs/libflclash_peer.so"
+        if ($LASTEXITCODE) { throw 'Cannot inspect tunnel peer.' }
+        $needed = foreach ($line in $dynamic) {
+            if ($line -match '\(NEEDED\).*?\[([^\]]+)\]') { $Matches[1] }
+        }
+        if ((($needed | Sort-Object) -join ',') -cne 'libace_napi.z.so,libc.so') {
+            throw 'The isolated tunnel peer must not load a second core.'
+        }
+    }
     Build-Sqlite $libs
     Set-Location -LiteralPath "$work/ohos"
     & "$cli/bin/ohpm.bat" install
@@ -140,7 +176,7 @@ try {
     if ($LASTEXITCODE -or (Get-Content -LiteralPath "$work/lint.json" -Raw) -notmatch '^\s*\[\s*\]\s*$') { throw 'ArkTS lint failed.' }
     $hap = 'entry/build/default/outputs/default/entry-default-unsigned.hap'
     Test-FlutterHap (Resolve-Path -LiteralPath $hap).Path
-    $artifact = "$work/FlClash-Flutter-$Abi-unsigned.hap"
+    $artifact = "$work/$artifactName"
     [IO.File]::Move((Resolve-Path -LiteralPath $hap).Path, $artifact, $true)
     Write-Host "Unsigned Flutter Developer HAP: $artifact"
     Write-Host "SHA256: $((Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash)"

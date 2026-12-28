@@ -10,6 +10,8 @@ import 'package:fl_clash/core/api/frame_channel.dart';
 import 'package:fl_clash/core/api/rpc_core_api.dart';
 import 'package:fl_clash/core/core.dart';
 
+import 'ohos_tunnel.dart';
+
 // The isolated Developer bundle has no VPN extension or socket protector.
 Future<void> _startLocalCore() => Isolate.run(() {
   if (!developerBuild || Platform.operatingSystem != 'ohos') {
@@ -29,6 +31,10 @@ final class HarmonyBackend extends CoreBackend {
   late final StreamSubscription<ChannelEvent> _events;
   late final _client = CoreClient(_channel);
   int? _active;
+  int? _opening;
+  int _tunnelRevision = 0;
+  HarmonyTunnel? _tunnel;
+  bool _uncertain = false;
   int _revision = 0;
   Future<void> _tail = Future.value();
   Future<CoreLifecycleResult>? _closing;
@@ -39,6 +45,9 @@ final class HarmonyBackend extends CoreBackend {
     _events = _channel.events.listen((event) {
       if (event is ChannelDisconnected && event.generation == _active) {
         _active = null;
+        if (_tunnel != null) {
+          unawaited(stopTunnel().catchError((Object _) {}));
+        }
         _crashes.add(currentAppLocalizations.coreUnavailableTip);
       }
     });
@@ -59,21 +68,88 @@ final class HarmonyBackend extends CoreBackend {
   @override
   Future<CoreLifecycleResult> restart() => _connect(replace: true);
 
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    final operation = _tail.then((_) => action());
+    _tail = operation.then<void>((_) {}, onError: (Object _) {});
+    return operation;
+  }
+
+  void _interrupt() {
+    ++_tunnelRevision;
+    _tunnel?.cancel();
+    if (_opening != null && _opening == _channel.generation) _disconnect();
+  }
+
+  Future<void> startTunnel(TunnelPort port) {
+    if (_closing != null) return Future.error(StateError('Core closed'));
+    final revision = _tunnelRevision;
+    final generation = _active;
+    return _enqueue(() async {
+      bool connected() =>
+          generation != null &&
+          generation == _active &&
+          generation == _channel.generation;
+      if (_uncertain ||
+          generation == null ||
+          !connected() ||
+          revision != _tunnelRevision ||
+          _tunnel != null) {
+        throw StateError('No idle HarmonyOS session');
+      }
+      final tunnel = _tunnel = HarmonyTunnel(
+        _client,
+        generation,
+        port,
+        connected,
+      );
+      try {
+        await tunnel.start();
+      } catch (_) {
+        await _release();
+        rethrow;
+      }
+    });
+  }
+
+  Future<void> stopTunnel() {
+    if (_closing != null) return _closing!.then((_) {});
+    ++_tunnelRevision;
+    _tunnel?.cancel();
+    return _enqueue(_release);
+  }
+
+  Future<void> _release() async {
+    final tunnel = _tunnel;
+    _tunnel = null;
+    if (tunnel != null) {
+      _uncertain = !await tunnel.stop();
+    }
+    if (_uncertain) throw StateError('Tunnel cleanup unconfirmed');
+  }
+
   void _disconnect() {
+    _opening = null;
     _active = null;
     _channel.disconnect();
   }
 
   Future<CoreLifecycleResult> _connect({required bool replace}) {
     if (_closing != null) return Future.error(StateError('Core closed'));
+    if (replace || _opening != null) _interrupt();
     final revision = ++_revision;
-    final operation = _tail.then((_) async {
+    return _enqueue(() async {
       CoreLifecycleResult result(CoreLifecycleOutcome outcome) =>
           CoreLifecycleResult(revision: revision, outcome: outcome);
       if (revision != _revision) return result(CoreLifecycleOutcome.superseded);
-      if (!replace && _active != null && _active == _channel.generation) {
+      if (_uncertain) throw StateError('Tunnel cleanup unconfirmed');
+      if (!replace &&
+          _tunnel?.cancelled != true &&
+          _active != null &&
+          _active == _channel.generation) {
         return result(CoreLifecycleOutcome.coalesced);
       }
+      await _release();
+      if (revision != _revision) return result(CoreLifecycleOutcome.superseded);
       _disconnect();
       try {
         await _start();
@@ -81,8 +157,9 @@ final class HarmonyBackend extends CoreBackend {
           return result(CoreLifecycleOutcome.superseded);
         }
         _channel.connect();
-        final generation = _channel.generation;
+        final generation = _opening = _channel.generation;
         final hello = await _client.ready();
+        _opening = null;
         if (hello.protocol != 1 ||
             hello.os != 'ohos' ||
             hello.privileged ||
@@ -94,6 +171,7 @@ final class HarmonyBackend extends CoreBackend {
           _disconnect();
           return result(CoreLifecycleOutcome.superseded);
         }
+        validateHarmonyCore(hello);
         _active = generation;
         return result(CoreLifecycleOutcome.applied);
       } catch (_) {
@@ -104,20 +182,23 @@ final class HarmonyBackend extends CoreBackend {
         rethrow;
       }
     });
-    _tail = operation.then<void>((_) {}, onError: (Object _) {});
-    return operation;
   }
 
   @override
   Future<CoreLifecycleResult> close() => _closing ??= _close(++_revision);
 
   Future<CoreLifecycleResult> _close(int revision) async {
+    _interrupt();
     await _tail;
-    _disconnect();
-    await _events.cancel();
-    await _client.close();
-    await _channel.close();
-    await _crashes.close();
+    try {
+      await _release();
+    } finally {
+      _disconnect();
+      await _events.cancel();
+      await _client.close();
+      await _channel.close();
+      await _crashes.close();
+    }
     return CoreLifecycleResult(
       revision: revision,
       outcome: CoreLifecycleOutcome.applied,

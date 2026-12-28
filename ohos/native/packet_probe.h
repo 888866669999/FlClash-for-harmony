@@ -9,7 +9,7 @@ public:
     PacketProbe(const PacketProbe&) = delete;
     PacketProbe& operator=(const PacketProbe&) = delete;
 
-    uint64_t Prepare();
+    int OpenEndpoint();
     bool Check();
 
 private:

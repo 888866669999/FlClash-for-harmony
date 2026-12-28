@@ -277,10 +277,54 @@ bool ConnectEndpoint(int fd, const sockaddr_un& address, socklen_t length, Deadl
     }
 }
 
-bool SendPacket(int fd, const std::string& data, Deadline deadline) {
+ssize_t SendMessage(int socket, const std::string& data, int descriptor) {
+    if (descriptor < 0) return send(socket, data.data(), data.size(), MSG_NOSIGNAL);
+    iovec body{const_cast<char*>(data.data()), data.size()};
+    msghdr message{};
+    message.msg_iov = &body;
+    message.msg_iovlen = 1;
+    alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    auto* header = CMSG_FIRSTHDR(&message);
+    header->cmsg_level = SOL_SOCKET;
+    header->cmsg_type = SCM_RIGHTS;
+    header->cmsg_len = CMSG_LEN(sizeof(int));
+    std::memcpy(CMSG_DATA(header), &descriptor, sizeof(descriptor));
+    return sendmsg(socket, &message, MSG_NOSIGNAL);
+}
+
+ssize_t ReceiveMessage(int socket, char* data, size_t size, UniqueFd& descriptor) {
+    iovec body{data, size};
+    alignas(cmsghdr) unsigned char control[CMSG_SPACE(sizeof(int))]{};
+    msghdr message{};
+    message.msg_iov = &body;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    const auto received = recvmsg(socket, &message, MSG_CMSG_CLOEXEC);
+    if (received < 0) return received;
+    static_assert(sizeof(control) < 2 * CMSG_LEN(0));
+    const auto* header = CMSG_FIRSTHDR(&message);
+    if (header) {
+        if (header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
+            header->cmsg_len < CMSG_LEN(sizeof(int)) || header->cmsg_len > sizeof(control)) return 0;
+        // Alignment padding can hold a second descriptor, but not a second header.
+        const size_t bytes = header->cmsg_len - CMSG_LEN(0);
+        for (size_t i = 0; i + sizeof(int) <= bytes; i += sizeof(int)) {
+            int fd;
+            std::memcpy(&fd, CMSG_DATA(header) + i, sizeof(fd));
+            descriptor.Reset(fd);
+        }
+        if (bytes != sizeof(int) || descriptor.Get() < 3 || fcntl(descriptor.Get(), F_GETFD) != FD_CLOEXEC) return 0;
+    }
+    return (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ? 0 : received;
+}
+
+bool SendPacket(int fd, const std::string& data, Deadline deadline, int descriptor) {
     for (;;) {
         if (Clock::now() >= deadline) return false;
-        const ssize_t sent = send(fd, data.data(), data.size(), MSG_NOSIGNAL);
+        const ssize_t sent = SendMessage(fd, data, descriptor);
         if (sent == static_cast<ssize_t>(data.size())) return true;
         if (sent >= 0) return false;
         if (errno == EINTR) continue;
@@ -293,7 +337,9 @@ bool ReceivePacket(int fd, std::string& reply, Deadline deadline) {
     std::array<char, kMaxData + 1> buffer{};
     for (;;) {
         if (Clock::now() >= deadline) return false;
-        const ssize_t received = recv(fd, buffer.data(), buffer.size(), 0);
+        UniqueFd unexpected;
+        const ssize_t received = ReceiveMessage(fd, buffer.data(), buffer.size(), unexpected);
+        if (unexpected.Get() >= 0) return false;
         if (received > 0) {
             const auto size = static_cast<size_t>(received);
             if (size > kMaxData || !ValidPayload(buffer.data(), size)) return false;
@@ -406,7 +452,8 @@ bool ControlSocket::Listen(const std::string& filesDir) {
     return true;
 }
 
-std::string ControlSocket::Read() {
+std::string ControlSocket::Read(int* descriptor) {
+    if (descriptor) *descriptor = -1;
     if (listener_ < 0) return {};
 
     if (peer_ >= 0 && awaitingReply_) DropPeer();
@@ -425,9 +472,10 @@ std::string ControlSocket::Read() {
     }
 
     std::array<char, kMaxData + 1> buffer{};
+    UniqueFd incoming;
     ssize_t received;
     do {
-        received = recv(peer_, buffer.data(), buffer.size(), 0);
+        received = ReceiveMessage(peer_, buffer.data(), buffer.size(), incoming);
     } while (received < 0 && errno == EINTR && Clock::now() < peerDeadline_);
 
     if (received < 0) {
@@ -444,15 +492,17 @@ std::string ControlSocket::Read() {
     }
 
     const auto size = static_cast<size_t>(received);
-    if (size > kMaxData || !ValidPayload(buffer.data(), size)) {
+    if ((!descriptor && incoming.Get() >= 0) || size > kMaxData || !ValidPayload(buffer.data(), size)) {
         DropPeer();
         return {};
     }
+    std::string data(buffer.data(), size);
+    if (descriptor) *descriptor = incoming.Release();
     awaitingReply_ = true;
-    return std::string(buffer.data(), size);
+    return data;
 }
 
-bool ControlSocket::Reply(const std::string& data) {
+bool ControlSocket::ReplyDescriptor(const std::string& data, int descriptor) {
     if (peer_ < 0 || !awaitingReply_) return false;
     if (!ValidPayload(data) || Clock::now() >= peerDeadline_) {
         DropPeer();
@@ -461,7 +511,7 @@ bool ControlSocket::Reply(const std::string& data) {
 
     ssize_t sent;
     do {
-        sent = send(peer_, data.data(), data.size(), MSG_NOSIGNAL);
+        sent = SendMessage(peer_, data, descriptor);
     } while (sent < 0 && errno == EINTR && Clock::now() < peerDeadline_);
     const bool sentAll = sent == static_cast<ssize_t>(data.size());
     DropPeer();
@@ -526,8 +576,8 @@ void ControlSocket::Close() {
     lockIno_ = 0;
 }
 
-std::string ControlSocket::Exchange(const std::string& filesDir, const std::string& data) {
-    const auto deadline = Clock::now() + kExchangeTimeout;
+namespace {
+UniqueFd Request(const std::string& filesDir, const std::string& data, Deadline deadline, int descriptor = -1) {
     Paths paths;
     if (!ValidPayload(data) || !BuildPaths(filesDir, paths) || !IsPrivateDirectory(filesDir)) return {};
 
@@ -544,10 +594,35 @@ std::string ControlSocket::Exchange(const std::string& filesDir, const std::stri
     UniqueFd client(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
     if (client.Get() < 0) return {};
     if (!ConnectEndpoint(client.Get(), address, addressLength, deadline) || !SameUid(client.Get())) return {};
-    if (!SendPacket(client.Get(), data, deadline)) return {};
+    if (!SendPacket(client.Get(), data, deadline, descriptor)) return {};
+    return client;
+}
+}  // namespace
+
+std::string ControlSocket::Exchange(const std::string& filesDir, const std::string& data, int descriptor) {
+    const auto deadline = Clock::now() + kExchangeTimeout;
+    auto client = Request(filesDir, data, deadline, descriptor);
+    if (client.Get() < 0) return {};
     std::string reply;
     if (!ReceivePacket(client.Get(), reply, deadline)) return {};
     return reply;
+}
+
+int ControlSocket::RequestDescriptor(const std::string& filesDir, const std::string& data,
+                                     const std::string& expected) {
+    const auto deadline = Clock::now() + kExchangeTimeout;
+    if (!ValidPayload(expected)) return -1;
+    auto client = Request(filesDir, data, deadline);
+    if (client.Get() < 0 || !WaitFor(client.Get(), POLLIN, deadline)) return -1;
+    std::array<char, kMaxData> buffer{};
+    UniqueFd descriptor;
+    ssize_t received;
+    do {
+        received = ReceiveMessage(client.Get(), buffer.data(), buffer.size(), descriptor);
+    } while (received < 0 && errno == EINTR && Clock::now() < deadline);
+    if (descriptor.Get() < 0 || received != static_cast<ssize_t>(expected.size()) ||
+        std::memcmp(buffer.data(), expected.data(), expected.size()) != 0) return -1;
+    return descriptor.Release();
 }
 
 bool ControlSocket::Absent(const std::string& filesDir) {

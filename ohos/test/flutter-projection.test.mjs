@@ -25,6 +25,14 @@ test('the upstream entrypoint and pages are reused except for the local FFI proc
   assert.match(main, /Application\(/);
 });
 
+test('OS checks work on both the CPF host tester and the device runtime', () => {
+  const system = adapt('lib/common/system.dart', source('lib/common/system.dart'));
+  assert.match(system, /bool get isOhos => Platform\.operatingSystem == 'ohos';/);
+  for (const path of Object.keys(edits)) {
+    assert.doesNotMatch(adapt(path, source(path)), /Platform\.isOhos\b/);
+  }
+});
+
 test('only the in-process flag changes in the dashboard so FFI RSS is not counted twice', () => {
   assert.equal(adapt(memoryCard, source(memoryCard)), source(memoryCard).replace(
     'widget.coreInProcess ?? system.isAndroid;', 'widget.coreInProcess ?? (system.isAndroid || system.isOhos);'));
@@ -33,8 +41,8 @@ test('only the in-process flag changes in the dashboard so FFI RSS is not counte
 test('the lab skips both boot and recurring resource updates', () => {
   const app = adapt('lib/application.dart', source('lib/application.dart'));
   const boot = adapt('lib/bootstrap.dart', source('lib/bootstrap.dart'));
-  assert.match(app, /if \(!Platform\.isOhos\) \{\s*_autoUpdateProfilesTask\(\);\s*_initLink\(\);\s*\}/);
-  assert.match(boot, /if \(!Platform\.isOhos && !_bootDecision.isDegraded\) \{\s*unawaited\(.*\.autoUpdate\(\)/);
+  assert.match(app, /if \(!system\.isOhos\) \{\s*_autoUpdateProfilesTask\(\);\s*_initLink\(\);\s*\}/);
+  assert.match(boot, /if \(!system\.isOhos && !_bootDecision.isDegraded\) \{\s*unawaited\(.*\.autoUpdate\(\)/);
 });
 
 test('changed or duplicate upstream anchors stop the projection with the file name', () => {
@@ -94,8 +102,8 @@ test('developer build cannot enable VPN via startup, restore, tile, or the power
   assert.match(config, /VpnProps\(enable: false\)/);
   assert.match(config, /super\.value = next\.copyWith\(enable: false\)/);
   const setup = adapt('lib/providers/actions/setup.dart', source('lib/providers/actions/setup.dart'));
-  assert.match(setup, /autoRun = !Platform\.isOhos &&/);
-  assert.match(setup, /if \(Platform\.isOhos && running\) \{[^}]*return Future\.value\(false\);/);
+  assert.match(setup, /autoRun = !system\.isOhos &&/);
+  assert.match(setup, /if \(system\.isOhos && running\) \{[^}]*return Future\.value\(false\);/);
 });
 
 test('desktop mode selects Prism input, never overrides upstream breakpoints, navigation or OS services', () => {
@@ -122,7 +130,8 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   const output = join(dir, 'build/ohos-flutter');
   mkdirSync(join(output, 'x64/build'), { recursive: true });
   mkdirSync(join(output, 'arm64/build'), { recursive: true });
-  const keep = ['x64/FlClash-Flutter-x86_64-unsigned.hap', 'sqlite.zip', 'x64/notes.txt', 'arm64/build/cache'];
+  const keep = ['x64/FlClash-Flutter-x86_64-unsigned.hap', 'x64/FlClash-TunnelLab-x86_64-unsigned.hap',
+    'sqlite.zip', 'x64/notes.txt', 'arm64/build/cache'];
   for (const name of keep) writeFileSync(join(output, name), 'safe');
   const clean = abi => spawnSync(process.execPath, [script, 'clean', abi], { encoding: 'utf8' });
   assert.notEqual(clean('../..').status, 0);
@@ -130,4 +139,24 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(join(output, 'x64/build')), false);
   for (const name of keep) assert.equal(readFileSync(join(output, name), 'utf8'), 'safe');
+});
+
+test('the tunnel lab requires an isolated x64 projection and a matching host', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'flutter-tunnel-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = join(dir, 'ohos/flutter/project.mjs');
+  cpSync(join(root, 'ohos/flutter/project.mjs'), script);
+  function rejects(args, reason) {
+    const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, reason);
+  }
+  rejects(['project', 'arm64', 'tunnel-lab'], /Expected x64/);
+  rejects(['project', 'x64', 'tunnel'], /Expected x64/);
+  rejects(['host', 'x64', 'tunnel-lab'], /Mismatched tunnel lab projection/);
+  const lib = join(dir, 'build/ohos-flutter/x64/lib');
+  mkdirSync(lib, { recursive: true });
+  writeFileSync(join(lib, 'tunnel_lab.dart'), 'lab');
+  rejects(['host', 'x64'], /Mismatched tunnel lab projection/);
+  assert.equal(existsSync(join(dir, 'build/ohos-flutter/x64/ohos')), false);
 });

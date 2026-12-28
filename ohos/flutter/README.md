@@ -45,14 +45,38 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 
 首次创建配置时，桌面模式沿用上游电脑版的默认卡片列表，触控模式使用手机默认列表。切换模式或缩放不改已保存的顺序。系统开关按真实平台过滤，鸿蒙显示 VPN 卡而非 Windows 的系统代理和 TUN 双开关。
 
-列数按可用内容区计算，不按设备名或上述截图尺寸硬编码。对照 Windows 同一布局设置下的窄窗和最大化显示，未验证逐像素等同。用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试，未在 MatePad 上运行本包。
+[仪表盘](../../lib/views/dashboard/layout.dart)和导航的断点不同。扣除侧栏、考虑文字缩放后，内容区逻辑宽度不足 640 用单列，640 至不足 860 用双列，860 起用四列。首次进入四列的窄区间（不足 1040）或可用高度不足 824 时采用紧凑布局。高度也决定底部显示连接表还是摘要。标准代理列表按可用宽度独立算列数。
+
+- [CPF Widget 测试](../test/desktop_test.dart.in)：在同一个测试引擎中分别传入 Windows 和 HarmonyOS 平台参数，依次用 1440 × 900、800 × 900、620 × 700、320 × 697 逻辑尺寸再回到宽窗。对比状态卡、出站模式、适用的网速卡及连接表的位置与尺寸，单独检查系统开关。不是两台设备的像素比对。
+- API 26 电脑模拟器：同一进程拖动窗口，实测物理尺寸 2091 × 1394 → 1540 × 1530 → 1070 × 1510 → 608 × 1394 → 回宽，另测 700 × 1394 和 2360 × 1550。窗口管理器返回物理像素；最窄窗口扣去 70 像素系统标题栏，Flutter 收到 608 × 1324，像素比 1.9。首次缩到最窄时有一张截图的电源按钮被压窄，红色区域约 112 × 164；两次重复缩放及停稳后均约 174 × 174。未确定异常持续时间和原因，不能据此判定缩放全程无变形。
+
+用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试，未在 MatePad 上运行本包。
 
 ## 开发包的边界
 
 - [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
 - [后端](ohos_backend.dart)通过 `concord_start`、`FfiFrameChannel`、`CoreClient` 与 `RpcCoreApi` 接入真实核心，校验协议 1、OHOS、非特权身份与会话代次。重连只重建会话。UI 与核心同进程，内存卡只计一次进程 RSS。
 - 只声明 `INTERNET` 和 `READ_PASTEBOARD`。本包跳过应用更新、启动及定时资源更新、深链和 VPN 自启；原版网络检测等仍可能访问网络。用合成配置验证，不要导入个人订阅。VPN 按钮报告启动失败，不伪造已连接。看到扫码、系统集成或 Tailscale 入口不代表可用。
-- 下一步在 `CoreBackend` 边界替换本地 FFI，让 `VpnExtensionAbility` 独占运行核心和受保护套接字，UI 通过受控跨进程会话取得状态。**不能在同一产品并行启动两个 Concord**。切换时移除本地内存条件与启动拦截，再按[服务验证路线](../research/roadmap.md)验收。正式签名、Release/AOT、帧时和真实出站另验。
+- 保留上游 `CoreBackend` 与 FFI，只在鸿蒙后端协调启动、停止和重连。系统 VPN 必须由 `VpnExtensionAbility` 管理。核心放在哪个进程仍取决于真机验证，**同一产品不能同时运行两个 Concord**。见[进程边界](../research/flutter-migration.md#单核心与跨进程边界)。
+
+## 跨进程实验包
+
+单独构建 `org.flclash.harmony.tunnellab`，只用于 API 26 的 x86_64 电脑模拟器。这个包没有原版页面，只声明 `INTERNET`，不注册 VPN 扩展，不读剪贴板、不用订阅。与上面的包共用构建目录，依次构建，不要并行。以下命令中的 `$target` 必须明确指向该模拟器。
+
+```powershell
+./ohos/flutter/build.ps1 -Abi x86_64 -TunnelLab
+$hdc = "$env:HARMONY_CLI_HOME/sdk/default/openharmony/toolchains/hdc.exe"
+& $hdc -t $target install -r build/ohos-flutter/x64/FlClash-TunnelLab-x86_64-unsigned.hap
+& $hdc -t $target shell aa start -b org.flclash.harmony.tunnellab -a EntryAbility
+& $hdc -t $target shell hilog -x -T TunnelLab
+```
+
+按本次进程看 `cancel.ok`、`round.1.ok` 至 `round.10.ok` 和 `PASS`，另核对子进程 `peer.closed` 后已退出，不能把上次的日志当成通过。`FAIL` 只带阶段、固定错误类别与可选定位信息，不输出原始异常。普通包仍由 `lib/main.dart` 启动，不含实验子进程和 `libflclash_peer.so`。
+
+- [实验入口](../test/tunnel/main.dart.in)通过实际 `HarmonyBackend`、`CoreClient` 与 `libconcord.so` 执行。先在接收句柄后取消一次，再做十轮完整收发，以停止六次、重启三次、关闭一次收尾。每轮核对 ICMP 回包和统计增量，并让回环代理核对同一套接字的源端口和 HTTP 204。过期、重复、重装同一标识和移除后的请求均应失败。
+- [实验对端](../test/tunnel/peer.cpp)只提供本机数据报端点和回环绑定，不加载第二个核心。它验证了双向传递描述符，**不是**系统 TUN 或 `VpnConnection.protect()`。不要将 `ChildProcess` 当成手机服务方案。真机授权、撤权、后台与切网、真实出站以及 Release/AOT 和帧时仍需单独验证。
+
+API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新构建后 1 批），共 50 轮完整收发和 5 次中途取消，每批都核对子进程退出。每批还在应用私有目录先做 [8 组描述符检查](../test/tunnel/descriptors.cpp)，覆盖单个有效描述符、缺失、额外、截断、过期回执及文本协议误带描述符。通过对端 EOF 确认没有遗留的副本。
 
 ## 回归与同步
 
@@ -61,7 +85,7 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 ```powershell
 flutter pub get
 flutter analyze --no-fatal-infos
-flutter test ohos/test/ohos_backend_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
+flutter test ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
 & $node --test --test-concurrency=3 ohos/test/*.test.mjs
 ./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
 Push-Location build/ohos-flutter/x64

@@ -11,13 +11,15 @@ public:
     ~ControlSocket();
 
     bool Listen(const std::string& filesDir);
-    std::string Read();
-    bool Reply(const std::string& data);
+    std::string Read(int* descriptor = nullptr);
+    bool Reply(const std::string& data) { return ReplyDescriptor(data, -1); }
+    bool ReplyDescriptor(const std::string& data, int descriptor);
     bool MarkPending();
     bool ConfirmCleanup(const std::string& result);
     void Close();
 
-    static std::string Exchange(const std::string& filesDir, const std::string& data);
+    static std::string Exchange(const std::string& filesDir, const std::string& data, int descriptor = -1);
+    static int RequestDescriptor(const std::string& filesDir, const std::string& data, const std::string& expected);
     static std::string ReadResult(const std::string& filesDir);
     static bool Absent(const std::string& filesDir);
 
