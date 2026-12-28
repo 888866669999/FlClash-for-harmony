@@ -161,7 +161,7 @@ test('selection modes start auto/A and choose accepts only a live running genera
   await advance(0);
   const first = snapshot();
   assert.deepEqual([first.phase, first.generation, first.checks, first.mode, first.alternate, first.checking,
-    first.revision, first.errorCode], ['running', 1, 1, 'auto', false, false, 'local-v3', 'none']);
+    first.revision, first.errorCode], ['running', 1, 1, 'auto', false, false, 'local-v4', 'none']);
   assert.equal(runs, 1);
   assert.equal(service.choose('bogus'), false);
   assert.deepEqual(snapshot(), first);
@@ -394,5 +394,46 @@ test('selection work never overlaps or extends the running deadline, and stop or
     assert.deepEqual(snapshot(), settled);
     assert.deepEqual(calls.map(item => item.alternate), [true, false]);
     assert.deepEqual([...concurrency(), timers.size], [1, 0, 0]);
+  }
+});
+
+test('one nonblocking sample per second; old generations cannot write or release the new reader', async () => {
+  for (const failure of [true, false]) {
+    const calls = [];
+    const x = setup(async lease => {
+      lease.attaching();
+      await lease.hold(async () => {}, () => {
+        const next = Promise.withResolvers();
+        calls.push(next);
+        return next.promise;
+      });
+    });
+    const { service, advance, snapshot } = x;
+    service.start();
+    service.requestTraffic();
+    await advance(1300);
+    service.requestTraffic();
+    assert.equal(calls.length, 1);
+    service.stop(); service.start();
+    await advance(0);
+    service.requestTraffic();
+    if (failure) calls[0].reject(new Error('stale'));
+    else calls[0].resolve({ upload: 888, download: 777 });
+    await advance(0);
+    service.requestTraffic();
+    assert.equal(calls.length, 2);
+    assert.equal(snapshot().traffic, undefined);
+    calls[1].resolve({ upload: 7, download: 99 });
+    await advance(999);
+    snapshot().traffic.upload = 77;
+    assert.deepEqual(snapshot().traffic, { at: 1300, upload: 7, download: 99 });
+    service.requestTraffic();
+    assert.equal(calls.length, 2);
+    await advance(1);
+    service.requestTraffic();
+    calls[2].resolve({ upload: 9, download: 98 });
+    await advance(0);
+    assert.deepEqual([snapshot().phase, snapshot().errorCode, snapshot().traffic, x.timers.size],
+      ['idle', 'check', undefined, 0]);
   }
 });

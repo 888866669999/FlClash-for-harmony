@@ -6,7 +6,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { protectedProfileRoot } from '../profile/ProfileArea';
 import { LinkState, ServiceLink } from '../service/ServiceLink';
-import { Fault, Phase, SelectionMode, TunnelSnapshot } from '../service/TunnelSnapshot';
+import { Fault, Phase, SelectionMode, TrafficTotals, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { EXTENSION, ProbeChannel, Signal, trialRevision } from './ProbeChannel';
 
 export enum ProbeState {
@@ -71,12 +71,13 @@ class Attempt {
   }
 }
 
-type ProbeListener = (state: ProbeState, checks: number, snapshot?: TunnelSnapshot) => void;
+type ProbeListener = (state: ProbeState, checks: number, snapshot?: TunnelSnapshot, rates?: TrafficTotals) => void;
 
 class CoreProbe {
   private active?: Attempt;
   private state: ProbeState = ProbeState.Idle;
   private listener?: ProbeListener;
+  private visible: boolean = true;
   private directory: string = '';
   private link?: ServiceLink;
   private checks: number = 0;
@@ -85,7 +86,7 @@ class CoreProbe {
     this.listener = listener;
     if (this.link) {
       this.update(ProbeState.ServiceConnect);
-      this.link.observe(true);
+      this.link.observe(this.visible);
       return;
     }
     listener(this.state, this.checks);
@@ -103,11 +104,25 @@ class CoreProbe {
     }
   }
 
-  private update(state: ProbeState, checks: number = 0, snapshot?: TunnelSnapshot): void {
+  setVisible(visible: boolean): void {
+    if (this.visible !== visible) {
+      this.visible = visible;
+      if (this.listener && this.link) {
+        if (visible && this.state === ProbeState.ServiceRun) {
+          this.update(ProbeState.ServiceConnect);
+        }
+        this.link.observe(visible);
+      }
+    }
+  }
+
+  private update(state: ProbeState, checks: number = 0, snapshot?: TunnelSnapshot, rates?: TrafficTotals): void {
+    if (state !== this.state || checks !== this.checks) {
+      hilog.info(0, 'CoreProbe', 'probe.state %{public}d', state);
+    }
     this.checks = checks;
-    hilog.info(0, 'CoreProbe', 'probe.state %{public}d', state);
     this.state = state;
-    this.listener?.(state, checks, snapshot);
+    this.listener?.(state, checks, snapshot, rates);
   }
 
   start(bundle: string, kind: ProbeKind = ProbeKind.Loopback, context?: common.Context): void {
@@ -309,16 +324,13 @@ class CoreProbe {
 
   private connect(instance: string = '', ticket: string = ''): void {
     this.update(ProbeState.ServiceConnect);
-    const link = new ServiceLink(this.directory, (status, snapshot) => this.serviceChanged(status, snapshot),
-      instance, ticket);
+    const link = new ServiceLink(this.directory, (status, snapshot, rates) =>
+      this.serviceChanged(status, snapshot, rates), instance, ticket);
     this.link = link;
-    link.observe(true);
-    if (!this.listener) {
-      link.observe(false);
-    }
+    link.observe(this.visible && this.listener !== undefined);
   }
 
-  private serviceChanged(status: LinkState, snapshot?: TunnelSnapshot): void {
+  private serviceChanged(status: LinkState, snapshot?: TunnelSnapshot, rates?: TrafficTotals): void {
     if (status === LinkState.Closed) {
       this.link = undefined;
       if (!snapshot || (snapshot.errorCode === Fault.None && !snapshot.checks)) {
@@ -332,7 +344,7 @@ class CoreProbe {
     } else if (status === LinkState.Stopping || snapshot?.phase === Phase.Stopping || snapshot?.phase === Phase.Idle) {
       this.update(ProbeState.ServiceDrain);
     } else if (snapshot?.phase === Phase.Running) {
-      this.update(ProbeState.ServiceRun, snapshot.checks, snapshot);
+      this.update(ProbeState.ServiceRun, snapshot.checks, snapshot, rates);
     } else if (snapshot?.phase === Phase.Attaching) {
       this.update(ProbeState.ServiceAttach);
     } else {

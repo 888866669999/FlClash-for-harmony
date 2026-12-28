@@ -1,5 +1,5 @@
 import { TunnelCoordinator } from './TunnelCoordinator';
-import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot } from './TunnelSnapshot';
+import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot, validTraffic } from './TunnelSnapshot';
 
 export enum Operation {
   Attach = 'Attach',
@@ -79,7 +79,9 @@ function validSelection(state: TunnelSnapshot): boolean {
 }
 
 function validate(state: TunnelSnapshot, instance: string, previous?: TunnelSnapshot): TunnelSnapshot {
-  if (!state || Object.keys(state).length !== 11 || !validSelection(state) ||
+  if (!state || Object.keys(state).length !== (state.traffic === undefined ? 11 : 12) || !validSelection(state) ||
+    (state.traffic !== undefined && (state.phase !== Phase.Running || !validTraffic(state.traffic, previous?.traffic))) ||
+    (previous?.traffic && state.phase === Phase.Running && !state.traffic) ||
     !uuid(state.instance) || (instance !== '' && state.instance !== instance) || state.revision !== LOCAL_REVISION ||
     state.scope !== 'app-local' || !count(state.generation) || !count(state.seq) || !count(state.checks) ||
     !phases.includes(state.phase) || !faults.includes(state.errorCode) ||
@@ -142,7 +144,9 @@ export class ControlProtocol {
         if (!this.coordinator.choose(mode)) {
           return 'stale';
         }
-      } else if (data.op !== Operation.Snapshot) {
+      } else if (data.op === Operation.Snapshot) {
+        this.coordinator.requestTraffic();
+      } else {
         return 'invalid';
       }
       if (this.seen.length === 256) {

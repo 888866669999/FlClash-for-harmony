@@ -173,6 +173,14 @@
       "value": "Local tunnel active. Successful checks: %1$d."
     },
     {
+      "name": "service_upload",
+      "value": "Uploaded %1$s · %2$s"
+    },
+    {
+      "name": "service_download",
+      "value": "Downloaded %1$s · %2$s"
+    },
+    {
       "name": "service_drain",
       "value": "Waiting for the extension to finish cleaning up…"
     },

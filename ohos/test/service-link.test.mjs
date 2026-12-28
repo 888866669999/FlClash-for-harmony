@@ -9,7 +9,7 @@ const filesDir = '/app/files';
 
 function setup(options = {}) {
   const listeners = new Map(), queue = [], frames = [], changes = [];
-  let lastSnapshot;
+  let lastSnapshot, lastRates;
   const engine = { checks: [], active: 0, peak: 0 };
   const stats = {
     starts: 0, stops: 0, opens: 0, closes: 0, observers: 0, runs: 0, releases: 0, checks: 0,
@@ -106,7 +106,7 @@ function setup(options = {}) {
           } finally {
             engine.active--;
           }
-        });
+        }, options.sample);
       } finally {
         this.lease.releasing();
         await options.release;
@@ -119,6 +119,7 @@ function setup(options = {}) {
   const x = sandbox({
     'libflclash_bridge.so': { default: bridge },
     '@kit.ArkTS': { util: { generateRandomUUID: () => randomUUID() } },
+    '@kit.AbilityKit': { UIAbility: class {} },
     '@kit.NetworkKit': { vpnExtension, VpnExtensionAbility: class {} },
     '@kit.BasicServicesKit': { commonEventManager: events, systemDateTime: clock },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
@@ -141,8 +142,11 @@ function setup(options = {}) {
     return ability;
   }
   function page() {
-    const { coreProbe, ProbeKind, ProbeState } = x.load('diagnostic/CoreProbe');
-    function changed(state, checks, snapshot) {
+    const { coreProbe, ProbeKind, ProbeState } = x.load('diagnostic/CoreProbe', '../diagnostic/CoreProbe');
+    const EntryAbility = x.load('entryability/EntryAbility').default;
+    const entry = new EntryAbility();
+    function changed(state, checks, snapshot, rates) {
+      lastRates = rates;
       const name = ProbeState[state];
       changes.push([name, checks]);
       if (name === 'ServiceRun' && snapshot !== undefined) lastSnapshot = { ...snapshot };
@@ -155,12 +159,13 @@ function setup(options = {}) {
       diagnostic: () => coreProbe.start(bundle, ProbeKind.Tunnel),
       trial: () => coreProbe.start(bundle, ProbeKind.Trial, applicationContext(filesDir)),
       choose: mode => coreProbe.choose(mode),
+      visible: active => active ? entry.onForeground() : entry.onBackground(),
     };
   }
   const ui = page();
   return {
     ...x, ui, page, open, stats, engine, frames, changes, listeners,
-    destroy: () => extension.onDestroy(), snapshot: () => lastSnapshot,
+    destroy: () => extension.onDestroy(), snapshot: () => lastSnapshot, rates: () => lastRates,
     state: () => changes.at(-1)[0], ops: () => frames.map(frame => frame.op),
     async start(ms = 150) {
       await x.advance(0);
@@ -370,7 +375,7 @@ test('detaching during a failed Stop keeps its retry, without infinite polling a
   await x.advance(1);
   x.ui.hide();
   await x.advance(11000);
-  assert.deepEqual(x.ops().slice(3), ['GetSnapshot', 'Attach', 'Attach']);
+  assert.deepEqual(x.ops().slice(3), ['Attach', 'Attach', 'Attach']);
   assert.equal(x.stats.releases, 0);
   options.offline = false;
   x.ui.show();
@@ -710,4 +715,96 @@ test('a lost selection receipt is not replayed and reattaching reads the live sn
   assert.equal(x.snapshot().checks, 2);
   await stopAndVerifyCleanup(x, 2);
   assert.equal(x.frames.filter(frame => frame.op === 'UseAlternate').length, 1);
+});
+
+for (const hidden of ['page', 'background']) {
+  for (const end of ['stop', 'expiry']) {
+    test(`visible traffic across ${hidden}, burst selection, lost response and ${end}`, async () => {
+      const samples = [];
+      let drop = true;
+      const x = setup({
+        async sample() {
+          const at = x.now();
+          samples.push(at);
+          return { upload: 234 + at * 3, download: 43 + at * 7 };
+        },
+        reply(frame) {
+          if (drop && frame.op === 'UsePrimary') {
+            drop = false;
+            return '';
+          }
+        },
+      });
+      await x.start();
+      const instance = x.snapshot().instance;
+      assert.equal(x.rates(), undefined);
+      x.ui.choose('alternate');
+      await x.advance(3700);
+      assert.equal(x.snapshot().alternate, true);
+      const before = x.snapshot().traffic;
+      assert.deepEqual(before, { at: before.at, upload: 234 + 3 * before.at, download: 43 + 7 * before.at });
+      assert.deepEqual(x.rates(), { upload: 3000, download: 7000 });
+      if (hidden === 'page') x.ui.hide();
+      else x.ui.visible(false);
+      const lastRequested = samples.at(-1);
+      const counts = [samples.length, x.frames.length];
+      x.ui.choose('primary');
+      await x.advance(7400);
+      assert.deepEqual([samples.length, x.frames.length], counts);
+      assert(x.engine.checks.length > 2);
+      if (hidden === 'page') x.ui.show();
+      else x.ui.visible(true);
+      await x.advance(100);
+      assert.equal(x.snapshot().instance, instance);
+      assert.equal(x.snapshot().traffic.at, lastRequested);
+      assert.equal(x.rates(), undefined);
+      await x.advance(1000);
+      assert(x.snapshot().traffic.at > lastRequested);
+      assert.equal(x.rates(), undefined);
+      await x.advance(1100);
+      assert.deepEqual(x.rates(), { upload: 3000, download: 7000 });
+      for (let i = 0; i < 21; ++i) x.ui.choose(i % 2 ? 'alternate' : 'primary');
+      await x.advance(100);
+      assert.equal(x.state(), 'ServiceLost');
+      assert.equal(x.rates(), undefined);
+      await x.advance(1100);
+      assert.equal(x.snapshot().mode, 'primary');
+      assert.equal(x.rates(), undefined);
+      await x.advance(3500);
+      assert.deepEqual(x.rates(), { upload: 3000, download: 7000 });
+      assert.equal(x.ops().filter(op => op === 'UsePrimary').length, 1);
+      const requests = samples.length;
+      if (end === 'stop') {
+        await stopAndVerifyCleanup(x);
+        assert.equal(samples.length, requests);
+      } else {
+        x.ui.visible(false);
+        await x.advance(70000);
+        assert.equal(samples.length, requests);
+        x.ui.visible(true);
+        await x.advance(0);
+        assert.equal(x.state(), 'ServiceComplete');
+        assert.equal(x.ops().includes('Stop'), false);
+      }
+      assert.equal(x.rates(), undefined);
+      assert(samples.every((at, i) => i === 0 || at - samples[i - 1] >= 1000));
+      assert.deepEqual([x.stats.starts, x.stats.runs, x.stats.releases, x.timers.size], [1, 1, 1, 0]);
+    });
+  }
+}
+
+test('background during launch finishes the single handshake without polling or sampling', async () => {
+  let reads = 0;
+  const x = setup({ sample: async () => ({ upload: ++reads, download: 0 }) });
+  await x.advance(0);
+  x.ui.start();
+  x.ui.visible(false);
+  await x.advance(12000);
+  assert.deepEqual(x.ops(), ['Attach', 'Attach', 'Start']);
+  assert.deepEqual([reads, x.stats.checks], [0, 3]);
+  x.ui.visible(true);
+  await x.advance(4500);
+  assert(reads >= 4);
+  assert.equal(x.snapshot().checks, 4);
+  await stopAndVerifyCleanup(x);
 });

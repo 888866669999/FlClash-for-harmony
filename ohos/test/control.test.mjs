@@ -57,20 +57,20 @@ test('malformed or noncanonical messages never reach the coordinator', () => {
   assert.equal(protocol.handle(start), 'stale');
 });
 
-test('selection modes enter auto/A with mandatory local-v3 fields', () => {
+test('selection modes enter auto/A with mandatory local-v4 fields', () => {
   const x = setup();
   assert.deepEqual([x.types.SelectionMode.Auto, x.types.SelectionMode.Primary, x.types.SelectionMode.Alternate],
     ['auto', 'primary', 'alternate']);
   const idle = x.coordinator.snapshot();
   assert.deepEqual([idle.phase, idle.revision, idle.mode, idle.alternate, idle.checking, idle.checks],
-    ['idle', 'local-v3', 'auto', false, false, 0]);
+    ['idle', 'local-v4', 'auto', false, false, 0]);
   x.send('Start', 0, x.ticket);
   const running = x.send('GetSnapshot', 1);
   assert.deepEqual(Object.keys(running).sort(), [
     'alternate', 'checking', 'checks', 'errorCode', 'generation', 'instance', 'mode', 'phase', 'revision', 'scope', 'seq'
   ]);
   assert.deepEqual([running.phase, running.revision, running.mode, running.alternate, running.checking, running.checks],
-    ['running', 'local-v3', 'auto', false, false, 1]);
+    ['running', 'local-v4', 'auto', false, false, 1]);
 });
 
 test('selection operations keep the v1 envelope and distinguish stale, invalid and idempotent choices', async () => {
@@ -173,14 +173,14 @@ test('the bounded duplicate window cannot lock out a stop or rearm a spent ticke
   assert.equal(x.coordinator.snapshot().phase, 'idle');
 });
 
-test('snapshots enforce local-v3 selection fields, verified-node consistency and monotonic counts', async () => {
+test('snapshots enforce local-v4 selection fields, verified-node consistency and monotonic counts', async () => {
   const x = setup();
   const id = randomUUID();
   x.send('Start', 0, x.ticket);
   await x.advance(5000);
   const previous = x.send('GetSnapshot', 1);
   assert.deepEqual([previous.revision, previous.mode, previous.alternate, previous.checking, previous.checks],
-    ['local-v3', 'auto', true, false, 2]);
+    ['local-v4', 'auto', true, false, 2]);
   const read = (data, before = previous) => x.response(JSON.stringify(data), id, x.instance, before);
   const original = { v: 1, id, state: previous };
   assert.deepEqual(read(original), previous);
@@ -192,7 +192,7 @@ test('snapshots enforce local-v3 selection fields, verified-node consistency and
     alternate: true, mode: 'alternate', checking: false } }).alternate, true);
   for (const diff of [{ instance: randomUUID() }, { generation: 0 }, { generation: 2 }, { seq: previous.seq - 1 },
     { checks: previous.checks - 1, seq: previous.seq + 1 }, { checks: 0 }, { phase: 'idle' }, { phase: 'fake' },
-    { phase: 'cleanupUnknown' }, { scope: 'global' }, { revision: 'local-v1' }, { revision: 'local-v2' },
+    { phase: 'cleanupUnknown' }, { scope: 'global' }, { revision: 'local-v1' }, { revision: 'local-v2' }, { revision: 'local-v3' },
     { revision: 'other' }, { extra: 1 }, { errorCode: 'check' }, { mode: 'other' }, { mode: null },
     { alternate: 0 }, { alternate: 'true' }, { checking: 0 }, { checking: 'false' }]) {
     assert.throws(() => read({ ...original, state: { ...previous, ...diff } }));
@@ -262,4 +262,52 @@ test('an uncertain release stays uncertain even with a newer idle result for tha
   await x.advance(0);
   const unknown = { ...stopping, phase: 'cleanupUnknown', errorCode: 'cleanup' };
   assert.throws(() => x.cleanupResult(JSON.stringify(x.coordinator.snapshot()), unknown));
+});
+
+test('only an accepted GetSnapshot asks for traffic; samples stay private to the live generation', async () => {
+  let reads = 0;
+  const x = setup(async lease => {
+    lease.attaching();
+    await lease.hold(async () => {}, async () => ({ upload: ++reads * 47, download: reads * 13 }));
+  });
+  x.send('Start', 0, x.ticket);
+  x.send('UsePrimary', 1);
+  x.send('Attach', 0, '', '');
+  assert.equal(x.protocol.handle(x.frame('GetSnapshot', 0)), 'stale');
+  assert.equal(x.protocol.handle(x.frame('GetSnapshot', 1, x.ticket)), 'invalid');
+  await x.advance(2000);
+  assert.equal(reads, 0);
+  const raw = x.frame('GetSnapshot', 1);
+  const first = JSON.parse(x.protocol.handle(raw)).state;
+  assert.equal(first.traffic, undefined);
+  await x.advance(1000);
+  assert.equal(x.protocol.handle(raw), 'invalid');
+  const next = x.send('Attach', 0, '', '');
+  assert.equal(reads, 1);
+  assert.deepEqual(next.traffic, { at: 2000, upload: 47, download: 13 });
+  assert.equal(next.seq, first.seq + 1);
+  const id = randomUUID();
+  const read = (traffic, phase = 'running') => x.response(JSON.stringify({
+    v: 1, id, state: { ...next, phase, seq: next.seq + 1, traffic },
+  }), id, x.instance, next);
+  const valid = { ...next.traffic, at: 3000 };
+  for (const t of [null, [], {}, undefined, { ...valid, secret: 'unexpected' }, { ...valid, at: 1999 },
+    { ...valid, at: 2999 }, { ...valid, upload: 46 }, { ...valid, download: 12 }, { ...next.traffic, download: 14 }]) {
+    assert.throws(() => read(t));
+  }
+  for (const key of ['at', 'upload', 'download']) {
+    for (const bad of [-1, '1', 4000.25, Number.MAX_SAFE_INTEGER + 1, undefined]) {
+      assert.throws(() => read({ ...valid, [key]: bad }));
+    }
+  }
+  assert.deepEqual(read(valid).traffic, valid);
+  assert.deepEqual(read(next.traffic).traffic, next.traffic);
+  assert.throws(() => read(valid, 'stopping'));
+  const stopped = x.send('Stop', 1);
+  assert(!('traffic' in stopped));
+  await x.advance(0);
+  const idle = x.send('GetSnapshot', 1);
+  assert(!('traffic' in idle));
+  assert.equal(reads, 1);
+  assert.throws(() => x.cleanupResult(JSON.stringify({ ...idle, traffic: valid }), stopped));
 });

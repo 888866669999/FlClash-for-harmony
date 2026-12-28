@@ -1,6 +1,7 @@
 import { UIAbility } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { coreProbe } from '../diagnostic/CoreProbe';
 
 export default class EntryAbility extends UIAbility {
   onWindowStageCreate(stage: window.WindowStage): void {
@@ -9,6 +10,14 @@ export default class EntryAbility extends UIAbility {
     } catch {
       this.loadFailed();
     }
+  }
+
+  onForeground(): void {
+    coreProbe.setVisible(true);
+  }
+
+  onBackground(): void {
+    coreProbe.setVisible(false);
   }
 
   private loadFailed(): void {

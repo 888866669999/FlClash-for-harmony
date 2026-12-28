@@ -3,6 +3,7 @@ import { EngineStatus, helloParams, validateHello } from './CoreClient';
 import { ConnectionDelta, ConnectionProof } from './ConnectionProof';
 import { LabSelector, SelectParams } from './LabSelector';
 import { Groups } from './ProxyGroups';
+import { TrafficTotals } from '../service/TunnelSnapshot';
 
 interface Pending {
   resolve: (value: Object) => void;
@@ -51,6 +52,14 @@ interface NetworkUpdate {
 interface Subscribe {
   credit: number;
   counters?: boolean;
+  onlyProxy?: boolean;
+}
+
+interface Traffic {
+  up: number;
+  down: number;
+  totalUp: number;
+  totalDown: number;
 }
 
 interface Watch<T> {
@@ -103,6 +112,7 @@ export class ServiceClient {
   private readonly engine: Subscription = new Subscription();
   private readonly connections: Subscription = new Subscription();
   private readonly proxies: Subscription = new Subscription();
+  private readonly traffic: Subscription = new Subscription();
   private selector?: LabSelector;
   private checking: boolean = false;
   private readonly proof: ConnectionProof = new ConnectionProof();
@@ -119,7 +129,7 @@ export class ServiceClient {
     }
     try {
       const hello = validateHello(await this.call('core.hello', helloParams()),
-        ['network.update', 'connection.watch', 'proxy.watch', 'proxy.select']);
+        ['network.update', 'connection.watch', 'proxy.watch', 'proxy.select', 'traffic.watch']);
       if (!running(hello)) {
         throw new Error('Not running');
       }
@@ -179,6 +189,31 @@ export class ServiceClient {
     } catch {
       this.fail();
       throw new Error('Could not establish proxy monitor');
+    }
+  }
+
+  async sampleTraffic(): Promise<TrafficTotals> {
+    if (this.closed || !this.proxies.sub || this.traffic.id || this.pending.size >= 4) {
+      throw new Error('Traffic monitor unavailable');
+    }
+    const params: Subscribe = { credit: 0, onlyProxy: true };
+    this.traffic.id = this.next;
+    try {
+      const watch = await this.call('traffic.watch', params) as Watch<Traffic>;
+      const value = watch.snapshot;
+      if (this.closed || watch.sub === this.engine.sub || watch.sub === this.connections.sub ||
+        watch.sub === this.proxies.sub || !value || ![value.up, value.down, value.totalUp, value.totalDown]
+          .every((n: number) => Number.isSafeInteger(n) && n >= 0)) {
+        throw new Error('Invalid traffic snapshot');
+      }
+      this.traffic.start(watch.sub);
+      if (!this.cancel(this.traffic)) {
+        throw new Error('Traffic cancellation failed');
+      }
+      return { upload: value.totalUp, download: value.totalDown };
+    } catch {
+      this.fail();
+      throw new Error('Could not read traffic');
     }
   }
 
@@ -306,6 +341,15 @@ export class ServiceClient {
     }
   }
 
+  private cancel(watch: Subscription): boolean {
+    if (!watch.id) {
+      return true;
+    }
+    const cancel: Cancel = { id: watch.id };
+    watch.id = 0;
+    return this.send('$/cancel', cancel);
+  }
+
   close(): void {
     if (this.closed) {
       return;
@@ -313,11 +357,8 @@ export class ServiceClient {
     this.closed = true;
     this.selector?.close();
     this.proof.close();
-    for (const watch of [this.proxies, this.connections, this.engine]) {
-      if (watch.id) {
-        const cancel: Cancel = { id: watch.id };
-        this.send('$/cancel', cancel);
-      }
+    for (const watch of [this.traffic, this.proxies, this.connections, this.engine]) {
+      this.cancel(watch);
     }
     this.pending.forEach((pending: Pending) => {
       clearTimeout(pending.timer);

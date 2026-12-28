@@ -1,11 +1,15 @@
-import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot } from './TunnelSnapshot';
+import {
+  Fault, LOCAL_REVISION, Phase, SelectionMode, TrafficSample, TrafficTotals, TunnelSnapshot, validTraffic
+} from './TunnelSnapshot';
+
+type Sampler = () => Promise<TrafficTotals>;
 
 export interface Lease {
   active: () => boolean;
   cancelled: () => boolean;
   attaching: () => void;
   onStop: (cancel: () => void) => void;
-  hold: (check: (alternate: boolean) => Promise<void>) => Promise<void>;
+  hold: (check: (alternate: boolean) => Promise<void>, sample?: Sampler) => Promise<void>;
   releasing: () => void;
   uncertain: () => void;
   failed: () => void;
@@ -20,6 +24,9 @@ export class TunnelCoordinator {
   private phase: Phase = Phase.Idle;
   private fault: Fault = Fault.None;
   private checks: number = 0;
+  private sample?: Sampler;
+  private sampling: boolean = false;
+  private traffic?: TrafficSample;
   private mode: SelectionMode = SelectionMode.Auto;
   private alternate: boolean = false;
   private target?: boolean;
@@ -42,12 +49,52 @@ export class TunnelCoordinator {
   }
 
   snapshot(): TunnelSnapshot {
-    return {
+    const state: TunnelSnapshot = {
       instance: this.instance, generation: this.generation, seq: this.seq, phase: this.phase,
       revision: LOCAL_REVISION, scope: 'app-local', errorCode: this.fault, checks: this.checks,
       mode: this.mode, alternate: this.alternate,
       checking: this.phase === Phase.Running && (this.immediate || this.target !== undefined)
     };
+    if (this.traffic) {
+      state.traffic = { at: this.traffic.at, upload: this.traffic.upload, download: this.traffic.download };
+    }
+    return state;
+  }
+
+  requestTraffic(): void {
+    const generation = this.generation;
+    if (!this.sample || !this.live(generation) || this.sampling) {
+      return;
+    }
+    const at = this.now();
+    if (!this.traffic || at - this.traffic.at >= 1000) {
+      this.sampling = true;
+      this.readTraffic(this.sample, generation, at);
+    }
+  }
+
+  private async readTraffic(sample: Sampler, generation: number, at: number): Promise<void> {
+    try {
+      const reading: Promise<TrafficTotals> = sample();
+      const totals = await reading;
+      if (!this.live(generation)) {
+        return;
+      }
+      const next: TrafficSample = { at, upload: totals.upload, download: totals.download };
+      if (!validTraffic(next, this.traffic)) {
+        throw new Error('Invalid traffic counters');
+      }
+      this.traffic = next;
+      this.seq++;
+    } catch {
+      if (this.live(generation)) {
+        this.release(Fault.Check);
+      }
+    } finally {
+      if (generation === this.generation) {
+        this.sampling = false;
+      }
+    }
   }
 
   start(): void {
@@ -88,6 +135,11 @@ export class TunnelCoordinator {
 
   private move(phase: Phase): void {
     this.phase = phase;
+    if (phase !== Phase.Running) {
+      this.sample = undefined;
+      this.traffic = undefined;
+      this.sampling = false;
+    }
     this.seq++;
   }
 
@@ -117,7 +169,8 @@ export class TunnelCoordinator {
           this.cancellations.push(cancel);
         }
       },
-      hold: (check: (alternate: boolean) => Promise<void>): Promise<void> => this.hold(generation, check),
+      hold: (check: (alternate: boolean) => Promise<void>, sample?: Sampler): Promise<void> =>
+        this.hold(generation, check, sample),
       releasing: (): void => {
         if (this.active(generation)) {
           this.release(this.phase === Phase.Running ? Fault.Check : Fault.Startup);
@@ -216,11 +269,12 @@ export class TunnelCoordinator {
     return elapsed;
   }
 
-  private async hold(generation: number, check: (alternate: boolean) => Promise<void>): Promise<void> {
+  private async hold(generation: number, check: (alternate: boolean) => Promise<void>, sample?: Sampler): Promise<void> {
     if (!this.live(generation) || this.phase !== Phase.Attaching) {
       throw new Error('Stale tunnel');
     }
     this.checks = 1;
+    this.sample = sample;
     this.move(Phase.Running);
     this.limit(60000, Fault.None);
     while (this.live(generation)) {

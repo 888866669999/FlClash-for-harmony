@@ -1,8 +1,16 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe, ProbeKind, ProbeState } from '../diagnostic/CoreProbe';
-import { SelectionMode, TunnelSnapshot } from '../service/TunnelSnapshot';
+import { SelectionMode, TrafficTotals, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { brand, Destination, Workspace } from './Workspace';
+
+function bytes(value?: number): string {
+  return value === undefined ? '—' : `${value} B`;
+}
+
+function rate(value?: number): string {
+  return value === undefined ? '—' : `${value} B/s`;
+}
 
 function probeInfo(): Resource {
   if (!bridge.serviceLab) {
@@ -21,6 +29,7 @@ export struct ProbeView {
   @Local state: ProbeState = ProbeState.Idle;
   @Local checks: number = 0;
   @Local selection?: TunnelSnapshot;
+  @Local rates?: TrafficTotals;
   private revealPending: boolean = false;
   private readonly revealStatus = (): void => {
     this.cancelReveal();
@@ -37,7 +46,8 @@ export struct ProbeView {
       this.scroller.scrollBy(0, top - 8);
     }
   };
-  private readonly changed = (state: ProbeState, checks: number, snapshot?: TunnelSnapshot): void => {
+  private readonly changed = (state: ProbeState, checks: number, snapshot?: TunnelSnapshot,
+    rates?: TrafficTotals): void => {
     if (state !== this.state && state !== ProbeState.Idle && !this.revealPending) {
       this.revealPending = true;
       this.getUIContext().getUIObserver().on('didLayout', this.revealStatus);
@@ -45,6 +55,7 @@ export struct ProbeView {
     if (snapshot?.seq !== this.selection?.seq || snapshot?.instance !== this.selection?.instance) {
       this.selection = snapshot;
     }
+    this.rates = rates;
     this.checks = checks;
     this.state = state;
   };
@@ -187,6 +198,20 @@ export struct ProbeView {
     .id('probe-status')
     .alignItems(VerticalAlign.Top)
     .width('100%')
+    if (bridge.serviceLab && this.state === ProbeState.ServiceRun) {
+      Column({ space: 6 }) {
+        Text($r('app.string.service_upload', bytes(this.selection?.traffic?.upload), rate(this.rates?.upload)))
+          .id('service-upload')
+          .fontSize(15)
+          .fontColor($r('app.color.primary_text'))
+        Text($r('app.string.service_download', bytes(this.selection?.traffic?.download), rate(this.rates?.download)))
+          .id('service-download')
+          .fontSize(15)
+          .fontColor($r('app.color.primary_text'))
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+    }
   }
 
   @LocalBuilder

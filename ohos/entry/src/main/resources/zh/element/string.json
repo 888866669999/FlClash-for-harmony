@@ -173,6 +173,14 @@
       "value": "本机隧道运行中，已通过 %1$d 次收发检查。"
     },
     {
+      "name": "service_upload",
+      "value": "本次上传 %1$s · %2$s"
+    },
+    {
+      "name": "service_download",
+      "value": "本次下载 %1$s · %2$s"
+    },
+    {
       "name": "service_drain",
       "value": "正在等待扩展完成清理…"
     },

@@ -20,7 +20,8 @@ export class LocalService {
   private timer: number = -1;
   private deadline: number = 0;
   private closed: boolean = false;
-  private last: number = -1;
+  private lastPhase?: Phase;
+  private lastChecks: number = -1;
 
   constructor(context: vpnExtension.VpnExtensionContext, instance: string, ticket: string, done: () => void) {
     this.done = done;
@@ -52,8 +53,9 @@ export class LocalService {
         this.socket.reply(this.protocol.handle(frame));
       }
       const state = this.coordinator.snapshot();
-      if (state.seq !== this.last) {
-        this.last = state.seq;
+      if (state.phase !== this.lastPhase || state.checks !== this.lastChecks) {
+        this.lastPhase = state.phase;
+        this.lastChecks = state.checks;
         hilog.info(0, 'CoreProbe', 'service.%{public}s checks=%{public}d', state.phase, state.checks);
       }
       if (state.generation && !this.coordinator.settled) {

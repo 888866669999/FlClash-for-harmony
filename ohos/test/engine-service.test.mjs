@@ -149,6 +149,7 @@ function setup(options = {}) {
       this.callback = callback;
       this.closed = false;
       this.watchCalls = 0;
+      this.sampleCalls = 0;
       this.closeCalls = 0;
       monitors.push(this);
       events.push('monitor.open');
@@ -178,6 +179,19 @@ function setup(options = {}) {
         throw new Error('proxy watch failed');
       }
       this.checked = 0;
+    }
+    async sampleTraffic() {
+      assert(!this.closed);
+      this.sampleCalls++;
+      events.push('monitor.traffic');
+      if (options.onTraffic) await options.onTraffic(this);
+      if (options.sampleFailAt === this.sampleCalls || this.closed) {
+        this.fail();
+        throw new Error('traffic sample failed');
+      }
+      return options.samples?.[this.sampleCalls - 1] ?? {
+        upload: 1000 * this.sampleCalls, download: 2000 * this.sampleCalls,
+      };
     }
     async verifyProxy(run, alternate) {
       assert(!this.closed);
@@ -240,12 +254,13 @@ function setup(options = {}) {
     }
   }
 
+  const format = (message, args) => message.replace(/%\{public\}[sd]/g, () => String(args.shift()));
   const modules = {
     '@kit.CoreFileKit': { fileIo: fs },
     '@kit.PerformanceAnalysisKit': {
       hilog: {
-        info: (_, tag, message) => logs.push(message),
-        error: (_, tag, message, stage) => logs.push(`${message}:${stage}`),
+        info: (_, tag, message, ...args) => logs.push(format(message, args)),
+        error: (_, tag, message, ...args) => logs.push(format(message, args)),
       },
     },
     './CoreClient': { CoreClient },
@@ -280,7 +295,7 @@ test('service check runs the first check, rechecks serially, then stops once in 
     'core.open', 'core.hello', 'proxy.prepare', 'proxy.alternate', 'core.init', 'config.validate', 'config.apply',
     'config.general', 'rule.list', 'engine.state', 'engine.start', 'engine.state', 'vpn.create',
     'tun.adopt', 'tun.start', 'vpn.verify', 'monitor.open', 'monitor.watch', 'monitor.connections',
-    'monitor.proxies', 'vpn.traffic', 'monitor.proof', 'engine.state',
+    'monitor.proxies', 'monitor.traffic', 'vpn.traffic', 'monitor.proof', 'engine.state',
     'network.open', 'network.start',
   ]);
   assert.deepEqual(x.requests, [
@@ -317,6 +332,7 @@ rules:
   await x.advance(10000);
   assert.deepEqual([x.snapshot().phase, x.snapshot().checks, x.tunnels[0].trafficCalls, x.timers.size],
     ['running', 3, 3, 2]);
+  assert.equal(x.monitors[0].sampleCalls, 1);
   assert.equal(x.logs.filter(e => e === 'extension.rule_verified').length, 3);
   assert.equal(x.monitors[0].checked, 3);
   assert.deepEqual(x.logs.filter(e => e.startsWith('extension.selector_')),
@@ -340,6 +356,41 @@ rules:
   ], [false, 'original', 0, 1, 1, 1, 1, 1]);
   assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
   assert(x.logs.includes('extension.vpn_restored'));
+});
+
+test('traffic readings subtract the generation baseline and publish active refreshes', async () => {
+  const x = setup({
+    samples: [
+      { upload: 5000, download: 9000 },
+      { upload: 5000, download: 9600 },
+      { upload: 5800, download: 10200 },
+    ],
+  });
+  x.service.requestTraffic();
+  x.service.start();
+  x.service.requestTraffic();
+  await x.advance(0);
+  assert.equal(x.monitors[0].sampleCalls, 1);
+  assert.equal(x.snapshot().traffic, undefined);
+
+  await x.advance(1000);
+  x.service.requestTraffic();
+  assert.equal(x.snapshot().traffic, undefined);
+  await x.advance(0);
+  assert.equal(x.monitors[0].sampleCalls, 2);
+  assert.deepEqual(x.snapshot().traffic, { at: 1000, upload: 0, download: 600 });
+
+  await x.advance(1000);
+  x.service.requestTraffic();
+  await x.advance(0);
+  assert.deepEqual(x.snapshot().traffic, { at: 2000, upload: 800, download: 1200 });
+
+  x.service.stop();
+  await x.advance(0);
+  x.service.requestTraffic();
+  await x.advance(0);
+  assert.equal(x.monitors[0].sampleCalls, 3);
+  assert.deepEqual([x.snapshot().phase, x.snapshot().errorCode], ['idle', 'none']);
 });
 
 test('monitor failure closes once and preserves the completed check count', async () => {
@@ -453,12 +504,13 @@ test('a shared listener cannot produce a selector profile', async () => {
   assert.equal(x.owned(), 0);
 });
 
-for (const [label, options, traffic, checks] of [
-  ['proxy subscription', { proxiesFail: true }, 0, 0],
-  ['route lost during selection', { routeLostAt: 2 }, 1, 1],
-  ['subscription', { connectionsFail: true }, 0, 0],
-  ['first proof', { proofFailAt: 1 }, 1, 0],
-  ['repeat proof', { proofFailAt: 2 }, 2, 1],
+for (const [label, options, traffic, checks, samples, stage] of [
+  ['proxy subscription', { proxiesFail: true }, 0, 0, 0, 'proxies'],
+  ['route lost during selection', { routeLostAt: 2 }, 1, 1, 1, 'proxy'],
+  ['subscription', { connectionsFail: true }, 0, 0, 0, 'connections'],
+  ['traffic baseline', { sampleFailAt: 1 }, 0, 0, 1, 'traffic'],
+  ['first proof', { proofFailAt: 1 }, 1, 0, 1, 'proxy'],
+  ['repeat proof', { proofFailAt: 2 }, 2, 1, 1, 'proxy'],
 ]) {
   test(`failed ${label} cannot count an unproven transfer`, async () => {
     const x = setup(options);
@@ -469,11 +521,42 @@ for (const [label, options, traffic, checks] of [
     assert.equal(x.monitors[0].closeCalls, 1);
     assert.equal(x.networks.length, checks);
     assert.equal(x.tunnels[0].trafficCalls, traffic);
+    assert.equal(x.tunnels[0].destroyCalls, 1);
+    assert.equal(x.monitors[0].sampleCalls, samples);
     assert.equal(x.logs.filter(e => e === 'extension.rule_verified').length, checks);
     assert.equal(x.logs.includes('extension.vpn_verified'), checks === 1);
-    assert(x.logs.some(e => e.startsWith('extension.failed.')));
+    assert(x.logs.includes(`extension.failed.${stage}`));
     assert(!x.logs.some(e => e.startsWith('extension.cancelled.')));
     assert.equal(x.route(), 'original');
+    assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
+  });
+}
+
+for (const [label, options] of [
+  ['rejected', { sampleFailAt: 2 }],
+  ['upload regression', { samples: [{ upload: 4000, download: 8000 }, { upload: 3999, download: 8200 }] }],
+  ['download regression', { samples: [{ upload: 4000, download: 8000 }, { upload: 4300, download: 7999 }] }],
+]) {
+  test(`active traffic ${label} cleans up through check fault`, async () => {
+    const x = setup(options);
+    x.service.start();
+    await x.advance(0);
+    x.events.length = 0;
+    x.service.requestTraffic();
+    await x.advance(0);
+
+    assert.deepEqual([x.snapshot().phase, x.snapshot().errorCode, x.snapshot().checks, x.timers.size],
+      ['idle', 'check', 1, 0]);
+    assert.equal(x.snapshot().traffic, undefined);
+    assert.deepEqual(x.events.slice(x.events.indexOf('monitor.close')), [
+      'monitor.close', 'network.close', 'tun.stop', 'engine.stop', 'engine.state', 'vpn.destroy',
+      'route:original', 'core.close',
+    ]);
+    assert.deepEqual([
+      x.monitors[0].closeCalls, x.networks[0].closeCalls, x.tunnels[0].owned, x.tunnels[0].destroyCalls,
+      x.tunnels[0].routeChecks, x.route(), x.owned(),
+    ], [1, 1, false, 1, 1, 'original', 0]);
+    assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
   });
 }
 
@@ -499,7 +582,7 @@ test('a stop during a selector change cancels the probe, but cannot hide a clean
 
 for (const [stage, hook] of [
   ['monitor.watch', 'onWatch'], ['monitor.connections', 'onConnections'], ['monitor.proxies', 'onProxies'],
-  ['monitor.proof', 'onProof'], ['network.start', 'onNetworkStart'],
+  ['monitor.traffic', 'onTraffic'], ['monitor.proof', 'onProof'], ['network.start', 'onNetworkStart'],
 ]) {
   test(`stop while ${stage} is pending never enters hold`, async () => {
     const gate = Promise.withResolvers();
@@ -532,6 +615,7 @@ for (const [stage, hook] of [
     ], [false, 'original', 0, 1, 1, 1, network ? 1 : 0]);
     if (network) assert.equal(x.networks[0].closeCalls, 1);
     assert(x.sessions.every(session => session.closed && session.closeCalls === 1));
+    if (stage === 'monitor.traffic') assert(x.logs.includes('extension.cancelled.traffic'));
   });
 }
 

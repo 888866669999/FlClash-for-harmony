@@ -34,6 +34,18 @@ test('the pinned core exposes the connection stream and evidence fields consumed
   for (const reason of ['local', 'remote', 'finished']) assert(defs.ConnectionEndReason.enum.includes(reason));
 });
 
+test('traffic samples use the pinned inline snapshot, totals and zero initial credit', () => {
+  const watch = schema.methods.find(method => method.name === 'traffic.watch');
+  assert.deepEqual([watch.kind, watch.exec, watch.stream.policy, watch.params.$ref, watch.snapshot.$ref],
+    ['stream', 'inline', 'latest', '#/$defs/TrafficWatchParams', '#/$defs/Traffic']);
+  const params = schema.$defs.TrafficWatchParams.properties;
+  assert.deepEqual([params.onlyProxy.type, params.credit.format, params.credit.minimum], ['boolean', 'uint32', 0]);
+  for (const key of ['up', 'down', 'totalUp', 'totalDown']) {
+    assert(schema.$defs.Traffic.required.includes(key));
+    assert.equal(schema.$defs.Traffic.properties[key].format, 'int64');
+  }
+});
+
 test('the pinned core exposes the selector stream and selection protocol consumed by the lab', () => {
   const watch = schema.methods.find(method => method.name === 'proxy.watch');
   assert.equal(watch.kind, 'stream');
@@ -218,6 +230,7 @@ test('real validateHello and initial health checks reject before subscribing', a
     hello({ methods: requiredMethods.filter(method => method !== 'connection.watch') }),
     hello({ methods: requiredMethods.filter(method => method !== 'proxy.watch') }),
     hello({ methods: requiredMethods.filter(method => method !== 'proxy.select') }),
+    hello({ methods: requiredMethods.filter(method => method !== 'traffic.watch') }),
     hello({ engine: { state: 'stopped' } }),
     hello({ engine: { state: 'running', faults: ['service'] } }),
   ];
@@ -667,7 +680,7 @@ function cancelled(h, ids = [5, 4, 2]) {
   assert.equal(h.x.timers.size, 0);
 }
 
-test('engine, connections and network ACKs interleave with independent sequences, credit and cancellation', async () => {
+test('traffic, engine, connections and network ACKs interleave with independent sequences, credit and cancellation', async () => {
   const h = setup();
   await subscribe(h);
   await assert.rejects(h.client.watchConnections());
@@ -678,8 +691,12 @@ test('engine, connections and network ACKs interleave with independent sequences
   });
   const receipt = Promise.withResolvers();
   const proof = h.client.verifyProxy(() => receipt.promise);
+  const traffic = h.client.sampleTraffic();
+  assert.equal(trafficRequest(h), 7);
   h.event({ sub: 7, seq: 1, data: [status()] });
   h.event({ sub: 12, seq: 1, data: [opened] });
+  h.reply(7, { sub: 14, snapshot: trafficSnapshot() });
+  assert.deepEqual(await traffic, { upload: 30, download: 40 });
   h.reply(6, {});
   await update;
   h.event({ sub: 7, seq: 2, data: [status()] });
@@ -692,7 +709,7 @@ test('engine, connections and network ACKs interleave with independent sequences
   assert.deepEqual(h.failures, []);
   h.client.close();
   h.client.close();
-  cancelled(h);
+  cancelled(h, [7, 5, 4, 2]);
 });
 
 test('no probe before the isolated connection snapshot or after a close', async () => {
@@ -1062,5 +1079,92 @@ test('rechecking the same leaf requires fresh proof without a redundant proxy.se
     assert.equal(h.sent.filter(frame => frame.method === 'proxy.select').length, Number(target));
     h.client.close();
     cancelled(h);
+  }
+});
+
+function trafficSnapshot(overrides = {}) {
+  return { up: 10, down: 20, totalUp: 30, totalDown: 40, ...overrides };
+}
+
+function trafficRequest(h) {
+  const frame = h.sent.at(-1);
+  assert(Number.isSafeInteger(frame.id));
+  assert.deepEqual(frame, {
+    jsonrpc: '2.0', id: frame.id, method: 'traffic.watch', params: { credit: 0, onlyProxy: true },
+  });
+  return frame.id;
+}
+
+function expectTrafficCleanup(h, id) {
+  assert.deepEqual(h.sent.filter(f => f.method === '$/cancel' && f.params.id === id),
+    [{ jsonrpc: '2.0', method: '$/cancel', params: { id } }]);
+  assert(!h.sent.some(frame => frame.method === '$/credit'));
+  assert.equal(h.x.timers.size, 0);
+}
+
+test('traffic requires all resident streams, rejects overlap and cancels each snapshot without credit', async () => {
+  const h = setup();
+  await assert.rejects(h.client.sampleTraffic());
+  await watchConnections(h);
+  const proxies = h.client.watchProxies();
+  await assert.rejects(h.client.sampleTraffic());
+  h.reply(5, { sub: 13, snapshot: selectorSnapshot() });
+  await proxies;
+  for (const id of [6, 7]) {
+    const reading = h.client.sampleTraffic();
+    await assert.rejects(h.client.sampleTraffic());
+    assert.equal(trafficRequest(h), id);
+    assert.equal(h.x.timers.size, 1);
+    h.reply(id, { sub: id + 8, snapshot: trafficSnapshot({ totalUp: id * 200, totalDown: id * 300 }) });
+    assert.deepEqual(await reading, { upload: id * 200, download: id * 300 });
+    expectTrafficCleanup(h, id);
+    assert.equal(h.closed, 0);
+  }
+  assert.deepEqual(h.failures, []);
+  h.client.close();
+  cancelled(h, [6, 7, 5, 4, 2]);
+});
+
+test('traffic rejects malformed replies, duplicate streams and invalid counters', async () => {
+  const values = [null, [], {}, { sub: 14 }, { sub: 14, snapshot: [] }, { sub: 14, snapshot: null },
+    { snapshot: trafficSnapshot() }];
+  for (const sub of [0, -1, 1.5, '14', Number.MAX_SAFE_INTEGER + 1, 7, 12, 13]) {
+    values.push({ sub, snapshot: trafficSnapshot() });
+  }
+  for (const field of ['up', 'down', 'totalUp', 'totalDown']) {
+    for (const value of [undefined, -1, 1.5, '4', Number.MAX_SAFE_INTEGER + 1]) {
+      values.push({ sub: 14, snapshot: trafficSnapshot({ [field]: value }) });
+    }
+  }
+  for (const value of values) {
+    const h = setup();
+    await subscribe(h);
+    const sample = h.client.sampleTraffic();
+    h.reply(trafficRequest(h), value);
+    await assert.rejects(sample);
+    expectTrafficCleanup(h, 6);
+    cancelled(h, [6, 5, 4, 2]);
+  }
+});
+
+test('traffic cancels once on RPC error, timeout, in-flight close or cancel-send failure', async () => {
+  for (const mode of ['error', 'timeout', 'stop', 'refuse', 'throw']) {
+    const h = setup();
+    await subscribe(h);
+    h.setSend(frame => {
+      if (frame.method !== '$/cancel' || frame.params.id !== 6) return true;
+      if (mode === 'throw') throw new Error('send failed');
+      return mode !== 'refuse';
+    });
+    const sample = outcome(h.client.sampleTraffic());
+    const id = trafficRequest(h);
+    if (mode === 'timeout') await h.x.advance(3000);
+    else if (mode === 'stop') h.client.close();
+    else if (mode === 'error') h.error(id);
+    else h.reply(id, { sub: 14, snapshot: trafficSnapshot() });
+    assert.equal((await sample).ok, false, mode);
+    expectTrafficCleanup(h, id);
+    h.client.close();
+    cancelled(h, [6, 5, 4, 2]);
   }
 });

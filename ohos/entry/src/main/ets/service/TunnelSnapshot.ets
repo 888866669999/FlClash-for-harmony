@@ -1,4 +1,4 @@
-export const LOCAL_REVISION = 'local-v3';
+export const LOCAL_REVISION = 'local-v4';
 
 export enum SelectionMode {
   Auto = 'auto',
@@ -23,6 +23,30 @@ export enum Fault {
   Cleanup = 'cleanup'
 }
 
+export interface TrafficTotals {
+  upload: number;
+  download: number;
+}
+
+export interface TrafficSample extends TrafficTotals {
+  at: number;
+}
+
+export function validTraffic(sample: TrafficSample, previous?: TrafficSample): boolean {
+  if (!sample || Object.keys(sample).length !== 3 || !Number.isSafeInteger(sample.at) || sample.at < 0 ||
+    !Number.isSafeInteger(sample.upload) || sample.upload < 0 ||
+    !Number.isSafeInteger(sample.download) || sample.download < 0) {
+    return false;
+  }
+  if (!previous) {
+    return true;
+  }
+  if (sample.at === previous.at) {
+    return sample.upload === previous.upload && sample.download === previous.download;
+  }
+  return sample.at - previous.at >= 1000 && sample.upload >= previous.upload && sample.download >= previous.download;
+}
+
 export interface TunnelSnapshot {
   instance: string;
   generation: number;
@@ -35,4 +59,5 @@ export interface TunnelSnapshot {
   mode: SelectionMode;
   alternate: boolean;
   checking: boolean;
+  traffic?: TrafficSample;
 }

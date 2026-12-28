@@ -1,7 +1,8 @@
 import { util } from '@kit.ArkTS';
+import { systemDateTime } from '@kit.BasicServicesKit';
 import bridge from 'libflclash_bridge.so';
 import { cleanupResult, Operation, request, response } from './ControlProtocol';
-import { Phase, SelectionMode, TunnelSnapshot } from './TunnelSnapshot';
+import { Phase, SelectionMode, TrafficTotals, TunnelSnapshot } from './TunnelSnapshot';
 
 export enum LinkState {
   Watching,
@@ -10,23 +11,26 @@ export enum LinkState {
   Closed
 }
 
+type Listener = (status: LinkState, snapshot?: TunnelSnapshot, rates?: TrafficTotals) => void;
+
 export class ServiceLink {
   private readonly directory: string;
-  private readonly changed: (status: LinkState, snapshot?: TunnelSnapshot) => void;
+  private readonly changed: Listener;
   private readonly expected: string;
   private ticket: string;
   private snapshot?: TunnelSnapshot;
   private timer: number = -1;
   private busy: boolean = false;
-  private subscribed: boolean = true;
+  private subscribed: boolean = false;
+  private visibleSince: number = 0;
+  private rates?: TrafficTotals;
   private choice?: SelectionMode;
   private stopping: boolean = false;
   private sent: boolean = false;
   private failures: number = 0;
   private closed: boolean = false;
 
-  constructor(directory: string, changed: (status: LinkState, snapshot?: TunnelSnapshot) => void,
-    expected: string = '', ticket: string = '') {
+  constructor(directory: string, changed: Listener, expected: string = '', ticket: string = '') {
     this.directory = directory;
     this.changed = changed;
     this.expected = expected;
@@ -34,8 +38,13 @@ export class ServiceLink {
   }
 
   observe(enabled: boolean): void {
+    if (enabled && !this.subscribed) {
+      this.visibleSince = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
+    } else if (!enabled) {
+      this.rates = undefined;
+    }
     this.subscribed = enabled;
-    if (enabled) {
+    if (enabled || this.ticket) {
       this.refresh();
     } else if (this.choice === undefined && (!this.stopping || this.sent)) {
       clearTimeout(this.timer);
@@ -82,8 +91,22 @@ export class ServiceLink {
     return response(raw, id, instance, this.snapshot);
   }
 
+  private measure(current: TunnelSnapshot): void {
+    const before = this.snapshot?.traffic;
+    const after = current.traffic;
+    if (!this.subscribed || !before || !after || before.at <= this.visibleSince) {
+      this.rates = undefined;
+    } else if (after.at > before.at) {
+      const seconds = (after.at - before.at) / 1000;
+      this.rates = {
+        upload: Math.floor((after.upload - before.upload) / seconds),
+        download: Math.floor((after.download - before.download) / seconds)
+      };
+    }
+  }
+
   private async sync(): Promise<void> {
-    const attach = this.failures > 0 || !this.snapshot;
+    const attach = this.failures > 0 || !this.snapshot || (this.stopping && !this.sent);
     const choice = this.choice;
     this.choice = undefined;
     let operation = attach ? Operation.Attach : Operation.Snapshot;
@@ -109,6 +132,7 @@ export class ServiceLink {
     if (choice !== undefined && current.phase === Phase.Running && current.mode !== choice) {
       throw new Error('Selection unconfirmed');
     }
+    this.measure(current);
     this.snapshot = current;
     if (this.ticket) {
       const ticket = this.ticket;
@@ -131,7 +155,7 @@ export class ServiceLink {
       this.sent = true;
       this.snapshot = result;
     }
-    this.changed(this.stopping ? LinkState.Stopping : LinkState.Watching, this.snapshot);
+    this.changed(this.stopping ? LinkState.Stopping : LinkState.Watching, this.snapshot, this.rates);
   }
 
   private async refresh(): Promise<void> {
@@ -147,6 +171,8 @@ export class ServiceLink {
       this.ticket = '';
       this.choice = undefined;
       this.failures++;
+      this.rates = undefined;
+      this.visibleSince = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
       this.changed(LinkState.Lost, this.snapshot);
     } finally {
       this.busy = false;

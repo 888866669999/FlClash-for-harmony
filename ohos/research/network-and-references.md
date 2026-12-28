@@ -125,6 +125,8 @@ Select-String -Path "$sdk/native/sysroot/usr/include/network/netmanager/net_conn
 
 [实验手选组](../entry/src/main/ets/extension/LabSelector.ets)固定两个本机叶节点。`proxy.select` 回执 `seq` 表示选择变更，不等于 `proxy.watch` 的批次 `seq`。组事件有聚合延迟，不假定回执先到；限时测试一次只允许一个变更，同时确认回执、目标组增量与新连接链路后才计数。与通用页面不同，核心事件失步时停止实验，不能靠重新取快照补证。手选固定节点时，目标未变则不重复写 `proxy.select`，但每轮重建连接并核对收发与代理链。UI 控制回执丢失不等于核心事件失步：前者只重连读取扩展快照、不重放选择，停止优先于待发选择。
 
+[代理流量](../README.md#r4-代理流量与前后台回归)只用首答。上游[订阅入口](../../concord/crates/api/src/watch.rs)立即返回快照；`credit:0` 不投递后续批次，但仍需按请求 `id` 取消。[流量计数](../../concord/crates/tunnel/src/table.rs)的 `up/down` 使用共享采样游标并缓存，不直接用于恢复前台时的速率；`totalUp/totalDown` 也不会随 `engine.stop` 清零。只请求 `onlyProxy:true`，核验四个计数，减去本代首次回显前的基线。扩展和 UI 均用 `getUptime(STARTUP)`；失联或隐藏期间的字节只计入累计，不摊进恢复后的速率。
+
 [核对器](../entry/src/main/ets/extension/ConnectionProof.ets)每次只等一个递增连接 ID，开闭可同批或分批。必须匹配原生客户端的端口、规则和代理链，无失败或中间人处理，最终各 32 字节，结束原因为 `local`、`remote` 或 `finished`。从回显与统计确认起最多再等 1.5 秒；取消会唤醒等待，但不能抢在仍在使用原生资源的工作之前回收。实测边界见[本机规则命中验证](../README.md#r3-本机规则命中验证)。
 
 ## 4. 私有路径、下载与信息边界

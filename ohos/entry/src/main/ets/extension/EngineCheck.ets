@@ -4,6 +4,7 @@ import { CoreClient } from './CoreClient';
 import { applyChecked, claimEngine, healthy, initialize, Profile, releaseEngine, verifyState } from './Configuration';
 import { labRoutes } from './LabSelector';
 import { Lease } from '../service/TunnelCoordinator';
+import { TrafficTotals } from '../service/TunnelSnapshot';
 import { NetworkMonitor } from './ServiceNetwork';
 import { ServiceClient } from './ServiceClient';
 import { SystemTunnel } from './SystemTunnel';
@@ -200,6 +201,8 @@ export class EngineCheck {
       await monitor.watchConnections();
       this.enter('proxies');
       await monitor.watchProxies();
+      this.enter('traffic');
+      const initial = await monitor.sampleTraffic();
       await this.verifyProxy(client, system, monitor);
       await this.verified(client, true);
       this.enter('network');
@@ -207,7 +210,11 @@ export class EngineCheck {
       await network.start();
       this.enter('hold');
       this.checkRoute(client);
-      await lease.hold((alternate: boolean) => this.verifyProxy(client, system, monitor, alternate));
+      await lease.hold((alternate: boolean) => this.verifyProxy(client, system, monitor, alternate),
+        async (): Promise<TrafficTotals> => {
+          const current = await monitor.sampleTraffic();
+          return { upload: current.upload - initial.upload, download: current.download - initial.download };
+        });
     } finally {
       lease.releasing();
       try {

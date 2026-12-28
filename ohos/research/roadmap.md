@@ -36,7 +36,7 @@
 
 ## R1 · 让“连接”和“检查”成为两件事
 
-**R1 实装与设计的差异**：实验包使用[自管 NDK 套接字](../native/control_socket.cpp)（`AF_UNIX / SOCK_SEQPACKET`），不使用 ArkTS LocalSocket 或通用核心监听器。[控制协议](../entry/src/main/ets/service/ControlProtocol.ets)每个扩展实例仅允许一次 `Start`，固定内置版本（R1 为 `local-v1`，R4-1 为 `local-v2`，R4-2 为 `local-v3`），不接收外部配置、路径或版本选择。UI 通过定时全量快照重连；[第二个核心会话](../entry/src/main/ets/extension/ServiceClient.ets)在持有期间监听引擎状态。模拟器验证了普通应用父子进程交换；MatePad 实机另验证了 UI 与 VPN 扩展通信。错过终态的已绑定控制器可在确认端点和锁已释放后核对私有清理回执，不凭失联推断成功。
+**R1 实装与设计的差异**：实验包使用[自管 NDK 套接字](../native/control_socket.cpp)（`AF_UNIX / SOCK_SEQPACKET`），不使用 ArkTS LocalSocket 或通用核心监听器。[控制协议](../entry/src/main/ets/service/ControlProtocol.ets)每个扩展实例仅允许一次 `Start`，固定内置版本（R1 为 `local-v1`，R4-1 为 `local-v2`，R4-2 为 `local-v3`，R4-3 为 `local-v4`），不接收外部配置、路径或版本选择。UI 通过定时全量快照重连；[第二个核心会话](../entry/src/main/ets/extension/ServiceClient.ets)在持有期间监听引擎状态。模拟器验证了普通应用父子进程交换；MatePad 实机另验证了 UI 与 VPN 扩展通信。错过终态的已绑定控制器可在确认端点和锁已释放后核对私有清理回执，不凭失联推断成功。
 
 以下为原设计和验收条件，文件路径相对 `ohos/entry/src/main/ets/`。完整产品的多轮启动与增量状态不等同于本版实验入口。
 
@@ -116,11 +116,11 @@
 
 ## R4 · 最小原生客户端与上游演练
 
-**R4-1 已验证**：独立回环节点 A、B 在同一 VPN 和引擎内交替切换，组快照、选择回执、事件增量与实际连接均须一致。**R4-2 已验证**：实验组的原生手选、自动轮换、重复点选、离页重连和到期清理。主机另验丢回执、并发合并、迟到结果及终态保护。未验复杂组、测速、真实节点或用户选择持久化。
+**R4-1 已验证**：独立回环节点 A、B 在同一 VPN 和引擎内交替切换，组快照、选择回执、事件增量与实际连接均须一致。**R4-2 已验证**：实验组的原生手选、自动轮换、重复点选、离页重连和到期清理。主机另验丢回执、并发合并、迟到结果及终态保护。**R4-3 已验证**：[代理流量摘要](../README.md#r4-代理流量与前后台回归)与手选、切页、退后台、停止及到期的组合。未验复杂组、测速、真实节点或用户选择持久化。
 
 - 按[首页](../../lib/views/dashboard/dashboard.dart)、[导航](../../lib/providers/state/navigation.dart)先设计手机单列和平板分栏，确认空配置、授权中、运行、停止中、未知、回退、离线的交互，再实现 `pages/Dashboard.ets`、`pages/Profiles.ets`、`pages/Proxies.ets`。首页常显“仅本应用 · 单目标测试”，不展示虚假全局模式开关；诊断保留独立入口。用中英文、深浅色、大字体、横竖屏、键盘与返回行为验收。
 - 复用 R1 的 Facade 与快照。对照[流同步](../../lib/core/state_sync.dart)、[代理动作](../../lib/providers/actions/proxies.dart)与[核心选择持久化](../../concord/crates/engine/src/engine/proxies.rs)。`proxy.watch` 首快照加增量；序列缺口、换配置、重连先全量重建。`proxy.select({group,proxy})` 的空值是清 pin，结合 `changed` 和 `seq` 确认，失败恢复权威快照；不要让 UI 和核心相互覆盖选择。先用两份受控叶节点和一个手选组验证，复杂 provider 另开范围。
-- 按测试 URL 与实际叶节点去重，单次 `delay.test`，批量才用 `delay.run`，限制并发，旧代结果不覆盖新组。`traffic.watch` 按可见性订阅，速率按计数差和单调时间计算，换代清零。日志、连接明细不进入高频广播；没有受保护数据通道前只显示低频摘要，禁用敏感入口。
+- 按测试 URL 与实际叶节点去重，单次 `delay.test`，批量才用 `delay.run`，限制并发，旧代结果不覆盖新组。保留 `traffic.watch` 的本代基线与可见窗口内差分，检查更大流量下的单位和溢出。日志、连接明细不进入高频广播；没有受保护数据通道前只显示低频摘要，禁用敏感入口。
 - 同时交付 [Flutter 对照结论](flutter-migration.md)和[上游更新演练记录](upstream-sync.md)。版本变更后跑同一套配置与选择金样。若 Flutter 不达标，保留原生页面，不让实验依赖进入主工程。
 
 **建议验收**：至少 2 种宽度 × 2 种语言 × 2 种色彩模式，叠加大字体和软键盘；20 次快速换组/选择/测速取消后最终 UI、核心和磁盘选择一致。模拟器能覆盖流程，不作为真机帧率或功耗证据。一次上游旧版→目标版演练必须留下指针、行为差异、失败回退和未测项。
