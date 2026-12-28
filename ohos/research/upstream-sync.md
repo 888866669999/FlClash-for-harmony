@@ -162,6 +162,7 @@ git submodule status --recursive
 11. 对照[核心协议](../../concord/schema/api.json)、[事件聚合](../../concord/crates/api/src/bus.rs)与[字段转换](../../concord/crates/api/src/convert.rs)，跑[订阅契约](../test/monitor.test.mjs)和[开闭核对](../test/connection-proof.test.mjs)。再用实际核心重跑[限时回显](../README.md#r3-本机规则命中验证)：`inboundType` 为 `Tun`、配置 `IP-CIDR` 在事件中为 `IPCIDR`，不能只按字段注释或配置名匹配。检查规则索引、源端口、代理链、`counters:false` 下结束记录与双向各 32 字节的末值；首答、丢批策略或结束语义变化时先定位差异，不放宽验收。
 12. 用[双节点样本](../entry/src/main/ets/extension/LabSelector.ets)重跑 [R4 切换](../README.md#r4-本机代理组切换)。对照[选择实现](../../concord/crates/engine/src/engine/proxies.rs)核实组、节点类型与排列、首选 A、固定 B、空值清 pin、完整重载后的选择和写入范围；分别测试回执先到、增量先到、缺失及切换中停止。检查实际链为叶节点在前、`GLOBAL` 在后。不可把 `changed`、事件批号或历史缓存单独当成转发生效。再跑[手选组合](../README.md#r4-原生手选与批量回归)：固定目标复查不应重复写选择，离页及控制回执丢失不能重放，快速选择以后一次为准，停止或到期后不接纳旧结果。比较 UI 模式、验证中标记、实际叶节点与终态计数，允许手动期间按周期多次验证同一叶节点。
 13. 对照[客户端首答](../../lib/core/api/core_client.dart)、[核心分发](../../concord/crates/rpc/src/session.rs)和[流量表](../../concord/crates/tunnel/src/table.rs)，核实 `traffic.watch` 零额度首答、`onlyProxy` 过滤、字节单位、累计重置条件及按请求 `id` 取消。重跑[并发与撤销](../test/monitor.test.mjs)、[可见性组合](../test/service-link.test.mjs)和[同包实测](../README.md#r4-代理流量与前后台回归)，检查本代基线、切页与后台停采、首份速率为空、两份新样本恢复、旧代迟到以及回收后不再显示。勿将共享速率缓存或回显次数当作原始累计。
+14. 对照[上游首页](../../lib/views/dashboard/dashboard.dart)和[配置选择](../../lib/views/dashboard/widgets/profiles.dart)核对空库、多份、切换和名称的含义。重跑[共享库测试](../test/profile-library.test.mjs)及[三端组合](../README.md#r4-原生首页与配置切换)：双页应显示同一修订，旧菜单、重复选择、目录变化和旧回执不能串项，恢复及删除后摘要随已提交状态更新。上游切换引发的加载或重启必须等鸿蒙具备用户配置交付、保护和失败回滚后再接，不能用本地选中代替运行成功。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 

@@ -70,6 +70,25 @@ export function brand() {
 }
 
 @ComponentV2
+export struct BackButton {
+  @Event back: () => void = () => {};
+
+  build() {
+    Button({ type: ButtonType.Capsule }) {
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.arrow_left')).fontSize(18).fontColor([$r('app.color.accent')])
+        Text($r('app.string.back')).fontSize(16).fontColor($r('app.color.accent'))
+      }
+    }
+    .buttonStyle(ButtonStyleMode.TEXTUAL)
+    .constraintSize({ minWidth: 72, minHeight: 48 })
+    .accessibilityText($r('app.string.back'))
+    .keyboardShortcut(FunctionKey.ESC, [])
+    .onClick(() => this.back())
+  }
+}
+
+@ComponentV2
 export struct Destination {
   @Require @Param label: Resource;
   @Require @Param symbol: Resource;

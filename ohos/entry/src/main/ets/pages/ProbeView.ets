@@ -2,7 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe, ProbeKind, ProbeState } from '../diagnostic/CoreProbe';
 import { SelectionMode, TrafficTotals, TunnelSnapshot } from '../service/TunnelSnapshot';
-import { brand, Destination, Workspace } from './Workspace';
+import { BackButton, brand, Destination, Workspace } from './Workspace';
 
 function bytes(value?: number): string {
   return value === undefined ? '—' : `${value} B`;
@@ -24,6 +24,7 @@ export struct ProbeView {
   @Require @Param scroller: Scroller;
   @Param bundle: string = '';
   @Param filesDir: string = '';
+  @Event back: () => void = () => {};
   @Event profiles: () => void = () => {};
   @Event review: () => void = () => {};
   @Local state: ProbeState = ProbeState.Idle;
@@ -170,7 +171,11 @@ export struct ProbeView {
 
   @LocalBuilder
   summary() {
-    brand()
+    if (bridge.serviceLab) {
+      brand()
+    } else {
+      BackButton({ back: this.back })
+    }
     Text($r('app.string.probe_title'))
       .fontSize(30)
       .fontWeight(FontWeight.Bold)
@@ -308,14 +313,16 @@ export struct ProbeView {
           .width('100%')
       }
     }
-    Column() {
-      Destination({ label: $r('app.string.profile_title'), symbol: $r('sys.symbol.folder'), open: this.profiles })
-        .enabled(!this.busy || this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost)
-      Destination({ label: $r('app.string.disclaimer'), symbol: $r('sys.symbol.doc_text'), open: this.review })
-        .enabled(!this.busy)
+    if (bridge.serviceLab) {
+      Column() {
+        Destination({ label: $r('app.string.profile_title'), symbol: $r('sys.symbol.folder'), open: this.profiles })
+          .enabled(!this.busy || this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost)
+        Destination({ label: $r('app.string.disclaimer'), symbol: $r('sys.symbol.doc_text'), open: this.review })
+          .enabled(!this.busy)
+      }
+      .width('100%')
+      .margin({ top: 4 })
     }
-    .width('100%')
-    .margin({ top: 4 })
   }
 
   build() {

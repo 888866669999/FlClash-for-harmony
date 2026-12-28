@@ -160,10 +160,12 @@ class CoreProbe {
     }
   }
 
-  cancelDiagnostic(): void {
-    if (this.active && this.active.kind !== ProbeKind.Service) {
-      this.cancel();
+  cancelDiagnostic(): boolean {
+    if (!this.active || this.active.kind === ProbeKind.Service) {
+      return false;
     }
+    this.cancel();
+    return this.state === ProbeState.Stopping;
   }
 
   cancel(): void {

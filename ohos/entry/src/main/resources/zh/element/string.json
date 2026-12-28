@@ -201,6 +201,14 @@
       "value": "系统尚未回应 VPN 启动请求。若没有出现授权窗口，请检查系统是否支持第三方 VPN。仍可使用本地配置。"
     },
     {
+      "name": "dashboard_selected",
+      "value": "当前选择"
+    },
+    {
+      "name": "dashboard_import",
+      "value": "在「本地配置」中导入含内联节点的 YAML 文件。本版仅支持离线检查，不会使用你的配置连接 VPN。"
+    },
+    {
       "name": "profile_title",
       "value": "本地配置"
     },

@@ -4,6 +4,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe } from '../diagnostic/CoreProbe';
 import { compareStatement, hasConsent, Match, saveConsent } from './Consent';
+import { Dashboard } from './Dashboard';
+import { ProfileLibrary } from './ProfileLibrary';
 import { ProfilePrompt, ProfileView } from './ProfileView';
 import { ProbeView } from './ProbeView';
 import { scrollByKey } from './ScrollKeys';
@@ -13,19 +15,22 @@ enum Page {
   Loading,
   Terms,
   Restate,
+  Dashboard,
   Probe,
   Profiles,
   Review,
   Error
 }
 
-const home = bridge.emulatorBuild && !bridge.serviceLab ? Page.Profiles : Page.Probe;
+const home = bridge.serviceLab ? Page.Probe : Page.Dashboard;
 
 @Entry
 @ComponentV2
 struct Index {
   private readonly context = this.getUIContext().getHostContext() as common.UIAbilityContext;
   private readonly termsScroller: Scroller = new Scroller();
+  private readonly dashboardScroller: Scroller = new Scroller();
+  private readonly library: ProfileLibrary = new ProfileLibrary(this.context.filesDir);
   private readonly probeScroller: Scroller = new Scroller();
   private readonly profileScroller: Scroller = new Scroller();
   @Local page: Page = Page.Loading;
@@ -83,7 +88,7 @@ struct Index {
   }
 
   onBackPress(): boolean {
-    if (this.saving) {
+    if (this.saving || this.library.changing) {
       return true;
     }
     if (this.page === Page.Restate) {
@@ -96,12 +101,18 @@ struct Index {
       this.prompt = ProfilePrompt.None;
       return true;
     }
-    if (this.page === Page.Review || (this.page === Page.Profiles && home !== Page.Profiles)) {
+    if (this.page === Page.Probe) {
+      const stopping = coreProbe.cancelDiagnostic();
+      if (home === Page.Probe) {
+        return false;
+      }
+      if (stopping) {
+        return true;
+      }
+    }
+    if (this.page === Page.Review || this.page === Page.Profiles || this.page === Page.Probe) {
       this.page = home;
       return true;
-    }
-    if (this.page === Page.Probe) {
-      coreProbe.cancelDiagnostic();
     }
     return false;
   }
@@ -201,8 +212,17 @@ struct Index {
           }
           .padding(16)
         }
+      } else if (this.page === Page.Dashboard) {
+        Dashboard({
+          scroller: this.dashboardScroller,
+          library: this.library,
+          profiles: () => { this.page = Page.Profiles; },
+          probe: () => { this.page = Page.Probe; },
+          review: () => { this.page = Page.Review; }
+        })
       } else if (this.page === Page.Probe) {
         ProbeView({
+          back: () => { this.onBackPress(); },
           scroller: this.probeScroller,
           bundle: this.context.applicationInfo.name, filesDir: this.context.filesDir,
           review: () => { this.page = Page.Review; },
@@ -211,18 +231,11 @@ struct Index {
       } else if (this.page === Page.Profiles) {
         ProfileView({
           scroller: this.profileScroller,
-          standalone: home === Page.Profiles,
+          library: this.library,
           prompt: this.prompt!!,
-          navigate: () => {
-            if (home === Page.Profiles) {
-              this.page = Page.Review;
-            } else {
-              this.onBackPress();
-            }
-          },
+          navigate: () => { this.onBackPress(); },
           pending: (busy: boolean) => { this.saving = busy; }
         })
-        .keyboardShortcut(FunctionKey.ESC, [], () => this.onBackPress())
       } else {
         Column() {
           Stack() {
@@ -249,6 +262,8 @@ struct Index {
     }
     .onKeyEvent((event: KeyEvent): boolean => {
       switch (this.page) {
+        case Page.Dashboard:
+          return scrollByKey(this.dashboardScroller, event);
         case Page.Probe:
           return scrollByKey(this.probeScroller, event);
         case Page.Profiles:

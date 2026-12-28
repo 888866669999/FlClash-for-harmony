@@ -76,7 +76,8 @@ function setup({ launch, stop, register, startError, lab = true, prepare = () =>
   const changed = value => { state = ProbeState[value]; };
   probe.attach(changed, filesDir);
   return {
-    probe, starts, stops, sent, challenge, handoff, detach: () => probe.detach(changed), ...modules['./ProbeChannel'].Signal,
+    probe, starts, stops, sent, challenge, handoff, detach: () => probe.detach(changed),
+    attach: () => probe.attach(changed), ...modules['./ProbeChannel'].Signal,
     get state() { return state; },
     get subscription() { return subscription; },
     get request() { return starts.at(-1).parameters.request; },
@@ -172,6 +173,54 @@ test('cancel drains a pending launch and stop before permitting a new attempt', 
   x.send(x.Passed);
   await flush();
   assert.equal(x.state, 'Passed');
+  x.checkClosed();
+});
+
+for (const [reply, final] of [['TunnelPassed', 'Idle'], ['TunnelStopFailed', 'TunnelStopFailed']]) {
+  test(`return from diagnostics drains once and reopens at ${final}`, async () => {
+    const stop = Promise.withResolvers();
+    const x = setup({ lab: false, filesDir: '', stop: () => stop.promise });
+    assert.equal(x.probe.cancelDiagnostic(), false);
+    await x.start(bundle, true);
+    x.send(x.Ready);
+    assert.equal(x.probe.cancelDiagnostic(), true);
+    assert.equal(x.probe.cancelDiagnostic(), true);
+    assert.equal(x.state, 'Stopping');
+    assert.deepEqual(x.sent.map(e => e.code), [x.RunTunnel, x.CancelTunnel]);
+    assert.equal(x.stops.length, 0);
+    x.send(x[reply]);
+    await flush();
+    x.detach();
+    x.attach();
+    assert.equal(x.state, 'Stopping');
+    await x.start();
+    assert.equal(x.starts.length, 1);
+    stop.resolve();
+    await flush();
+    assert.equal(x.probe.cancelDiagnostic(), false);
+    x.detach();
+    x.attach();
+    assert.equal(x.state, final);
+    x.checkClosed();
+  });
+}
+
+test('an unanswered OS launch permits leaving diagnostics but not starting a competing check', async () => {
+  const launch = Promise.withResolvers();
+  const x = setup({ lab: false, filesDir: '', launch: launch.promise });
+  await x.start();
+  assert.equal(x.probe.cancelDiagnostic(), true);
+  x.expire(5000);
+  assert.equal(x.state, 'LaunchPending');
+  assert.equal(x.probe.cancelDiagnostic(), false);
+  x.detach();
+  x.attach();
+  assert.equal(x.state, 'LaunchPending');
+  await x.start();
+  assert.equal(x.starts.length, 1);
+  launch.resolve();
+  await flush();
+  assert.equal(x.state, 'TimedOut');
   x.checkClosed();
 });
 

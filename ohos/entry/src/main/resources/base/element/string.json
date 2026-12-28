@@ -201,6 +201,14 @@
       "value": "HarmonyOS has not responded to the VPN start request. If no permission dialog appears, check whether the system supports third-party VPNs. Local profiles are still available."
     },
     {
+      "name": "dashboard_selected",
+      "value": "Selected profile"
+    },
+    {
+      "name": "dashboard_import",
+      "value": "Open Local profiles to import a YAML file with inline proxies. This build supports offline checks only. It won’t connect using your profile."
+    },
+    {
       "name": "profile_title",
       "value": "Local profiles"
     },

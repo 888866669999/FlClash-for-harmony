@@ -33,6 +33,12 @@ export function isStorageError(code: string): boolean {
   return storageErrors.includes(code);
 }
 
+export function profileErrorCode(reason: Error): string {
+  const code = reason?.message;
+  return isStorageError(code) || inputErrors.includes(code) || previewErrors.includes(code) ||
+    code === 'file' || code === 'name' || code === 'full' ? code : 'storage';
+}
+
 function parseId(raw: string): number {
   if (!/^[1-9]\d{0,9}$/.test(raw)) {
     return 0;

@@ -3,13 +3,13 @@
 这是 HarmonyOS NEXT 原生 Stage 工程。界面和 VPN 扩展使用 ArkTS / ArkUI，扩展通过 C++ Node-API 桥调用上游 Rust Concord 核心。
 鸿蒙代码和上游客户端在同一仓库，沿用根目录的 [GPL-3.0](../LICENSE)。维护分支为 `harmony/next`。
 
-## 当前开发版：本地配置与诊断
+## 当前开发版：原生首页、本地配置与诊断
 
 | 构建 | 同意声明后的入口 | 本轮验证范围 |
 | --- | --- | --- |
-| x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
-| ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
-| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 R1 的 10 轮限时隧道，另验 [R3 并发保护](#r3-限时服务的套接字保护)、[默认网络监听](#r3-默认网络监听)和[本机规则命中](#r3-本机规则命中验证)，R4 已验证[本机代理组切换](#r4-本机代理组切换)、[手选与重连](#r4-原生手选与批量回归)及[代理流量](#r4-代理流量与前后台回归)；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
+| x86_64 普通包 | [首页](#r4-原生首页与配置切换)可切换本地配置、查看声明，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
+| ARM64 普通包 | 首页可切换本地配置；从「连接诊断」进入两项一次性检查 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
+| ARM64 `-ServiceLab` | 直接进入诊断页，另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 R1 的 10 轮限时隧道，另验 [R3 并发保护](#r3-限时服务的套接字保护)、[默认网络监听](#r3-默认网络监听)和[本机规则命中](#r3-本机规则命中验证)，R4 已验证[本机代理组切换](#r4-本机代理组切换)、[手选与重连](#r4-原生手选与批量回归)及[代理流量](#r4-代理流量与前后台回归)；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
 | x86_64 `-ServiceLab` | 同上 | 验证窗口布局、启动无回应、取消与超时。独立沙箱另验[EL4 下丢回执与重开恢复](research/profile-storage.md#el4-运行目录与丢回执)。 |
 
 构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
@@ -97,10 +97,10 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 [入口清单](entry/src/main/module.json5)声明 `phone`、`tablet`、`2in1` 和全屏、分屏、悬浮窗，最小窗口 320 × 240 vp。
 沿用系统标题栏和安全区，自动旋转遵循系统限制。参考华为[自由多窗适配指南](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/application-adaptation-freeform-window)。
 
-- [诊断](entry/src/main/ets/pages/ProbeView.ets)与[本地配置](entry/src/main/ets/pages/ProfileView.ets)共用一个[自适应布局](entry/src/main/ets/pages/Workspace.ets)。按可用宽度而非设备型号排版：扣掉左右各 20 vp 后，网格不足 680 vp 时上下排列，否则左侧显示摘要、右侧操作，达到 840 vp 时增大列距。内容最宽 1000 vp。可用高度不足 360 vp 时压缩间距，整页仍可滚动。拖动窗口只重排，不重新发起诊断或读取草稿。
+- [首页](entry/src/main/ets/pages/Dashboard.ets)、[诊断](entry/src/main/ets/pages/ProbeView.ets)与[本地配置](entry/src/main/ets/pages/ProfileView.ets)共用一个[自适应布局](entry/src/main/ets/pages/Workspace.ets)。按可用宽度而非设备型号排版：扣掉左右各 20 vp 后，网格不足 680 vp 时上下排列，否则左侧显示摘要、右侧操作，达到 840 vp 时增大列距。内容最宽 1000 vp。可用高度不足 360 vp 时压缩间距，整页仍可滚动。拖动窗口只重排，不重新发起诊断或读取草稿。
 - [声明与复述](entry/src/main/ets/pages/Index.ets)保持单列，正文最宽 720 vp。输入区随键盘和光标避让，提示与操作留在滚动区外。系统返回或 Esc 优先取消删除确认；[翻页按键](entry/src/main/ets/pages/ScrollKeys.ets)只处理非编辑页上不带修饰键的 Page Up、Page Down、Home 和 End。
 
-### 窗口复测矩阵（API 26）
+### 窗口复测矩阵（API 26，首页引入前）
 
 表中尺寸为实际测到的窗口外框或全屏分辨率，单位 **px**，包含系统占用区域。断点单位为 **vp**。同一台 MatePad 在普通全屏和自由窗下的密度分别为 2.5 和 2.125，不能按固定像素或屏幕分辨率切换布局。
 
@@ -363,6 +363,24 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 
 共 69 次回显，31 份页面读数；每组至少一次读到双向各 `32 B × 已验证次数` 且有速率。逐组核对终态、路由恢复、扩展退出和停止后隐藏读数。同签恢复普通包，验证核心、系统隧道和无实验入口。早期构建另有一次在退后台前报 `stats_failed.drop`，两次回前台首次取样已显示 `0 B/s`，均未计入表中；改用 `UIAbility` 回调后整批复跑，未放宽丢包判定。未测公网、功耗、系统冻结或进程被回收后的前台表现。
 
+## R4 原生首页与配置切换
+
+普通包在同意声明后进入[首页](entry/src/main/ets/pages/Dashboard.ets)。只展示选中草稿的名称、配置库版本、内联节点、策略组和规则数。**选中仍是未启用**。空库时从「本地配置」导入；有多份时可在首页直接切换。ARM64 的「连接诊断」独立于草稿，仍用内置样例；实验包保留原诊断主页。
+
+- [首页和配置页共用的状态](entry/src/main/ets/pages/ProfileLibrary.ets)与当前窗口同寿命。首次读取合并，切页不重复解密；[选择器](entry/src/main/ets/pages/ProfileSummary.ets)按展示时的编号和修订提交，不按当前行号猜测。换项须收到所选编号、递增一版且目录与名称一致的回执才换摘要。存储出错撤下摘要，等用户重试；普通输入或离线检查失败不丢当前项。
+- [返回键](entry/src/main/ets/pages/Index.ets)和 Esc 优先关闭确认，写入中不能退页。普通包诊断中返回先请求取消，停止中留在当前页；超时未确认不当作已停止。再次进入可查看终态，不自动重启。实验包限时服务不因返回而被一次性检查的取消逻辑终止。
+
+**R4-4 同批验收**：ARM64、x86_64 各构建普通包与实验包，ARM64 同签验签。主机 Node 477/477，Flutter 分析及 9 项相关测试通过。设备操作如下，分辨率单位为 px。
+
+| 环境 | 同一套包内交叉验证 |
+| --- | --- |
+| 手机模拟器 · 普通包 | 保留数据覆盖后，首页恢复已命名的第 2 份（版本 4）。1280 × 2832 与 2832 × 1280 往返，查看声明、首页换项、离线检查、换入组引用异常的草稿、检查失败、恢复上一版并复检、配置页切回第 2 份。取消导出、删除确认中旋转及返回，再确认删除至空库。 |
+| PC 模拟器 · 普通包 | 首次复述、空库、系统选择器导入两份、首页切换。2090 × 1394 → 1368 × 920 双列 → 1366 × 920 单列 → 2200 × 723 → 最小 608 × 456。Home / End 到达两端，查看声明、进入配置，删除确认中放大至 1900 × 1280，Esc 取消后仍为版本 3。两页切换、离线检查、删除至空库。两端均核对合成文件原件未变。 |
+| MatePad · 实验包 | 核心检查和合成配置回退后，同一包连续做后台返回、固定与自动混合、手选重复、切页重连、快速点选和 60 秒到期。分别 5、11、9、8、23、12 次回显，共 68 次，另核对 30 份流量读数，每轮都检查节点、规则、停止及系统资源释放。 |
+| MatePad · 恢复普通包 | 首页到配置、声明再返回；进诊断做核心和系统隧道检查，系统返回后再进，仍显示通过。回桌面无测试接口、路由或 VPN 扩展进程。未碰个人配置。 |
+
+早期手机构建另验过遗留明文草稿拒绝读取与覆盖、错误重试及声明返回。此次没有测量真实设备帧率或功耗，未启用用户订阅，也没有用模拟器推断设备 VPN 行为。
+
 ## R1 之前的一次性诊断记录
 
 | 检查 | 结果 |
@@ -401,7 +419,7 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
 [状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。R3 覆盖[平台宿主的并发、超时和停止](test/platform-host.test.mjs)、[默认网络事件、过期读取和注销](test/network-monitor.test.mjs)、[核心订阅与协议](test/monitor.test.mjs)以及[连接证据与原生回执匹配](test/connection-proof.test.mjs)。R4 另验[双监听端与清除固定选择](test/engine-service.test.mjs)、[回执与增量的先后顺序及异常](test/monitor.test.mjs)、[停止与到期](test/coordinator.test.mjs)、[手选合并、丢回执与重连](test/service-link.test.mjs)及[旧快照拒绝](test/control.test.mjs)。[流量组合](test/service-link.test.mjs)在换页和切后台两种情况下，分别叠加连续选择、丢回执及停止或到期，核对可见期间速率和后台停采。
-另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
+首页补测[共享读取、并发切换和过期回执](test/profile-library.test.mjs)以及[诊断取消、重进和超时](test/probe.test.mjs)。另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell
 $env:HARMONY_CLI_HOME = $cli
@@ -454,7 +472,7 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
 
 ### 3. 移动端功能对齐
 
-按[首页](../lib/views/dashboard/dashboard.dart)和[导航](../lib/providers/state/navigation.dart)对齐状态、速度、模式、配置与工具；
+按[首页](../lib/views/dashboard/dashboard.dart)和[导航](../lib/providers/state/navigation.dart)继续补齐运行状态、速度、模式和工具；本地配置选择已接入，尚非启用操作；
 再接订阅更新、[代理组选择、测速与回滚](../lib/providers/actions/proxies.dart)、连接、日志和设置。
 随后评估扫码与深链、覆写、编辑器、备份恢复的兼容范围。发布前另验 Release 构建、签名、商店权限、真机性能及
 [GPL-3.0](../LICENSE) 与所用依赖的分发要求。
