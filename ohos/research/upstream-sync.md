@@ -199,6 +199,8 @@ if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 ```
 
 5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，原生诊断包再与 `libflclash_bridge.so` 配对。现检 10 个导出：`concord_open`、`concord_init_dart_api`、`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对[桥方法清单](../build-native.mjs)的 13 个实验方法（包括 `prepareAlternateProxy`、`checkServiceDelay`）只出现在实验包。[build-hap.ps1](../build-hap.ps1) 限普通包仅 `INTERNET`，实验包另有 `GET_NETWORK_INFO`；[共享客户端](../flutter/build.ps1)另外核对 `INTERNET` 与 `READ_PASTEBOARD`、无扩展、Flutter 资源与三个 ELF。debug 去符号不等于正式 Release。
+
+   另外串行构建 [系统验收包](../flutter/README.md#arm64-系统隧道验收)（ARM64，`-VpnCheck`，`org.flclash.harmony.vpncheck`）。检查 [验收投影](../test/vpn/project.mjs)中手动电源、配置串行队列和控制器的上游锚点；不改上游页面或复用普通包标识。仅该投影增加一个非导出 VPN 扩展和 `libflclash_vpn.so`，不加载模拟器对端。升级 Concord 时比对 `config.validate`、`config.apply`、`config.general`、`rule.list`、`core.stats` 及平台回调签名，复验真实 TUN 交付和回收，不能仅靠主机测试。
 6. **系统行为**：模拟器按[路线](roadmap.md)测试支持的项目，其余保留未测。真实授权、路由、物理网络、后台、帧率与功耗另经许可验证。`bash tool/check_changed.sh` 按实际范围运行；合入 `main` 前必须本地 `dart run tool/test.dart` 跑全套，记录未通过/未运行项。
 
 ## 4. 回退与长期节奏

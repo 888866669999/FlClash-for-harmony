@@ -91,6 +91,7 @@ function setup(options = {}) {
   });
   const { CoreClient } = x.load('extension/CoreClient');
   x.load('extension/PlatformHost');
+  x.load('extension/ProbeConfig');
   const { SystemTunnel } = x.load('extension/SystemTunnel');
   const service = new x.TunnelCoordinator('test', async lease => {
     lease.attaching();

@@ -231,7 +231,7 @@ function clean(out) {
   }
 }
 
-function project(out, lab) {
+function project(out, lab, device) {
   checkInputs();
   clean(out);
   function copy(path) {
@@ -253,6 +253,7 @@ function project(out, lab) {
   for (const name of ['ohos_picker', 'ohos_window']) {
     write(join(out, `lib/common/${name}.dart`), read(`ohos/flutter/${name}.dart`));
   }
+  if (device) device.prepareDevice(read, (name, content) => write(join(out, name), content), adapt);
   if (lab) write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
   for (const name of ['test_app', 'test_profiles']) {
@@ -274,7 +275,8 @@ dependencies:
   write(join(out, 'pubspec_overrides.yaml'), 'dependency_overrides:\n  material_ui:\n    path: cpf_material\n');
 }
 
-function host(out, target, lab) {
+function host(out, target, lab, device) {
+  if (Boolean(device) !== existsSync(join(out, 'lib/core/system_check.dart'))) throw new Error('Mismatched device VPN projection');
   if (lab !== existsSync(join(out, 'lib/tunnel_lab.dart'))) throw new Error('Mismatched tunnel lab projection');
   checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'));
   checkFrontend(out);
@@ -294,7 +296,9 @@ function host(out, target, lab) {
     `${main}/resources/base/profile/main_pages.json`, `${main}/resources/base/element/color.json`,
     `${main}/resources/dark/element/color.json`]) copy(`ohos/${path}`, path);
   const dependencies = { '@ohos/flutter_ohos': 'file:../flutter.har' };
-  if (lab) {
+  if (device) {
+    device.deviceHost(copy, (name, content) => write(join(dir, name), content), dependencies);
+  } else if (lab) {
     for (const name of ['EntryAbility', 'TunnelPeer']) {
       copy(`ohos/test/tunnel/${name}.ets`, `${main}/ets/entryability/${name}.ets`);
     }
@@ -311,9 +315,9 @@ function host(out, target, lab) {
   copy('android/app/src/main/ic_launcher-playstore.png', 'AppScope/resources/base/media/app_icon.png');
   copy('assets/images/icon.png', `${main}/resources/base/media/glyph.png`);
   const bundle = JSON.parse(read('ohos/AppScope/app.json5'));
-  bundle.app.bundleName = lab ? 'org.flclash.harmony.tunnellab' : 'org.flclash.harmony.flutterlab';
+  bundle.app.bundleName = device ? 'org.flclash.harmony.vpncheck' : lab ? 'org.flclash.harmony.tunnellab' : 'org.flclash.harmony.flutterlab';
   const module = JSON.parse(read(`ohos/${main}/module.json5`));
-  delete module.module.extensionAbilities;
+  if (!device) delete module.module.extensionAbilities;
   if (lab) {
     module.module.deviceTypes = ['2in1'];
   } else {
@@ -333,7 +337,7 @@ function host(out, target, lab) {
   write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
   write(join(dir, `${main}/module.json5`), JSON.stringify(module));
   write(join(dir, 'AppScope/resources/base/element/string.json'),
-    JSON.stringify({ string: [{ name: 'app_name', value: lab ? 'FlClash Tunnel Lab' : 'FlClash Flutter Dev' }] }));
+    JSON.stringify({ string: [{ name: 'app_name', value: device ? 'FlClash VPN Check' : lab ? 'FlClash Tunnel Lab' : 'FlClash Flutter Dev' }] }));
   write(join(dir, 'entry/hvigorfile.ts'), `import { hapTasks } from '@ohos/hvigor-ohos-plugin';
 export default { system: hapTasks, plugins: [] };
 `);
@@ -345,7 +349,9 @@ export default { system: hapTasks, plugins: [] };
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [, , step, target, mode] = process.argv;
   const lab = mode === 'tunnel-lab';
-  if ((mode && !lab) || (lab && target !== 'x64')) throw new Error('Expected x64 for the isolated tunnel lab');
+  if (mode === 'vpn-check' && target !== 'arm64') throw new Error('Expected arm64 for the VPN device check');
+  const device = mode === 'vpn-check' ? await import('../test/vpn/project.mjs') : undefined;
+  if ((mode && !lab && !device) || (lab && target !== 'x64')) throw new Error('Expected x64 for the isolated tunnel lab');
   if (!['x64', 'arm64'].includes(target)) throw new Error('Expected x64 or arm64');
   let out = realpathSync(root);
   for (const name of ['build', 'ohos-flutter', target]) {
@@ -353,8 +359,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink() ||
         (existsSync(out) && realpathSync(out) !== out)) throw new Error(`Unexpected redirect: ${out}`);
   }
-  if (step === 'project') project(out, lab);
-  else if (step === 'host') host(out, target, lab);
+  if (step === 'project') project(out, lab, device);
+  else if (step === 'host') host(out, target, lab, device);
   else if (step === 'clean') clean(out);
   else throw new Error('Expected project, host or clean');
 }

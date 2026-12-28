@@ -255,7 +255,8 @@ napi_value AdoptTunnel(napi_env env, napi_callback_info info) {
         !(fd >= 3 && fd <= INT32_MAX) || static_cast<int32_t>(fd) != fd) {
         return Fail(env, "Expected a system TUN descriptor");
     }
-    return Token(env, session->tunnel.Adopt(static_cast<int>(fd)));
+    const int copy = session->tunnel.Duplicate(static_cast<int>(fd));
+    return Token(env, copy < 0 ? 0 : concord_adopt_fd(copy));
 }
 
 napi_value Route(napi_env env, napi_callback_info info) {

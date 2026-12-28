@@ -1,6 +1,7 @@
 import { vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Lease } from '../service/TunnelCoordinator';
+import { probeConfig } from './ProbeConfig';
 import { CoreClient } from './CoreClient';
 import { PlatformHost } from './PlatformHost';
 
@@ -49,16 +50,7 @@ export class SystemTunnel {
       if (!id || !id.trim() || !this.active()) {
         throw new Error('No VPN ID');
       }
-      const config: vpnExtension.VpnConfig = {
-        vpnId: id, trustedApplications: [bundle], mtu: 1400, isBlocking: false,
-        isIPv4Accepted: true, isIPv6Accepted: false, dnsAddresses: [],
-        addresses: [{ address: { address: '192.0.2.1', family: 1 }, prefixLength: 30 }],
-        routes: [{
-          interface: '', destination: { address: { address: '192.0.2.2', family: 1 }, prefixLength: 32 },
-          gateway: { address: '0.0.0.0', family: 1 }, hasGateway: false, isDefaultRoute: false
-        }]
-      };
-      const fd = await vpn.create(config);
+      const fd = await vpn.create(probeConfig(bundle, id));
       this.id = id;
       hilog.info(0, 'CoreProbe', 'extension.vpn_created');
       if (!Number.isInteger(fd) || fd < 3 || fd > 2147483647 || !this.active()) {

@@ -12,7 +12,6 @@ import 'package:fl_clash/core/core.dart';
 
 import 'ohos_tunnel.dart';
 
-// The isolated Developer bundle has no VPN extension or socket protector.
 Future<void> _startLocalCore() => Isolate.run(() {
   if (!developerBuild || Platform.operatingSystem != 'ohos') {
     throw UnsupportedError('Not an offline HarmonyOS developer build');

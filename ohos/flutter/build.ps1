@@ -5,6 +5,7 @@ param(
     [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'x86_64',
     [switch]$Offline,
     [switch]$TunnelLab,
+    [switch]$VpnCheck,
     [switch]$KeepWork
 )
 
@@ -33,6 +34,13 @@ if ($TunnelLab) {
     $libraries += 'libflclash_peer.so'
     $entry = 'lib/tunnel_lab.dart'
     $artifactName = 'FlClash-TunnelLab-x86_64-unsigned.hap'
+}
+if ($VpnCheck) {
+    if ($TunnelLab -or $target -ne 'arm64') { throw 'Use the ARM64 device build alone for VPN checks.' }
+    $mode += 'vpn-check'
+    $bundle = 'org.flclash.harmony.vpncheck'
+    $libraries += 'libflclash_vpn.so'
+    $artifactName = 'FlClash-VpnCheck-arm64-v8a-unsigned.hap'
 }
 $output = "$repo/build/ohos-flutter"
 $work = "$output/$target"
@@ -83,12 +91,17 @@ function Test-FlutterHap($path) {
         $ability = $module.abilities[0]
         if ($manifest.app.bundleName -cne $bundle -or $manifest.app.debug -ne $true -or
             $manifest.app.compileSdkVersion -ne $sdk.version -or $api.compatible -ne 26 -or $api.target -ne 26 -or
-            $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -or
+            $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -ne [int]$VpnCheck.IsPresent -or
             (($module.requestPermissions.name | Sort-Object) -join ',') -cne $permissions -or
             (($module.deviceTypes | Sort-Object) -join ',') -cne $devices -or
             (($ability.supportWindowMode | Sort-Object) -join ',') -cne 'floating,fullscreen,split' -or
             $ability.minWindowWidth -ne 320 -or $ability.minWindowHeight -ne 240) {
             throw 'Unexpected Developer app identity, permission, device or window contract.'
+        }
+        if ($VpnCheck) {
+            $vpn = $module.extensionAbilities[0]
+            if ($vpn.type -cne 'vpn' -or $vpn.name -cne 'CoreVpnExtensionAbility' -or $vpn.exported -ne $false -or
+                $vpn.srcEntry -cne './ets/extension/CoreVpnExtensionAbility.ets') { throw 'Incorrect device VPN extension.' }
         }
         $assets = 'resources/rawfile/flutter_assets'
         $native = (Read-Entry $zip "$assets/NativeAssetsManifest.json").'native-assets'."ohos_$target"
@@ -148,16 +161,23 @@ try {
     $libs = "$work/ohos/entry/libs/$Abi"
     [void][IO.Directory]::CreateDirectory($libs)
     Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libconcord.so" -Destination $libs
-    if ($TunnelLab) {
+    if ($TunnelLab -or $VpnCheck) {
+        $bridge = if ($VpnCheck) { 'libflclash_vpn.so' } else { 'libflclash_peer.so' }
+        $sources = if ($VpnCheck) {
+            @("$repo/ohos/native/network_socket.cpp", "$repo/ohos/native/tunnel_probe.cpp",
+              "$repo/ohos/flutter/vpn/endpoint.cpp", "$repo/ohos/test/vpn/client.cpp")
+        } else {
+            @("$repo/ohos/native/packet_probe.cpp", "$repo/ohos/test/tunnel/peer.cpp",
+              "$repo/ohos/test/tunnel/loopback_host.cpp", "$repo/ohos/test/tunnel/descriptors.cpp")
+        }
         $ndk = $env:OHOS_SDK_NATIVE
         & "$ndk/llvm/bin/clang.exe" "--target=$arch-linux-ohos" "--sysroot=$ndk/sysroot" -D__MUSL__ -DFLCLASH_SERVICE_LAB=1 `
             -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wextra -Werror -fPIC -O2 -shared `
-            '-Wl,-z,defs' '-Wl,-z,max-page-size=16384' '-Wl,-soname,libflclash_peer.so' '-Wl,--strip-all' "-I$repo/ohos/native" `
-            "$repo/ohos/native/control_socket.cpp" "$repo/ohos/native/packet_probe.cpp" "$repo/ohos/native/proxy_probe.cpp" `
-            "$repo/ohos/test/tunnel/peer.cpp" "$repo/ohos/test/tunnel/loopback_host.cpp" "$repo/ohos/test/tunnel/descriptors.cpp" `
-            '-lace_napi.z' -lc++_static -lc++abi -o "$libs/libflclash_peer.so"
+            '-Wl,-z,defs' '-Wl,-z,max-page-size=16384' "-Wl,-soname,$bridge" '-Wl,--strip-all' "-I$repo/ohos/native" `
+            "$repo/ohos/native/control_socket.cpp" "$repo/ohos/native/proxy_probe.cpp" @sources `
+            '-lace_napi.z' -lc++_static -lc++abi -o "$libs/$bridge"
         if ($LASTEXITCODE) { throw 'Tunnel peer build failed.' }
-        $dynamic = & "$ndk/llvm/bin/llvm-readelf.exe" -d "$libs/libflclash_peer.so"
+        $dynamic = & "$ndk/llvm/bin/llvm-readelf.exe" -d "$libs/$bridge"
         if ($LASTEXITCODE) { throw 'Cannot inspect tunnel peer.' }
         $needed = foreach ($line in $dynamic) {
             if ($line -match '\(NEEDED\).*?\[([^\]]+)\]') { $Matches[1] }

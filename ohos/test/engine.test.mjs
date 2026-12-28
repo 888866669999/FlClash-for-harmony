@@ -8,6 +8,7 @@ const methods = schema.methods.map(entry => entry.name);
 const loadClient = compile('extension/CoreClient');
 const loadConfig = compile('extension/Configuration');
 const loadCheck = compile('extension/EngineCheck');
+const loadProbeConfig = compile('extension/ProbeConfig');
 const loadSystem = compile('extension/SystemTunnel');
 const cache = '/private/缓存 "1"';
 const home = `${cache}/core-probe`;
@@ -201,7 +202,9 @@ function setup({
     assert.equal(ctx, system.context);
     return system;
   } } };
-  loadSystem(api, key => modules[key], undefined, fn => queueMicrotask(fn));
+  const probe = {};
+  loadProbeConfig(probe, key => modules[key]);
+  loadSystem(api, key => key === './ProbeConfig' ? probe : modules[key], undefined, fn => queueMicrotask(fn));
   const tunnel = system && new api.SystemTunnel(system.context, () => active);
   loadConfig(modules['./Configuration'] = {}, key => modules[key]);
   loadCheck(check, key => modules[key]);

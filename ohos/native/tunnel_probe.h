@@ -9,7 +9,7 @@ public:
     TunnelProbe(const TunnelProbe&) = delete;
     TunnelProbe& operator=(const TunnelProbe&) = delete;
 
-    uint64_t Adopt(int fd);
+    int Duplicate(int fd);
     const char* Interface() const { return interface_; }
     const char* Route();
     int OpenSocket();

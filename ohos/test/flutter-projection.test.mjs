@@ -151,6 +151,13 @@ test('the tunnel lab requires an isolated x64 projection and a matching host', t
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, reason);
   }
+  cpSync(join(root, 'ohos/test/vpn/project.mjs'), join(dir, 'ohos/test/vpn/project.mjs'));
+  rejects(['project', 'x64', 'vpn-check'], /Expected arm64/);
+  rejects(['host', 'arm64', 'vpn-check'], /Mismatched device VPN projection/);
+  const device = join(dir, 'build/ohos-flutter/arm64/lib/core');
+  mkdirSync(device, { recursive: true });
+  writeFileSync(join(device, 'system_check.dart'), 'device');
+  rejects(['host', 'arm64'], /Mismatched device VPN projection/);
   rejects(['project', 'arm64', 'tunnel-lab'], /Expected x64/);
   rejects(['project', 'x64', 'tunnel'], /Expected x64/);
   rejects(['host', 'x64', 'tunnel-lab'], /Mismatched tunnel lab projection/);

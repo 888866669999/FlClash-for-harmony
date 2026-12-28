@@ -11,8 +11,6 @@
 
 #include <cstring>
 
-extern "C" uint64_t concord_adopt_fd(int32_t fd);
-
 namespace {
 constexpr uint32_t kTunnel = 0xc0000201;  // 192.0.2.1
 
@@ -38,11 +36,11 @@ TunnelProbe::~TunnelProbe() {
     if (socket_ >= 0) close(socket_);
 }
 
-uint64_t TunnelProbe::Adopt(int fd) {
-    if (!original_ || adopted_) return 0;
-    // VpnConnection owns the original; Concord consumes the duplicate on both success and failure.
+int TunnelProbe::Duplicate(int fd) {
+    if (!original_ || adopted_) return -1;
+    // The caller retains its descriptor; the duplicate goes to Concord.
     const int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
-    if (copy < 0) return 0;
+    if (copy < 0) return -1;
     ifreq request{};
     static_assert(sizeof(request.ifr_name) == sizeof(interface_));
     if (ioctl(copy, TUNGETIFF, &request) == 0 && (request.ifr_flags & IFF_TUN) &&
@@ -50,7 +48,7 @@ uint64_t TunnelProbe::Adopt(int fd) {
         std::memcpy(interface_, request.ifr_name, sizeof(interface_));
     }
     adopted_ = true;
-    return concord_adopt_fd(copy);
+    return copy;
 }
 
 const char* TunnelProbe::Route() {

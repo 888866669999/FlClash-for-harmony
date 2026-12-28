@@ -78,6 +78,21 @@ $hdc = "$env:HARMONY_CLI_HOME/sdk/default/openharmony/toolchains/hdc.exe"
 
 API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新构建后 1 批），共 50 轮完整收发和 5 次中途取消，每批都核对子进程退出。每批还在应用私有目录先做 [8 组描述符检查](../test/tunnel/descriptors.cpp)，覆盖单个有效描述符、缺失、额外、截断、过期回执及文本协议误带描述符。通过对端 EOF 确认没有遗留的副本。
 
+## ARM64 系统隧道验收
+
+使用单独的调试应用 `org.flclash.harmony.vpncheck`，不是普通版，也不是模拟器的 TunnelLab。沿用上面的环境变量，**与 ARM64 普通版串行构建**。产物在 `build/ohos-flutter/arm64/FlClash-VpnCheck-arm64-v8a-unsigned.hap`：
+
+```powershell
+./ohos/flutter/build.ps1 -Abi arm64-v8a -VpnCheck
+```
+
+1. 在支持 VPN 的 API 26 真机上，使用与该包名和测试设备匹配的 HarmonyOS 调试 Profile 和证书，在仓库外签名。不要改用旧诊断包的标识、覆盖原应用、提交签名文件或在日志中记录设备标识。模拟器、无扩展的普通包和旧原生诊断包不能代替这项验收。
+2. 使用全新数据，保持没有个人配置。系统授权可能断开其他 VPN；先确认没有需要保留的连接。核心就绪后点原版仪表盘电源按钮。先取消应用内确认，再单独测试系统拒绝。两种情况下都不应启动引擎或应用测试配置。不要用自动启动、VPN 卡片或用户订阅触发验收。
+3. 同意后，扩展仅为本应用声明 `192.0.2.2/32`，无默认路由或 DNS。受控配置把该地址送到本机回环 HTTP 应答器，其余均拒绝。由 [Flutter 事务](../test/vpn/system_check.dart)核对配置和规则，[原生客户端](../test/vpn/client.cpp)检查路由、受保护 UDP 套接字和系统 TUN 上的双向 TCP 数据。Concord 的测试出站也必须逐个得到 `VpnConnection.protect` 成功回执。此路径不验证公网代理或全局流量。
+4. [非导出扩展](vpn/SystemEndpoint.ets)在就绪后启动 30 秒看门狗。成功要求统计增量、停止 TUN 和引擎、销毁指定 VPN ID、收到同一请求的清理回执、探测到原路由以及上游配置恢复。看门狗只发起清理，不保证系统调用按时完成。失败时在系统设置中确认 VPN 是否仍在；清理未确认时不要删除锁文件重试。记录拒绝、等待授权时切换配置、撤权、切网、退后台和连续启停结果，不能以弹出授权框或一次连接代替全程验证。
+
+已验证 ARM64 编译、HAP 内的扩展和库隔离、主机模拟的生命周期与 RPC 顺序。**共享客户端未完成真机授权和系统收发验收**。本构建不会把一次检查显示成持续连接；扩展只持有系统连接，不在后台运行第二个核心。
+
 ## 回归与同步
 
 使用根 Flutter 跑仓库检查，CPF 测试只在 `-KeepWork` 的临时副本内运行。示例沿用上面的环境变量：
@@ -85,7 +100,7 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 ```powershell
 flutter pub get
 flutter analyze --no-fatal-infos
-flutter test ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
+flutter test ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
 & $node --test --test-concurrency=3 ohos/test/*.test.mjs
 ./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
 Push-Location build/ohos-flutter/x64
