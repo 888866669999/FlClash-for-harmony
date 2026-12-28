@@ -57,8 +57,16 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 - [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
 - [后端](ohos_backend.dart)通过 `concord_start`、`FfiFrameChannel`、`CoreClient` 与 `RpcCoreApi` 接入真实核心，校验协议 1、OHOS、非特权身份与会话代次。重连只重建会话。UI 与核心同进程，内存卡只计一次进程 RSS。
 - 三种投影都只声明 `INTERNET`。API 26 真机使用普通调试 Profile 安装含 `READ_PASTEBOARD` 的验收包时曾返回 `9568289`。保留系统文件选择入口；键盘输入不等于应用获准读取其他应用的剪贴板，跨应用粘贴导入仍待验证。
-- 本包跳过应用更新、启动及定时资源更新、深链和 VPN 自启；原版网络检测等仍可能访问网络。用合成配置验证，不要导入个人订阅。VPN 按钮报告启动失败，不伪造已连接。看到扫码、系统集成或 Tailscale 入口不代表可用。
+- 本包跳过应用更新、启动及定时资源更新和 VPN 自启；原版网络检测等仍可能访问网络。用合成配置验证，不要导入个人订阅。VPN 按钮报告启动失败，不伪造已连接。看到扫码、系统集成或 Tailscale 入口不代表可用。
 - 保留上游 `CoreBackend` 与 FFI，只在鸿蒙后端协调启动、停止和重连。系统 VPN 必须由 `VpnExtensionAbility` 管理。核心放在哪个进程仍取决于真机验证，**同一产品不能同时运行两个 Concord**。见[进程边界](../research/flutter-migration.md#单核心与跨进程边界)。
+
+## 外部配置链接
+
+普通包通过 [ProfileLinkEntry](ProfileLinkEntry.ets) 接收系统的 `viewData` 请求，仅匹配 `clash`、`clashmeta` 和 `flclash` 三种协议的 `install-config` 主机。不注册一般网页或文件类型，不申请剪贴板权限。两个验收包只保留桌面启动入口。
+
+冷启动时先在内存暂存，应用完成初始化后通过上游 `takeLinks` 取出；热启动通过同一通道的 `link` 推送。单条上限 65,536 个 UTF-16 码元，最多暂存 8 条，超过上限的新请求丢弃。系统恢复、异常编码或非目标请求不转发。宿主不记录地址，不自行下载；[上游解析器](../../lib/common/link.dart) 和[确认框](../../lib/application.dart)决定是否交给配置操作。文件仍由应用内系统选择器导入。
+
+API 26 电脑模拟器：使用带 `entity.system.browsable` 的隐式 Want 冷启动，随后在同一进程切换协议，核对编码参数和重复打开。四次取消均返回仪表盘；空地址、文件地址、控制字符、无效 UTF-8 未弹窗。确认一条文档保留地址的合成分享链接后，配置列表新增一项，删除后原两项及选中状态保留。未验证第三方浏览器分发、真机唤起或远端订阅下载。
 
 ## 跨进程实验包
 
@@ -115,13 +123,13 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 ```powershell
 flutter pub get
 flutter analyze --no-fatal-infos
-flutter test ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
+flutter test test/common/link_test.dart ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
 & $node --test --test-concurrency=3 ohos/test/*.test.mjs
 ./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
 Push-Location build/ohos-flutter/x64
 try {
-    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart
-    & $cpf --no-version-check test --no-pub build/desktop_test.dart
+    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart test/common/link_test.dart
+    & $cpf --no-version-check test --no-pub build/desktop_test.dart test/common/link_test.dart
 } finally {
     Pop-Location
     & $node ohos/flutter/project.mjs clean x64

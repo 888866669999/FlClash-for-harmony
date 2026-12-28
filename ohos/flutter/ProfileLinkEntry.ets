@@ -1,0 +1,84 @@
+import { AbilityConstant, Want } from '@kit.AbilityKit';
+import { FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
+import SharedEntry from './SharedEntry';
+
+class ProfileLinks implements MethodCallHandler {
+  private pending: string[] = [];
+  private channel?: MethodChannel;
+  private taken: boolean = false;
+
+  attach(engine: FlutterEngine): void {
+    this.detach();
+    this.channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), 'com.follow.clash/link');
+    this.channel.setMethodCallHandler(this);
+  }
+
+  detach(): void {
+    this.channel?.setMethodCallHandler(null);
+    this.channel = undefined;
+    this.taken = false;
+  }
+
+  onMethodCall(call: MethodCall, result: MethodResult): void {
+    if (call.method !== 'takeLinks') {
+      result.notImplemented();
+      return;
+    }
+    this.taken = true;
+    result.success(this.pending.splice(0));
+  }
+
+  private hold(link: string): void {
+    if (this.pending.length < 8) this.pending.push(link);
+  }
+
+  receive(want: Want, launch: AbilityConstant.LaunchParam): void {
+    const link = want.uri;
+    if (launch.launchReason !== AbilityConstant.LaunchReason.START_ABILITY ||
+      want.action !== 'ohos.want.action.viewData' || !link || link.length > 65536 ||
+      !/^(clash|clashmeta|flclash):\/\/install-config(?:[/?#]|$)/i.test(link)) return;
+    try {
+      decodeURIComponent(link);
+    } catch {
+      return;
+    }
+    const channel = this.channel;
+    if (!channel || !this.taken) {
+      this.hold(link);
+      return;
+    }
+    const retry = (): void => {
+      if (channel === this.channel) this.hold(link);
+    };
+    const ack: MethodResult = { success: () => {}, error: retry, notImplemented: retry };
+    try {
+      channel.invokeMethod('link', link, ack);
+    } catch {
+      retry();
+    }
+  }
+}
+
+export default class EntryAbility extends SharedEntry {
+  private readonly links: ProfileLinks = new ProfileLinks();
+
+  onCreate(want: Want, launch: AbilityConstant.LaunchParam): void {
+    this.links.receive(want, launch);
+    super.onCreate(want, launch);
+  }
+
+  onNewWant(want: Want, launch: AbilityConstant.LaunchParam): void {
+    super.onNewWant(want, launch);
+    this.links.receive(want, launch);
+  }
+
+  configureFlutterEngine(engine: FlutterEngine): void {
+    super.configureFlutterEngine(engine);
+    this.links.attach(engine);
+  }
+
+  cleanUpFlutterEngine(engine: FlutterEngine): void {
+    this.links.detach();
+    super.cleanUpFlutterEngine(engine);
+  }
+}

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { adapt, checkFrontend, checkInputs, checkResolution, edits } from '../flutter/project.mjs';
+import { adapt, checkFrontend, checkInputs, checkResolution, edits, profileLinkSkill } from '../flutter/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const memoryCard = 'lib/views/dashboard/widgets/memory_info.dart';
@@ -43,6 +43,24 @@ test('the lab skips both boot and recurring resource updates', () => {
   const boot = adapt('lib/bootstrap.dart', source('lib/bootstrap.dart'));
   assert.match(app, /if \(!system\.isOhos\) \{\s*_autoUpdateProfilesTask\(\);\s*_initLink\(\);\s*\}/);
   assert.match(boot, /if \(!system\.isOhos && !_bootDecision.isDegraded\) \{\s*unawaited\(.*\.autoUpdate\(\)/);
+});
+
+test('link schemes, channel, parser and confirmation stay aligned with the upstream client', () => {
+  const file = 'lib/common/link.dart';
+  const dart = source(file);
+  const skill = profileLinkSkill();
+  const schemes = skill.uris.map(({ scheme }) => "'" + scheme + "'").join(', ');
+  assert.ok(source('lib/common/protocol.dart').includes('const protocolSchemes = [' + schemes + '];'));
+  assert.ok(skill.uris.every(item => item.host === 'install-config'));
+  assert.ok(source('lib/common/constant.dart').includes("const packageName = 'com.follow.clash';"));
+  assert.ok(dart.includes("MethodChannel('$packageName/link')"));
+  assert.equal(adapt(file, dart), dart.replace('Platform.isAndroid', "(Platform.isAndroid || Platform.operatingSystem == 'ohos')"));
+  const app = source('lib/application.dart');
+  const ordinary = adapt('lib/application.dart', app, { profileLinks: true });
+  assert.match(ordinary, /await bootstrap\.attach\(\);[^]*if \(mounted && ref\.read\(initProvider\)\) _initLink\(\);/);
+  assert.equal(ordinary.split('_initLink();').length, 2);
+  assert.doesNotMatch(adapt('lib/application.dart', app), /ref\.read\(initProvider\)\) _initLink/);
+  assert.equal(ordinary.split('void _initLink()')[1], app.split('void _initLink()')[1]);
 });
 
 test('changed or duplicate upstream anchors stop the projection with the file name', () => {
@@ -130,7 +148,10 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   const output = join(dir, 'build/ohos-flutter');
   mkdirSync(join(output, 'x64/build'), { recursive: true });
   mkdirSync(join(output, 'arm64/build'), { recursive: true });
-  const keep = ['x64/FlClash-Flutter-x86_64-unsigned.hap', 'x64/FlClash-TunnelLab-x86_64-unsigned.hap',
+  mkdirSync(join(output, 'x64/test/common'), { recursive: true });
+  const projectedTest = join(output, 'x64/test/common/link_test.dart');
+  writeFileSync(projectedTest, 'scratch');
+  const keep = ['x64/test/common/unrelated.dart', 'x64/FlClash-Flutter-x86_64-unsigned.hap', 'x64/FlClash-TunnelLab-x86_64-unsigned.hap',
     'sqlite.zip', 'x64/notes.txt', 'arm64/build/cache'];
   for (const name of keep) writeFileSync(join(output, name), 'safe');
   const clean = abi => spawnSync(process.execPath, [script, 'clean', abi], { encoding: 'utf8' });
@@ -138,6 +159,7 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   const result = clean('x64');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(join(output, 'x64/build')), false);
+  assert.equal(existsSync(projectedTest), false);
   for (const name of keep) assert.equal(readFileSync(join(output, name), 'utf8'), 'safe');
 });
 

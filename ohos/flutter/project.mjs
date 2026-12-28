@@ -65,6 +65,10 @@ export const edits = {
     return native.osMajorVersion();`],
     ['if (system.isAndroid) {', 'if (system.isAndroid || isOhos) {'],
   ],
+  'lib/common/link.dart': [
+    ['Platform.isAndroid ? androidLinks() : desktopLinks()',
+      "(Platform.isAndroid || Platform.operatingSystem == 'ohos') ? androidLinks() : desktopLinks()"],
+  ],
   'lib/common/picker.dart': [
     ['if (!system.isAndroid && uri != null', 'if (!system.isAndroid && !system.isOhos && uri != null'],
   ],
@@ -90,7 +94,10 @@ export const edits = {
     );
   }
   final platformApp = isDesktop`],
-    ['      _autoUpdateProfilesTask();\n      _initLink();', `      if (!system.isOhos) {
+    ['      _autoUpdateProfilesTask();\n      _initLink();', links => links
+      ? `      if (!system.isOhos) _autoUpdateProfilesTask();
+      if (mounted && ref.read(initProvider)) _initLink();`
+      : `      if (!system.isOhos) {
         _autoUpdateProfilesTask();
         _initLink();
       }`],
@@ -147,13 +154,13 @@ export const edits = {
   ],
 };
 
-export function adapt(path, source) {
+export function adapt(path, source, { profileLinks = false } = {}) {
   for (const [before, after, count = 1] of edits[path] ?? []) {
     const matches = source.split(before);
     if (matches.length !== count + 1) {
       throw new Error(`${path}: expected ${count} occurrences of ${before}, found ${matches.length - 1}`);
     }
-    source = matches.join(after);
+    source = matches.join(typeof after === 'function' ? after(profileLinks) : after);
   }
   return source;
 }
@@ -222,12 +229,18 @@ function write(path, content) {
 const scratch = ['.dart_tool', 'arb', 'assets', 'build', 'concord', 'cpf_material', 'lib', 'ohos', 'plugins',
   'shaders', 'l10n.yaml', 'lint.json', 'pubspec_overrides.yaml', 'pubspec.lock', 'pubspec.yaml', '.flutter-plugins-dependencies'];
 
+function checkPath(path) {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ||
+      (existsSync(path) && realpathSync(path) !== path)) throw new Error(`Unexpected redirect: ${path}`);
+  return path;
+}
+
 function clean(out) {
+  const tests = checkPath(join(out, 'test'));
+  const common = checkPath(join(tests, 'common'));
+  rmSync(checkPath(join(common, 'link_test.dart')), { force: true });
   for (const name of scratch) {
-    const path = join(out, name);
-    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ||
-        (existsSync(path) && realpathSync(path) !== path)) throw new Error(`Unexpected redirect: ${path}`);
-    rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    rmSync(checkPath(join(out, name)), { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -247,7 +260,8 @@ function project(out, lab, device) {
       if (existsSync(join(root, path))) copy(path);
     }
   }
-  for (const path of Object.keys(edits)) write(join(out, path), adapt(path, read(path)));
+  const profileLinks = !lab && !device;
+  for (const path of Object.keys(edits)) write(join(out, path), adapt(path, read(path), { profileLinks }));
   write(join(out, 'plugins/prism_ui/lib/ohos_input.dart'), read('ohos/flutter/ohos_input.dart'));
   write(join(out, 'lib/common/ohos_input.dart'), "export 'package:prism_ui/ohos_input.dart';\n");
   for (const name of ['ohos_picker', 'ohos_window']) {
@@ -256,6 +270,7 @@ function project(out, lab, device) {
   if (device) device.prepareDevice(read, (name, content) => write(join(out, name), content), adapt);
   if (lab) write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
+  if (profileLinks) copy('test/common/link_test.dart');
   for (const name of ['test_app', 'test_profiles']) {
     write(join(out, `build/helpers/${name}.dart`), read(`test/helpers/${name}.dart`));
   }
@@ -273,6 +288,13 @@ dependencies:
     sdk: flutter
 `);
   write(join(out, 'pubspec_overrides.yaml'), 'dependency_overrides:\n  material_ui:\n    path: cpf_material\n');
+}
+
+export function profileLinkSkill() {
+  return {
+    actions: ['ohos.want.action.viewData'], entities: ['entity.system.browsable'],
+    uris: ['clash', 'clashmeta', 'flclash'].map(scheme => ({ scheme, host: 'install-config' })),
+  };
 }
 
 function host(out, target, lab, device) {
@@ -308,7 +330,8 @@ function host(out, target, lab, device) {
     write(join(types, 'index.d.ts'), 'export const serve: (params: string) => void;\n');
     dependencies[peer] = `file:../native/${peer}`;
   } else {
-    copy('ohos/flutter/EntryAbility.ets', `${main}/ets/entryability/EntryAbility.ets`);
+    copy('ohos/flutter/EntryAbility.ets', `${main}/ets/entryability/SharedEntry.ets`);
+    copy('ohos/flutter/ProfileLinkEntry.ets', `${main}/ets/entryability/EntryAbility.ets`);
     copy('ohos/flutter/Documents.ets', `${main}/ets/entryability/Documents.ets`);
   }
   copy('ohos/flutter/Index.ets', `${main}/ets/pages/Index.ets`);
@@ -319,6 +342,7 @@ function host(out, target, lab, device) {
   const module = JSON.parse(read(`ohos/${main}/module.json5`));
   if (!device) delete module.module.extensionAbilities;
   if (lab) module.module.deviceTypes = ['2in1'];
+  if (!device && !lab) module.module.abilities[0].skills.push(profileLinkSkill());
   write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
   write(join(dir, `${main}/module.json5`), JSON.stringify(module));
   write(join(dir, 'AppScope/resources/base/element/string.json'),
@@ -340,9 +364,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (!['x64', 'arm64'].includes(target)) throw new Error('Expected x64 or arm64');
   let out = realpathSync(root);
   for (const name of ['build', 'ohos-flutter', target]) {
-    out = join(out, name);
-    if (lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink() ||
-        (existsSync(out) && realpathSync(out) !== out)) throw new Error(`Unexpected redirect: ${out}`);
+    out = checkPath(join(out, name));
   }
   if (step === 'project') project(out, lab, device);
   else if (step === 'host') host(out, target, lab, device);

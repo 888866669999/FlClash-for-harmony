@@ -97,6 +97,22 @@ function Test-FlutterHap($path) {
             $ability.minWindowWidth -ne 320 -or $ability.minWindowHeight -ne 240) {
             throw 'Unexpected Developer app identity, permission, device or window contract.'
         }
+        $launcher = @($ability.skills | Where-Object { $_.actions -ccontains 'ohos.want.action.home' })
+        if ($launcher.Count -ne 1 -or ($launcher[0].actions -join ',') -cne 'ohos.want.action.home' -or
+            ($launcher[0].entities -join ',') -cne 'entity.system.home' -or $launcher[0].PSObject.Properties['uris']) {
+            throw 'Unexpected launcher skill.'
+        }
+        $links = @($ability.skills | Where-Object { $_.actions -ccontains 'ohos.want.action.viewData' })
+        if ($TunnelLab -or $VpnCheck) {
+            if ($ability.skills.Count -ne 1 -or $links.Count) { throw 'Unexpected test app link handler.' }
+        } elseif ($ability.exported -ne $true -or $ability.skills.Count -ne 2 -or $links.Count -ne 1 -or
+            $links[0].uris.Count -ne 3 -or
+            ($links[0].entities -join ',') -cne 'entity.system.browsable' -or
+            ($links[0].actions -join ',') -cne 'ohos.want.action.viewData' -or
+            (($links[0].uris.scheme | Sort-Object) -join ',') -cne 'clash,clashmeta,flclash' -or
+            ($links[0].uris.host -join ',') -cne 'install-config,install-config,install-config') {
+            throw 'Incorrect profile link handlers.'
+        }
         if ($VpnCheck) {
             $vpn = $module.extensionAbilities[0]
             if ($vpn.type -cne 'vpn' -or $vpn.name -cne 'CoreVpnExtensionAbility' -or $vpn.exported -ne $false -or
