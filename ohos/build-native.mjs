@@ -33,7 +33,8 @@ function checkElf(readelf, file, soname, dependencies, { exports = [], imports =
   if (soname === bridge) {
     if (!bytes.includes('exportProfile\0')) throw new Error('Missing profile export for ' + abi);
     for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream', 'profileTrial',
-      'openSocketGuard', 'closeSocketGuard', 'socketGuardDrained', 'checkSocketBatch', 'checkServiceProxy', 'dnsAddress']) {
+      'openSocketGuard', 'closeSocketGuard', 'socketGuardDrained', 'checkSocketBatch', 'prepareAlternateProxy',
+      'checkServiceProxy', 'dnsAddress']) {
       if (bytes.includes(method + '\0') !== lab) {
         throw new Error('Unexpected ServiceLab variant for ' + abi + ': ' + method);
       }

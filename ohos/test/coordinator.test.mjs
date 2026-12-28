@@ -32,11 +32,13 @@ test('100 overlapping latest intents never overlap physical resources or resurre
     service.stop(); service.stop(); service.start(); service.stop(); service.start(); service.start();
     assert.equal(snapshot().phase, 'stopping');
     assert.equal(leases.at(-1).active(), false);
+    assert.equal(leases.at(-1).cancelled(), true);
     await flush(); await flush();
     const b = snapshot();
     assert.equal(b.generation, n + 1);
     assert(b.seq > a.seq);
     const old = leases.at(-2);
+    assert.equal(old.cancelled(), false);
     old.failed(); old.uncertain(); old.attaching(); old.releasing();
     assert.deepEqual(snapshot(), b);
   }

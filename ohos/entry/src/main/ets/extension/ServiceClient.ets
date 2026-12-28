@@ -1,6 +1,8 @@
 import bridge, { ServiceStream } from 'libflclash_bridge.so';
 import { EngineStatus, helloParams, validateHello } from './CoreClient';
 import { ConnectionDelta, ConnectionProof } from './ConnectionProof';
+import { LabSelector, SelectParams } from './LabSelector';
+import { Groups } from './ProxyGroups';
 
 interface Pending {
   resolve: (value: Object) => void;
@@ -100,6 +102,10 @@ export class ServiceClient {
   private next: number = 1;
   private readonly engine: Subscription = new Subscription();
   private readonly connections: Subscription = new Subscription();
+  private readonly proxies: Subscription = new Subscription();
+  private selector?: LabSelector;
+  private first: boolean = true;
+  private checking: boolean = false;
   private readonly proof: ConnectionProof = new ConnectionProof();
   private closed: boolean = false;
 
@@ -113,7 +119,8 @@ export class ServiceClient {
       throw new Error('Monitor already used');
     }
     try {
-      const hello = validateHello(await this.call('core.hello', helloParams()), ['network.update', 'connection.watch']);
+      const hello = validateHello(await this.call('core.hello', helloParams()),
+        ['network.update', 'connection.watch', 'proxy.watch', 'proxy.select']);
       if (!running(hello)) {
         throw new Error('Not running');
       }
@@ -157,15 +164,46 @@ export class ServiceClient {
     }
   }
 
-  async verifyProxy(run: () => Promise<number | undefined>): Promise<void> {
-    if (this.closed || !this.connections.sub) {
-      throw new Error('Missing connection monitor');
+  async watchProxies(): Promise<void> {
+    if (this.closed || !this.connections.sub || this.proxies.id) {
+      throw new Error('Proxy monitor unavailable');
     }
+    this.proxies.id = this.next;
     try {
-      await this.proof.verify(run);
+      const params: Subscribe = { credit: 4 };
+      const watch = await this.call('proxy.watch', params) as Watch<Groups>;
+      if (this.closed || watch.sub === this.engine.sub || watch.sub === this.connections.sub) {
+        throw new Error('Expected independent proxy stream');
+      }
+      this.proxies.start(watch.sub);
+      this.selector = new LabSelector(watch.snapshot);
+    } catch {
+      this.fail();
+      throw new Error('Could not establish proxy monitor');
+    }
+  }
+
+  async verifyProxy(run: (alternate: boolean) => Promise<number | undefined>): Promise<boolean> {
+    const selector = this.selector;
+    if (this.closed || !selector || this.checking) {
+      throw new Error('Proxy verification unavailable');
+    }
+    this.checking = true;
+    try {
+      if (!this.first) {
+        await selector.toggle((params: SelectParams) => this.call('proxy.select', params));
+      }
+      await this.proof.verify(selector.leaf, () => run(selector.alternate));
+      if (this.closed) {
+        throw new Error('Proxy verification cancelled');
+      }
+      this.first = false;
+      return selector.alternate;
     } catch {
       this.fail();
       throw new Error('Could not verify proxy');
+    } finally {
+      this.checking = false;
     }
   }
 
@@ -245,6 +283,11 @@ export class ServiceClient {
       if (!batch.data.every((item: Object) => running(item as EngineStatus))) {
         throw new Error('Unhealthy engine stream');
       }
+    } else if (this.selector && batch.sub === this.proxies.sub) {
+      this.proxies.advance(batch);
+      for (const item of batch.data) {
+        this.selector.accept(item);
+      }
     } else {
       this.connections.advance(batch);
       for (const item of batch.data) {
@@ -269,8 +312,9 @@ export class ServiceClient {
       return;
     }
     this.closed = true;
+    this.selector?.close();
     this.proof.close();
-    for (const watch of [this.connections, this.engine]) {
+    for (const watch of [this.proxies, this.connections, this.engine]) {
       if (watch.id) {
         const cancel: Cancel = { id: watch.id };
         this.send('$/cancel', cancel);

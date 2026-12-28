@@ -1,4 +1,4 @@
-export const LOCAL_REVISION = 'local-v1';
+export const LOCAL_REVISION = 'local-v2';
 
 export enum Phase {
   Idle = 'idle',

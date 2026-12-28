@@ -78,7 +78,7 @@ test('snapshots reject unknown fields, cross-instance replies and regressing or 
   assert.deepEqual(read(original), previous);
   for (const diff of [{ instance: randomUUID() }, { generation: 0 }, { generation: 2 }, { seq: previous.seq - 1 },
     { checks: previous.checks - 1, seq: previous.seq + 1 }, { checks: 0 }, { phase: 'idle' }, { phase: 'fake' },
-    { phase: 'cleanupUnknown' }, { scope: 'global' }, { revision: 'other' }, { extra: 1 }, { errorCode: 'check' }]) {
+    { phase: 'cleanupUnknown' }, { scope: 'global' }, { revision: 'local-v1' }, { revision: 'other' }, { extra: 1 }, { errorCode: 'check' }]) {
     assert.throws(() => read({ ...original, state: { ...previous, ...diff } }));
   }
   for (const diff of [{ id: randomUUID() }, { v: 0 }, { extra: true }]) assert.throws(() => read({ ...original, ...diff }));

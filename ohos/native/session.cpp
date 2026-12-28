@@ -78,6 +78,7 @@ struct Session {
     ProxyProbe proxy;
     SocketGuard guard;
 #if FLCLASH_SERVICE_LAB
+    ProxyProbe alternate;
     ServiceProbe service;
 #endif
     uint64_t id = 0;
@@ -127,6 +128,7 @@ struct Work {
     Action action = Action::Request;
 #if FLCLASH_SERVICE_LAB
     uint16_t sourcePort = 0;
+    bool alternate = false;
 #endif
     const char* failure = nullptr;
     bool success = false;
@@ -152,7 +154,8 @@ void Execute(napi_env, void* data) noexcept {
                 work.success = session.service.CheckBatch(session.tunnel);
                 break;
             case Action::ServiceProxy:
-                work.failure = session.service.CheckProxy(session.proxy, session.tunnel.Interface(), work.sourcePort);
+                work.failure = session.service.CheckProxy(work.alternate ? session.alternate : session.proxy,
+                                                          session.tunnel.Interface(), work.sourcePort);
                 work.success = !work.failure;
                 break;
 #endif
@@ -312,11 +315,21 @@ napi_value Request(napi_env env, napi_callback_info info) try {
 }
 
 napi_value CheckPacket(napi_env env, napi_callback_info info, Action action) try {
+#if FLCLASH_SERVICE_LAB
+    napi_value selection = nullptr;
+    Handle* handle = Unwrap(env, info, action == Action::ServiceProxy ? &selection : nullptr);
+#else
     Handle* handle = Unwrap(env, info);
+#endif
     if (!handle || !*handle || (*handle)->busy || !(*handle)->id) return Fail(env, "Expected a connected session");
     auto work = std::make_unique<Work>();
     work->session = *handle;
     work->action = action;
+#if FLCLASH_SERVICE_LAB
+    if (action == Action::ServiceProxy && napi_get_value_bool(env, selection, &work->alternate) != napi_ok) {
+        return Fail(env, "Expected a boolean proxy selection");
+    }
+#endif
     return Queue(env, std::move(work));
 } catch (...) {
     return Fail(env, "Could not allocate packet probe");
@@ -365,13 +378,23 @@ napi_value SocketGuardDrained(napi_env env, napi_callback_info info) {
 }
 #endif
 
-napi_value PrepareProxy(napi_env env, napi_callback_info info) {
-    auto* session = Connected(env, info);
-    const int port = session ? session->proxy.Prepare() : -1;
+napi_value ProxyPort(napi_env env, int port) {
     napi_value value;
     if (port < 1024 || napi_create_int32(env, port, &value) != napi_ok) return Fail(env, "Cannot bind local proxy");
     return value;
 }
+
+napi_value PrepareProxy(napi_env env, napi_callback_info info) {
+    auto* session = Connected(env, info);
+    return ProxyPort(env, session ? session->proxy.Prepare() : -1);
+}
+
+#if FLCLASH_SERVICE_LAB
+napi_value PrepareAlternateProxy(napi_env env, napi_callback_info info) {
+    auto* session = Connected(env, info);
+    return ProxyPort(env, session ? session->alternate.Prepare() : -1);
+}
+#endif
 
 napi_value CheckProxy(napi_env env, napi_callback_info info) try {
     napi_value callback;
@@ -415,6 +438,7 @@ napi_value Open(napi_env env, napi_callback_info) try {
         {"prepareProxy", nullptr, PrepareProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkProxy", nullptr, CheckProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
 #if FLCLASH_SERVICE_LAB
+        {"prepareAlternateProxy", nullptr, PrepareAlternateProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openSocketGuard", nullptr, OpenSocketGuard, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkSocketBatch", nullptr, CheckSocketBatch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"checkServiceProxy", nullptr, CheckServiceProxy, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -2,6 +2,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CoreClient } from './CoreClient';
 import { applyChecked, claimEngine, healthy, initialize, Profile, releaseEngine, verifyState } from './Configuration';
+import { labRoutes } from './LabSelector';
 import { Lease } from '../service/TunnelCoordinator';
 import { NetworkMonitor } from './ServiceNetwork';
 import { ServiceClient } from './ServiceClient';
@@ -82,10 +83,13 @@ export class EngineCheck {
 
   private async configure(client: CoreClient, home: string, system: boolean): Promise<void> {
     this.enter('profile');
-    const profile = await prepare(home, diagnosticProfile(system ? client.prepareProxy() : undefined));
+    const yaml = this.lease ? PROFILE + labRoutes(client.prepareProxy(), client.prepareProxy(true)) :
+      diagnosticProfile(system ? client.prepareProxy() : undefined);
+    const profile = await prepare(home, yaml);
+    const target = this.lease ? 'GLOBAL' : (system ? 'LOCAL-CHECK' : '');
     this.enter('init');
     await initialize(client, home);
-    await applyChecked(client, profile, (stage: string) => this.enter(stage), system ? 'LOCAL-CHECK' : '');
+    await applyChecked(client, profile, (stage: string) => this.enter(stage), target);
     hilog.info(0, 'CoreProbe', 'extension.configured');
   }
 
@@ -162,13 +166,22 @@ export class EngineCheck {
     hilog.info(0, 'CoreProbe', system ? 'extension.vpn_verified' : 'extension.loopback');
   }
 
-  private async verifyProxy(client: CoreClient, system: SystemTunnel, monitor: ServiceClient): Promise<void> {
-    this.enter('proxy');
+  private checkRoute(client: CoreClient): void {
     if (client.route() !== 'tunnel') {
       throw new Error('Lost test route');
     }
-    await monitor.verifyProxy(() => system.checkTraffic(client));
+  }
+
+  private async verifyProxy(client: CoreClient, system: SystemTunnel, monitor: ServiceClient): Promise<void> {
+    this.enter('selection');
+    this.checkRoute(client);
+    const alternate = await monitor.verifyProxy((selected: boolean) => {
+      this.enter('proxy');
+      this.checkRoute(client);
+      return system.checkTraffic(client, selected);
+    });
     this.enter('rule');
+    hilog.info(0, 'CoreProbe', alternate ? 'extension.selector_alternate' : 'extension.selector_primary');
     hilog.info(0, 'CoreProbe', 'extension.rule_verified');
   }
 
@@ -181,15 +194,15 @@ export class EngineCheck {
       await monitor.watch();
       this.enter('connections');
       await monitor.watchConnections();
+      this.enter('proxies');
+      await monitor.watchProxies();
       await this.verifyProxy(client, system, monitor);
       await this.verified(client, true);
       this.enter('network');
       network = new NetworkMonitor(monitor, lease);
       await network.start();
       this.enter('hold');
-      if (client.route() !== 'tunnel') {
-        throw new Error('Lost test route');
-      }
+      this.checkRoute(client);
       await lease.hold(() => this.verifyProxy(client, system, monitor));
     } finally {
       lease.releasing();
@@ -270,6 +283,10 @@ export class EngineCheck {
         this.enter('done');
       }
     } catch {
+      if (this.lease?.cancelled()) {
+        hilog.info(0, 'CoreProbe', 'extension.cancelled.%{public}s', this.stage);
+        return;
+      }
       hilog.error(0, 'CoreProbe', 'extension.failed.%{public}s', this.stage);
       throw new Error('Core check failed');
     } finally {

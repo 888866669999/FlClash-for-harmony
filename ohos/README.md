@@ -9,7 +9,7 @@
 | --- | --- | --- |
 | x86_64 普通包 | 直接进入「本地配置」，不提供 VPN 按钮 | API 26 手机、平板及 PC 模拟器实测离线操作；手机另验旋转、输入法和系统字号，PC 另验自由缩放和键盘。 |
 | ARM64 普通包 | 「检查核心」「检查系统隧道」及「本地配置」 | MatePad 真机同签覆盖更新，实测全屏、自由多窗及两项一次性检查。 |
-| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 R1 的 10 轮限时隧道，另验 [R3 并发保护](#r3-限时服务的套接字保护)、[默认网络监听](#r3-默认网络监听)和[本机规则命中](#r3-本机规则命中验证)；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
+| ARM64 `-ServiceLab` | 另有「测试本机隧道 60 秒」「测试配置回退」 | MatePad 真机完成 R1 的 10 轮限时隧道，另验 [R3 并发保护](#r3-限时服务的套接字保护)、[默认网络监听](#r3-默认网络监听)和[本机规则命中](#r3-本机规则命中验证)，R4 已验证[本机代理组切换](#r4-本机代理组切换)；合成配置的跨进程 A → B → A 回退在旧 EL2 下通过 3 轮，改为 EL4 后另通过 6 轮。 |
 | x86_64 `-ServiceLab` | 同上 | 验证窗口布局、启动无回应、取消与超时。独立沙箱另验[EL4 下丢回执与重开恢复](research/profile-storage.md#el4-运行目录与丢回执)。 |
 
 构建脚本输出未签名开发包，**不提供日常代理服务**。华为 [Network Kit 简介](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/net-mgmt-overview)明确模拟器不支持 VPN。普通 x86_64 包按构建目标隐藏诊断入口，不靠系统能力声明推断授权服务可用。真机需另行签名，主动启动扩展可能触发系统授权或中断其他 VPN。
@@ -18,7 +18,7 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 已验证限时服务的并发套接字保护、默认网络上报与本机连接逐次命中规则，尚未验证实际 DNS 解析或远端代理出站。R4 提前完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 已验证限时服务的并发套接字保护、默认网络上报与本机连接逐次命中规则，尚未验证实际 DNS 解析或远端代理出站。R4 已在实验包中串联选择回执、组状态与切换后的实际连接，完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
 
 ## 接手基线
 
@@ -82,7 +82,7 @@ $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
    只对本次 dev 构建的 `age` 和 `rust-embed` 禁用调试断言，让翻译随库嵌入，而不是运行时读取构建机文件。
 2. 检查 ELF64 架构、类型、SONAME、依赖、核心导出和桥的导入，包括 `libasset_ndk.z.so` 和 5 个 `OH_Asset_*` 符号。`build/ohos/<abi>/` 中的 `libconcord.so` 和
    `libflclash_bridge.so` 必须成对打包。Cargo 原始产物名为 `libconcord_ohos.so`，但 SONAME 是 `libconcord.so`。
-   桥内的 11 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
+   桥内的 12 个实验专用 Node-API 方法名须全部存在于实验包、全部不在普通包。去除符号不等于 Release 构建。
 3. [资源准备](prepare.mjs)核对客户端版本，从 [声明版本](../lib/common/constant.dart)和[中英文 ARB](../arb/) 生成声明，
    复制图标及选定架构的库。按变体生成 `extension/ServiceNetwork.ets`，普通包只导出拒绝启动的实现。生成文件不入库；换架构会移除 `entry/libs` 中另一架构的这两份库，不删除已输出的 HAP。
 4. ohpm 解析本地类型依赖，Hvigor 编译并打包 debug HAP，再执行 CodeLinter。脚本拒绝非空签名配置，校验包内版本、
@@ -231,7 +231,7 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
 普通包不显示限时入口，扩展也拒绝相应请求。实验包使用相同的应用标识，不能与普通包作为两个应用并存。
 
 1. **谁能启动**：[扩展](entry/src/main/ets/extension/CoreVpnExtensionAbility.ets)通过同包事件核对就绪挑战，短检查和服务互斥。
-   [LocalService](entry/src/main/ets/extension/LocalService.ets)打开私有端点，10 秒内未启动则退出。服务只认内置 `local-v1`，
+   [LocalService](entry/src/main/ets/extension/LocalService.ets)打开私有端点，10 秒内未启动则退出。服务只认内置 `local-v2`（拒绝旧单节点快照），
    在 `filesDir/local-service` 生成测试配置。仍限本包、`192.0.2.2/32`、回环 HTTP 代理和 `MATCH,REJECT` 兜底。
 2. **如何通信**：[NDK 套接字](native/control_socket.cpp)使用 `AF_UNIX / SOCK_SEQPACKET`，私有目录 `filesDir/r1`，
    锁和端点权限 `0600`，双向核对 `SO_PEERCRED` 的 UID，按设备号和 inode 确认清理对象。
@@ -240,9 +240,9 @@ MatePad 使用同签开发包覆盖更新，不清除数据。最终全屏复测
    每个实例只允许一次启动，消费一次性票据并检查代际，拒绝最近 256 个已处理请求的重复 ID。
 3. **何时算运行**：[协调器](entry/src/main/ets/service/TunnelCoordinator.ets)负责意图、代际、状态序号和时限。
    准备限 15 秒。首次路由、双向收发和监控确认后，才开始最长 60 秒的持有期。每轮结束后等待 5 秒再串行复查，
-   复用监听端和[本代平台回调](#r3-限时服务的套接字保护)，每轮单独连接并保护对应 FD。停止、到期、路由异常或监控故障都走同一回收路径。
-4. **怎样发现异常**：[监控客户端](entry/src/main/ets/extension/ServiceClient.ets)另开核心会话，分别处理 `engine.state`（初始额度 4）和
-   `config.general`，核实事件序号并按批补额度。断流、丢批、异常状态或[原生队列](native/service_stream.cpp)超限（单帧 64 KiB、累计 32 帧或 1 MiB）均停止测试。
+   交替复用[两个本机监听端](#r4-本机代理组切换)和[本代平台回调](#r3-限时服务的套接字保护)，每轮单独连接并保护对应 FD。停止、到期、路由异常或监控故障都走同一回收路径。
+4. **怎样发现异常**：[监控客户端](entry/src/main/ets/extension/ServiceClient.ets)另开核心会话，读取 `config.general`，分别订阅
+   `engine.state`、`connection.watch` 和 `proxy.watch`（各初始额度 4），核实事件序号并按批补额度。断流、丢批、异常状态或[原生队列](native/service_stream.cpp)超限（单帧 64 KiB、累计 32 帧或 1 MiB）均停止测试。
    [引擎](entry/src/main/ets/extension/EngineCheck.ets)依次回收 TUN、引擎和系统 VPN，并核对原路由。5 秒内清理未确认则标记 `cleanupUnknown`，禁止自动重启。
 5. **页面重建**：[ServiceLink](entry/src/main/ets/service/ServiceLink.ets)在页面可见时每秒取快照，离开不停止测试，返回不重发 `Start`。
    初次连接或失联重试用 `Attach`，已有绑定用 `GetSnapshot`。扩展保留终态约 4 秒。通常 UI 先看到 `idle`，再确认端点消失且锁已释放。
@@ -300,10 +300,29 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 
 ## R3 本机规则命中验证
 
+以下为 R3 单节点实验的历史结果。当前限时测试见 [R4 本机代理组切换](#r4-本机代理组切换)。
+
 - 限时实验在首个 TCP 请求前通过 [`connection.watch`](entry/src/main/ets/extension/ServiceClient.ets) 确认没有旧连接。每次[原生探针](native/proxy_probe.cpp)只把本次客户端的源端口返回扩展内存，不保存端口、连接明细或流量内容。系统一次性检查不订阅该流。
 - 回显和 TUN 统计通过后，还必须由[同一条核心连接](entry/src/main/ets/extension/ConnectionProof.ets)证明 `192.0.2.1` 的该端口经 `Tun` 接入、目的为 `192.0.2.2:18080`、命中第 0 条 `IPCIDR` 规则及 `LOCAL-CHECK` 代理链，双向最终各 32 字节并正常结束。证据可以早于原生回执到达，最多额外等 1.5 秒。不是按配置文本推断命中，也不是在发送前判定命中。
 - MatePad 同签实验包 4 轮依次完成 3、3、12、4 次回显，第三轮满 60 秒自动停止，其余主动停止。每轮先通过 32 路 UDP 保护，22 次回显均在 `proxy_verified` 后出现 `rule_verified` 才计数；首个命中早于 `vpn_verified` 和网络监听注册。各轮先注销监听，再停 TUN、排空保护队列、销毁 VPN，原路由恢复，测试接口与扩展进程退出。
 - 恢复普通包后，实验入口消失，一次性系统隧道检查通过，未出现网络监听或规则命中事件。以上只覆盖本包、测试 `/32` 和绑测试 TUN 的发起端。回环 HTTP CONNECT 端不向外转发，不能据此认定未绑接口的应用、DNS 或远端代理可用。
+
+## R4 本机代理组切换
+
+仅 `-ServiceLab` 的 60 秒测试使用[双节点配置](entry/src/main/ets/extension/LabSelector.ets)。普通包与一次性诊断不切换。两个 HTTP CONNECT 监听端在回环地址独立分配端口；只有本应用到 `192.0.2.2/32` 的请求走 `GLOBAL` 手选组，其余拒绝。禁用组 UDP、周期测速与规则解析，不读取用户配置。页面尚不能手选，也未测试外部节点、真实订阅或全设备接管。
+
+1. [扩展](entry/src/main/ets/extension/EngineCheck.ets)先核对空连接快照，再检查[完整组结构](entry/src/main/ets/extension/ProxyGroups.ets)。第一轮用默认 `LOCAL-A`，不写选择。以后串行固定 `LOCAL-B`、传空字符串清除固定选择回到 A，再循环。两次检查之间等待 5 秒。
+2. 每次改变都必须同时取得 `proxy.select` 的 `changed:true` 与严格递增的正安全整数 `seq`，以及 `proxy.watch` 中精确匹配的整组更新。二者可乱序，不能混用回执序号与订阅批次序号。请求限时 3 秒，回执后至多再等 1.5 秒。丢失、重复、乱序批次和非预期变更均停止，不重放。
+3. 切换前后确认测试仍有效且路由正确。由对应的原生监听端完成随机回显并通过统计检查，再核对[连接事件](entry/src/main/ets/extension/ConnectionProof.ets)中的源端口、规则、双向各 32 字节与完整代理链 `[LOCAL-A 或 LOCAL-B, GLOBAL]`。仅收到回执、仅看到组变化或仍走旧节点都不计数。
+4. 正常停止或到期打断切换时，仅保留已验证的次数；不在停止途中追加一次选择。`profile.store-selected:false` 不代表没有持久化写入：[核心](../concord/crates/engine/src/engine/proxies.rs)可将已接受的选择记入配置头。测试只使用独立的 `filesDir/local-service`，下次重新应用完整合成配置并核实起点 A，不把该行为当作用户选择的回退机制。
+
+**MatePad 实测**：5 轮满足严格采样条件，共 25 次（4、12、4、3、2）。其中一轮自动到期；一轮在第二次成功约 5.09 秒后停止，第三次切换被取消，终态仍为 2。各轮已核对清理、路由和扩展退出。另有一轮第三次验证后约 4 ms 即请求停止，观察到 `running=2 → stopping=3 → idle=3`，没有采到 `running=3`，不计入上述 5 轮。恢复普通包后两次单轮检查通过。
+
+### 一次性检查偶发丢包的边界
+
+另用同基线的临时诊断包在 MatePad 跑 10 轮，只在[核心收包丢弃点](../concord/crates/tun/src/stack/driver/dispatch.rs)记录静态分类，不记录报文或地址，不改计数和判定。每轮建接口时均见两条 IPv6 多播丢弃；9 轮通过，唯一失败轮在两次套接字保护之间多见一条同类记录，随后报 `stats_failed.drop`。特征为 8 字节逐跳头后跟 ICMPv6 类型 131、132 或 143，符合 MLD 报告或离组消息特征，未做完整协议校验。仅配置 IPv4 单目标且 `isIPv6Accepted:false` 仍能观察到接口控制流量。
+
+该证据不追溯解释其他失败。[上游统计](../concord/crates/tun/src/stack/stats.rs)将多种丢弃合并为 `rxDropped`，公开接口不能证明某次增量全是控制包。正式源码不含诊断探针，不扣减、不设宽限、不以延时或重试换取通过。后续需要可验证的细分计数及混合丢包反例。
 
 ## R1 之前的一次性诊断记录
 
@@ -342,7 +361,7 @@ ARM64 实验包，同签覆盖开发版，已授权，测试前无其他 VPN。�
 [事件测试](test/probe.test.mjs)、[扩展测试](test/extension.test.mjs)和[引擎测试](test/engine.test.mjs)用 SDK 自带 TypeScript 转译实际的非 UI 代码，
 替换系统 Kit、时钟和核心，覆盖事件过滤、启停交错、响应校验、配置回退、句柄、保护回调、统计差值和收发异常。
 R1 还覆盖[控制协议](test/control.test.mjs)、[协调器](test/coordinator.test.mjs)、[持有与回收](test/engine-service.test.mjs)、
-[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。R3 覆盖[平台宿主的并发、超时和停止](test/platform-host.test.mjs)、[默认网络事件、过期读取和注销](test/network-monitor.test.mjs)、[核心订阅与协议](test/monitor.test.mjs)以及[连接证据与原生回执匹配](test/connection-proof.test.mjs)。
+[状态流](test/monitor.test.mjs)和[页面重连](test/service-link.test.mjs)。R2 覆盖[导入](test/profile-import.test.mjs)、[明文另存](test/profile-export.test.mjs)、[桥回复](test/profile-store.test.mjs)、[受限派生与完整加载](profile/src/candidate_tests.rs)、[只读检查与并发](profile/src/store_tests.rs)、[加密草稿、丢回执和删除恢复](profile/src/vault_tests.rs)、[回执与恢复记录](profile/src/journal_tests.rs)、[扩展事务和故障注入](test/apply-transaction.test.mjs)以及 YAML 边界。R3 覆盖[平台宿主的并发、超时和停止](test/platform-host.test.mjs)、[默认网络事件、过期读取和注销](test/network-monitor.test.mjs)、[核心订阅与协议](test/monitor.test.mjs)以及[连接证据与原生回执匹配](test/connection-proof.test.mjs)。R4 另验[双监听端与清除固定选择](test/engine-service.test.mjs)、[回执与增量的先后顺序及异常](test/monitor.test.mjs)、[停止与到期](test/coordinator.test.mjs)及[旧快照拒绝](test/control.test.mjs)。
 另用[中英文声明](test/consent.test.mjs)和[键盘事件](test/scroll-keys.test.mjs)测试预编辑、匹配和翻页分发。以下命令不含独立沙箱与原生替身实验。
 
 ~~~powershell

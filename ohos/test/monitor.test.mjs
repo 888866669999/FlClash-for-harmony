@@ -34,6 +34,43 @@ test('the pinned core exposes the connection stream and evidence fields consumed
   for (const reason of ['local', 'remote', 'finished']) assert(defs.ConnectionEndReason.enum.includes(reason));
 });
 
+test('the pinned core exposes the selector stream and selection protocol consumed by the lab', () => {
+  const watch = schema.methods.find(method => method.name === 'proxy.watch');
+  assert.equal(watch.kind, 'stream');
+  assert.equal(watch.exec, 'inline');
+  assert.equal(watch.params.$ref, '#/$defs/ProxyWatchParams');
+  assert.equal(watch.snapshot.$ref, '#/$defs/ProxyGroups');
+  assert.equal(watch.stream.policy, 'latest');
+  assert.equal(watch.stream.event.$ref, '#/$defs/ProxyDelta');
+  const select = schema.methods.find(method => method.name === 'proxy.select');
+  assert.equal(select.kind, 'unary');
+  assert.equal(select.exec, 'concurrent');
+  assert.equal(select.params.$ref, '#/$defs/ProxySelectParams');
+  assert.equal(select.result.$ref, '#/$defs/ProxySelectResult');
+  const defs = schema.$defs;
+  assert.equal(defs.ProxyWatchParams.properties.credit.format, 'uint32');
+  for (const name of ['order', 'groups', 'nodes']) assert(defs.ProxyGroups.required.includes(name), name);
+  assert.equal(defs.ProxyGroups.properties.groups.items.$ref, '#/$defs/GroupInfo');
+  assert.equal(defs.ProxyGroups.properties.nodes.items.$ref, '#/$defs/NodeInfo');
+  for (const name of ['name', 'type', 'now', 'all', 'hidden', 'emptyFallback']) {
+    assert(Object.hasOwn(defs.GroupInfo.properties, name), name);
+  }
+  for (const name of ['name', 'type', 'testUrl', 'hidden', 'icon', 'emptyFallback']) {
+    assert(defs.GroupInfo.required.includes(name), name);
+  }
+  assert(defs.GroupInfo.properties.now.type.includes('null'));
+  assert(defs.GroupInfo.properties.all.type.includes('null'));
+  assert.equal(defs.ProxyDelta.properties.groups.items.$ref, '#/$defs/GroupInfo');
+  assert.equal(defs.ProxyDelta.properties.removed.items.type, 'string');
+  for (const name of ['group', 'proxy']) assert(defs.ProxySelectParams.required.includes(name), name);
+  assert(defs.ProxySelectResult.required.includes('changed'));
+  assert.equal(defs.ProxySelectResult.properties.seq.format, 'uint64');
+  assert.equal(defs.ProxySelectResult.properties.seq.minimum, 0);
+  assert.equal(defs.ProxySelectResult.properties.seq.default, 0);
+  assert(requiredMethods.includes('proxy.watch'));
+  assert(requiredMethods.includes('proxy.select'));
+});
+
 function hello(overrides = {}) {
   return {
     protocol: 1,
@@ -92,6 +129,8 @@ function setup() {
   const x = sandbox({ 'libflclash_bridge.so': { default: bridge } });
   x.load('extension/CoreClient');
   x.load('extension/ConnectionProof');
+  x.load('extension/ProxyGroups');
+  x.load('extension/LabSelector');
   const { ServiceClient } = x.load('extension/ServiceClient');
   const failures = [];
   const client = new ServiceClient(() => failures.push('failed'));
@@ -177,6 +216,8 @@ test('real validateHello and initial health checks reject before subscribing', a
     hello({ methods: requiredMethods.filter(method => method !== 'engine.state') }),
     hello({ methods: requiredMethods.filter(method => method !== 'network.update') }),
     hello({ methods: requiredMethods.filter(method => method !== 'connection.watch') }),
+    hello({ methods: requiredMethods.filter(method => method !== 'proxy.watch') }),
+    hello({ methods: requiredMethods.filter(method => method !== 'proxy.select') }),
     hello({ engine: { state: 'stopped' } }),
     hello({ engine: { state: 'running', faults: ['service'] } }),
   ];
@@ -532,7 +573,7 @@ for (const mode of ['invalid', 'error', 'refuse', 'throw', 'timeout', 'stop']) {
 const opened = { opened: [{
   id: 1, start: 1711111110000, network: 'tcp', sourceIp: '192.0.2.1', sourcePort: 45001,
   destinationIp: '192.0.2.2', destinationPort: 18080, inboundType: 'Tun', remoteDestination: '127.0.0.1',
-  chains: ['LOCAL-CHECK'], rule: 'IPCIDR', rulePayload: '192.0.2.2/32', ruleIndex: 0,
+  chains: ['LOCAL-A', 'GLOBAL'], rule: 'IPCIDR', rulePayload: '192.0.2.2/32', ruleIndex: 0,
   upload: 0, download: 0, mitm: false, mitmRefused: false,
 }] };
 const closed = {
@@ -540,18 +581,88 @@ const closed = {
   ended: [{ id: 1, reason: 'finished', endedAt: 1711111110010 }],
 };
 
-async function subscribe(h) {
+const primary = 'LOCAL-A';
+const alternate = 'LOCAL-B';
+
+function selectorGroup(now = primary, overrides = {}) {
+  return {
+    name: 'GLOBAL', type: 'Selector', now, all: [primary, alternate],
+    hidden: false, emptyFallback: 'REJECT', ...overrides,
+  };
+}
+
+function selectorSnapshot(now = primary, overrides = {}) {
+  return {
+    order: ['GLOBAL'], groups: [selectorGroup(now)],
+    nodes: [{ name: primary, type: 'Http' }, { name: alternate, type: 'Http' }],
+    ...overrides,
+  };
+}
+
+function selectorDelta(now, seq = 1, overrides = {}) {
+  return { sub: 13, seq, data: [{ groups: [selectorGroup(now)] }], ...overrides };
+}
+
+function connectionDelta(leaf, id = 1, chains = [leaf, 'GLOBAL']) {
+  return {
+    opened: [{ ...opened.opened[0], id, chains }],
+    closed: [id], counters: [{ id, upload: 32, download: 32 }],
+    ended: [{ id, reason: 'finished', endedAt: 1711111110010 }],
+  };
+}
+
+async function watchConnections(h) {
   await establish(h);
-  const wait = h.client.watchConnections();
+  const connections = h.client.watchConnections();
   assert.deepEqual(h.sent.at(-1), {
     jsonrpc: '2.0', id: 4, method: 'connection.watch', params: { credit: 4, counters: false },
   });
   h.reply(4, { sub: 12, snapshot: { connections: [] } });
-  await wait;
+  await connections;
 }
 
-function cancelled(h) {
-  assert.deepEqual(h.sent.filter(f => f.method === '$/cancel').map(f => f.params), [{ id: 4 }, { id: 2 }]);
+async function subscribe(h) {
+  await watchConnections(h);
+  const proxies = h.client.watchProxies();
+  assert.deepEqual(h.sent.at(-1), {
+    jsonrpc: '2.0', id: 5, method: 'proxy.watch', params: { credit: 4 },
+  });
+  h.reply(5, { sub: 13, snapshot: selectorSnapshot() });
+  await proxies;
+}
+
+function probe(h, calls) {
+  return outcome(h.client.verifyProxy(async selected => {
+    calls.push(selected);
+    return 45001;
+  }));
+}
+
+async function ready(h) {
+  await subscribe(h);
+  const calls = [];
+  const proof = probe(h, calls);
+  assert.deepEqual(calls, [false]);
+  assert(!h.sent.some(frame => frame.method === 'proxy.select'));
+  await flush();
+  h.event({ sub: 12, seq: 1, data: [connectionDelta(primary, 1)] });
+  assert.deepEqual(await proof, { ok: true, value: false });
+  return calls;
+}
+
+async function beginSelect(h) {
+  const calls = await ready(h);
+  const pending = probe(h, calls);
+  await flush();
+  assert.deepEqual(h.sent.at(-1), {
+    jsonrpc: '2.0', id: 6, method: 'proxy.select', params: { group: 'GLOBAL', proxy: alternate },
+  });
+  assert.deepEqual(calls, [false]);
+  return { calls, pending };
+}
+
+function cancelled(h, ids = [5, 4, 2]) {
+  assert.deepEqual(h.sent.filter(f => f.method === '$/cancel').map(f => f.params), ids.map(id => ({ id })));
   assert.equal(h.closed, 1);
   assert.equal(h.x.timers.size, 0);
 }
@@ -560,12 +671,16 @@ test('engine, connections and network ACKs interleave with independent sequences
   const h = setup();
   await subscribe(h);
   await assert.rejects(h.client.watchConnections());
+  await assert.rejects(h.client.watchProxies());
   const update = h.client.updateNetwork([], false);
+  assert.deepEqual(h.sent.at(-1), {
+    jsonrpc: '2.0', id: 6, method: 'network.update', params: { dnsServers: [], interfaceChanged: false },
+  });
   const receipt = Promise.withResolvers();
   const proof = h.client.verifyProxy(() => receipt.promise);
   h.event({ sub: 7, seq: 1, data: [status()] });
   h.event({ sub: 12, seq: 1, data: [opened] });
-  h.reply(5, {});
+  h.reply(6, {});
   await update;
   h.event({ sub: 7, seq: 2, data: [status()] });
   receipt.resolve(45001);
@@ -591,11 +706,12 @@ test('no probe before the isolated connection snapshot or after a close', async 
   h.event({ sub: 7, seq: 1, data: [status()] });
   h.reply(4, { sub: 12, snapshot: { connections: [] } });
   await watch;
+  await assert.rejects(h.client.verifyProxy(run));
   h.client.close();
   await assert.rejects(h.client.verifyProxy(run));
   assert.equal(ran, false);
   assert.deepEqual(h.failures, []);
-  cancelled(h);
+  cancelled(h, [4, 2]);
 });
 
 test('a bad or late connection baseline cancels both subscriptions', async () => {
@@ -613,13 +729,13 @@ test('a bad or late connection baseline cancels both subscriptions', async () =>
     else h.reply(4, reply);
     assert.equal((await result).ok, false);
     assert.deepEqual(h.failures, reply === 'close' ? [] : ['failed']);
-    cancelled(h);
+    cancelled(h, [4, 2]);
   }
 });
 
 test('connection gaps, extra activity and invalid records stop the monitor without credit', async () => {
   for (const batch of [
-    { seq: 2 }, { sub: 13 }, { sub: 0 }, { resync: true }, { dropped: 1 }, { data: [] },
+    { seq: 2 }, { sub: 99 }, { sub: 0 }, { resync: true }, { dropped: 1 }, { data: [] },
     { data: [status()] }, { data: [closed] }, { data: [opened, closed, opened] },
     { data: [{ opened: [{ ...opened.opened[0], remoteDestination: '192.0.2.2' }] }] },
     null,
@@ -650,4 +766,281 @@ test('evidence timeout, late receipt, rejected credit and engine loss cannot con
     assert.deepEqual(h.failures, failure === 'stop' ? [] : ['failed']);
     cancelled(h);
   }
+});
+
+test('proxy snapshot requires a distinct subscription and a single GLOBAL selector', async () => {
+  const replies = [
+    { sub: 0, snapshot: selectorSnapshot() },
+    { sub: 7, snapshot: selectorSnapshot() },
+    { sub: 12, snapshot: selectorSnapshot() },
+    { sub: 1.5, snapshot: selectorSnapshot() },
+    { sub: 13 },
+    { sub: 13, snapshot: null },
+    { sub: 13, snapshot: selectorSnapshot(primary, { order: [] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { order: ['GLOBAL', 'EXTRA'] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { groups: [] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { groups: [selectorGroup(primary), selectorGroup(primary, { name: 'EXTRA' })] }) },
+    { sub: 13, snapshot: selectorSnapshot(alternate) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { groups: [selectorGroup(primary, { type: 'Select' })] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { groups: [selectorGroup(primary, { all: [primary] })] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { groups: [selectorGroup(primary, { hidden: true })] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { groups: [selectorGroup(primary, { emptyFallback: 'DIRECT' })] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { nodes: [{ name: primary, type: 'Http' }] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, {
+      nodes: [{ name: primary, type: 'Http' }, { name: primary, type: 'Http' }],
+    }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, {
+      nodes: [{ name: primary, type: 'Http' }, { name: alternate, type: 'Http', provider: 'unexpected' }],
+    }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, { nodes: [{ name: primary, type: 'Http' }, { name: alternate, type: 'Vmess' }] }) },
+    { sub: 13, snapshot: selectorSnapshot(primary, {
+      nodes: [{ name: primary, type: 'Http' }, { name: alternate, type: 'Http' }, { name: 'EXTRA', type: 'Http' }],
+    }) },
+    'bad',
+    null,
+  ];
+  for (const reply of replies) {
+    const h = setup();
+    await watchConnections(h);
+    const watch = outcome(h.client.watchProxies());
+    assert.deepEqual(h.sent.at(-1), {
+      jsonrpc: '2.0', id: 5, method: 'proxy.watch', params: { credit: 4 },
+    });
+    h.reply(5, reply);
+    await flush();
+    assert.equal((await watch).ok, false);
+    assert.deepEqual(h.failures, ['failed']);
+    assert.equal(h.sent.filter(frame => frame.method === 'proxy.watch').length, 1);
+    cancelled(h);
+  }
+});
+
+async function confirmAlternate(h) {
+  const { calls, pending } = await beginSelect(h);
+  h.event(selectorDelta(alternate));
+  await flush();
+  assert.deepEqual(h.sent.at(-1), { jsonrpc: '2.0', method: '$/credit', params: { sub: 13, n: 1 } });
+  assert.deepEqual(calls, [false]);
+  h.reply(6, { changed: true, seq: 4 });
+  await flush();
+  assert.deepEqual(calls, [false, true]);
+  h.event({ sub: 12, seq: 2, data: [connectionDelta(alternate, 2)] });
+  assert.deepEqual(await pending, { ok: true, value: true });
+  return calls;
+}
+
+test('verify A, select B and clear to A with independent sequences and both event orders', async () => {
+  const h = setup();
+  const calls = await confirmAlternate(h);
+  const third = probe(h, calls);
+  await flush();
+  assert.deepEqual(h.sent.at(-1), {
+    jsonrpc: '2.0', id: 7, method: 'proxy.select', params: { group: 'GLOBAL', proxy: '' },
+  });
+  assert.deepEqual(calls, [false, true]);
+  h.reply(7, { changed: true, seq: 9 });
+  await flush();
+  assert.deepEqual(calls, [false, true]);
+  assert.equal(h.x.timers.size, 1);
+  h.event(selectorDelta(primary, 2));
+  await flush();
+  assert.deepEqual(calls, [false, true, false]);
+  assert.deepEqual(
+    h.sent.filter(frame => frame.method === '$/credit' && frame.params.sub === 13).map(frame => frame.params),
+    [{ sub: 13, n: 1 }, { sub: 13, n: 1 }],
+  );
+  h.event({ sub: 12, seq: 3, data: [connectionDelta(primary, 3)] });
+  assert.deepEqual(await third, { ok: true, value: false });
+  assert.deepEqual(h.failures, []);
+  assert.equal(h.sent.filter(frame => frame.method === 'proxy.select').length, 2);
+  h.client.close();
+  cancelled(h);
+});
+
+test('malformed selection ACKs and bad deltas stop the monitor without credit or retry', async () => {
+  const badAcks = [
+    h => h.error(6),
+    h => h.reply(6, null),
+    h => h.reply(6, {}),
+    h => h.reply(6, { changed: false, seq: 1 }),
+    h => h.reply(6, { changed: true }),
+    h => h.reply(6, { changed: true, seq: 0 }),
+    h => h.reply(6, { changed: true, seq: -1 }),
+    h => h.reply(6, { changed: true, seq: 1.5 }),
+    h => h.reply(6, { changed: true, seq: Number.MAX_SAFE_INTEGER + 1 }),
+    h => h.reply(6, { changed: 'true', seq: 1 }),
+  ];
+  const badDeltas = [
+    h => h.event({ sub: 99, seq: 1, data: [{ groups: [selectorGroup(alternate)] }] }),
+    h => h.event(selectorDelta(alternate, 0)),
+    h => h.event(selectorDelta(alternate, 2)),
+    h => h.event(selectorDelta(alternate, 1.5)),
+    h => h.event(selectorDelta(alternate, Number.MAX_SAFE_INTEGER + 1)),
+    h => h.event(selectorDelta(alternate, 1, { resync: true })),
+    h => h.event(selectorDelta(alternate, 1, { dropped: 1 })),
+    h => h.event(selectorDelta(alternate, 1, { data: [] })),
+    h => h.event(selectorDelta(alternate, 1, {
+      data: [{ groups: [selectorGroup(alternate)] }, { groups: [selectorGroup(alternate)] }],
+    })),
+    h => h.event(selectorDelta(alternate, 1, { data: [{}] })),
+    h => h.event(selectorDelta(alternate, 1, { data: [{ groups: [] }] })),
+    h => h.event(selectorDelta(alternate, 1, {
+      data: [{ groups: [selectorGroup(alternate), selectorGroup(alternate)] }],
+    })),
+    h => h.event(selectorDelta(alternate, 1, { data: [{ groups: [selectorGroup(alternate)], extra: true }] })),
+    h => h.event(selectorDelta(primary, 1)),
+    h => h.event(selectorDelta(alternate, 1, {
+      data: [{ groups: [selectorGroup(alternate, { hidden: true })] }],
+    })),
+    h => h.event(selectorDelta(alternate, 1, {
+      data: [{ groups: [selectorGroup(alternate, { all: [primary] })] }],
+    })),
+    h => h.event(selectorDelta(alternate, 1, {
+      data: [{ groups: [selectorGroup(alternate, { type: 'Select' })] }],
+    })),
+    h => h.event(null),
+  ];
+  for (const inject of [...badAcks, ...badDeltas]) {
+    const h = setup();
+    const { calls, pending } = await beginSelect(h);
+    inject(h);
+    await flush();
+    assert.equal((await pending).ok, false);
+    assert.deepEqual(calls, [false]);
+    assert.deepEqual(h.failures, ['failed']);
+    assert.equal(h.sent.filter(frame => frame.method === 'proxy.select').length, 1);
+    assert(!h.sent.some(frame => frame.method === '$/credit' && frame.params.sub === 13));
+    cancelled(h);
+  }
+});
+
+test('reused change sequence or subscription sequence cannot authorize the next probe', async () => {
+  for (const inject of [h => h.reply(7, { changed: true, seq: 4 }), h => h.event(selectorDelta(primary, 1))]) {
+    const h = setup();
+    const calls = await confirmAlternate(h);
+    const pending = probe(h, calls);
+    inject(h);
+    assert.equal((await pending).ok, false);
+    assert.deepEqual(calls, [false, true]);
+    assert.deepEqual(h.failures, ['failed']);
+    assert.equal(h.sent.filter(frame => frame.method === 'proxy.select').length, 2);
+    cancelled(h);
+  }
+});
+
+test('a second selection is refused and closing before either confirmation prevents traffic', async () => {
+  for (const first of ['ack', 'delta', 'neither']) {
+    const h = setup();
+    const { calls, pending } = await beginSelect(h);
+    if (first === 'ack') h.reply(6, { changed: true, seq: 2 });
+    if (first === 'delta') h.event(selectorDelta(alternate));
+    await flush();
+    assert.equal((await probe(h, calls)).ok, false);
+    h.client.close();
+    assert.equal((await pending).ok, false);
+    h.event(selectorDelta(alternate));
+    h.reply(6, { changed: true, seq: 2 });
+    assert.equal(h.sent.filter(frame => frame.method === 'proxy.select').length, 1);
+    assert.deepEqual(calls, [false]);
+    assert.deepEqual(h.failures, []);
+    cancelled(h);
+  }
+});
+
+test('a repeated delta or refused credit fails before an otherwise valid receipt can start traffic', async () => {
+  for (const duplicate of [true, false]) {
+    const h = setup();
+    const { calls, pending } = await beginSelect(h);
+    if (!duplicate) h.setSend(frame => frame.method !== '$/credit');
+    h.event(selectorDelta(alternate));
+    if (duplicate) h.event(selectorDelta(alternate, 2));
+    h.reply(6, { changed: true, seq: 4 });
+    assert.equal((await pending).ok, false);
+    assert.deepEqual(calls, [false]);
+    assert.deepEqual(h.failures, ['failed']);
+    cancelled(h);
+  }
+});
+
+test('selection waits 3s for ACK and 1.5s for a delta after ACK without retry', async () => {
+  const ack = setup();
+  const ackRun = await beginSelect(ack);
+  ack.event(selectorDelta(alternate));
+  await ack.x.advance(2999);
+  assert.deepEqual(ack.failures, []);
+  assert.equal(ack.closed, 0);
+  assert.deepEqual(ackRun.calls, [false]);
+  await ack.x.advance(1);
+  assert.equal((await ackRun.pending).ok, false);
+  assert.deepEqual(ack.failures, ['failed']);
+  assert.equal(ack.sent.filter(frame => frame.method === 'proxy.select').length, 1);
+  cancelled(ack);
+
+  const delta = setup();
+  const deltaRun = await beginSelect(delta);
+  await delta.x.advance(1500);
+  assert.deepEqual(delta.failures, []);
+  assert.equal(delta.closed, 0);
+  delta.reply(6, { changed: true, seq: 2 });
+  await flush();
+  assert.deepEqual(deltaRun.calls, [false]);
+  await delta.x.advance(1499);
+  assert.deepEqual(delta.failures, []);
+  assert.equal(delta.closed, 0);
+  await delta.x.advance(1);
+  assert.equal((await deltaRun.pending).ok, false);
+  assert.deepEqual(deltaRun.calls, [false]);
+  assert.deepEqual(delta.failures, ['failed']);
+  assert.equal(delta.sent.filter(frame => frame.method === 'proxy.select').length, 1);
+  cancelled(delta);
+});
+
+test('selector events need a pending change and are ignored after close', async () => {
+  const idle = setup();
+  await subscribe(idle);
+  idle.event(selectorDelta(alternate, 1));
+  await flush();
+  assert.deepEqual(idle.failures, ['failed']);
+  assert(!idle.sent.some(frame => frame.method === '$/credit' && frame.params.sub === 13));
+  cancelled(idle);
+
+  const stopped = setup();
+  await subscribe(stopped);
+  stopped.client.close();
+  const count = stopped.sent.length;
+  stopped.event(selectorDelta(alternate, 1));
+  stopped.reply(6, { changed: true, seq: 1 });
+  await flush();
+  assert.equal(stopped.sent.length, count);
+  assert.deepEqual(stopped.failures, []);
+  cancelled(stopped);
+});
+
+test('selector proofs reject wrong leaf chains for primary and alternate selections', async () => {
+  for (const chains of [
+    [alternate, 'GLOBAL'], [primary], [primary, 'GLOBAL', 'EXTRA'], ['GLOBAL', primary],
+  ]) {
+    const h = setup();
+    await subscribe(h);
+    const proof = outcome(h.client.verifyProxy(async () => 45001));
+    await flush();
+    h.event({ sub: 12, seq: 1, data: [connectionDelta(primary, 1, chains)] });
+    assert.equal((await proof).ok, false, chains.join('/'));
+    assert.deepEqual(h.failures, ['failed'], chains.join('/'));
+    assert(!h.sent.some(frame => frame.method === '$/credit' && frame.params.sub === 12), chains.join('/'));
+    cancelled(h);
+  }
+
+  const alternateRun = setup();
+  const { calls, pending: proof } = await beginSelect(alternateRun);
+  alternateRun.event(selectorDelta(alternate, 1));
+  alternateRun.reply(6, { changed: true, seq: 4 });
+  await flush();
+  assert.deepEqual(calls, [false, true]);
+  const credits = alternateRun.sent.filter(frame => frame.method === '$/credit').length;
+  alternateRun.event({ sub: 12, seq: 2, data: [connectionDelta(primary, 2)] });
+  assert.equal((await proof).ok, false);
+  assert.deepEqual(alternateRun.failures, ['failed']);
+  assert.equal(alternateRun.sent.filter(frame => frame.method === '$/credit').length, credits);
+  cancelled(alternateRun);
 });

@@ -160,6 +160,7 @@ git submodule status --recursive
 9. 对照[原版导出](../../lib/views/profiles/profiles.dart#L401)及命名规则，重跑[系统选择器边界](../test/profile-export.test.mjs)和[原件逐字节对比](../profile/src/store_tests.rs)。更新 SDK 后复核文件名、临时授权、取消和同名目标行为。回归[多份配置](../profile/src/collection_tests.rs)时，保留旧单份的上一版，经新增迁移后切换、重开、恢复、删除至空；确认切换与替换并发只提交一次，全库修订变化后旧导出失败。不能用届时选中的另一份、`good`、派生文件或 `accepted` 替代。
 10. [重命名](profile-storage.md#名称与上游对齐)同步时对照 `TextInputLimits.name`、`uniqueLabelFor`、`Profile` 导出名和数据库重名范围。核对中英文 `rename` / `save` ARB 键、`unicode-segmentation`、`FCI2` → `FCI3` 的读写、最大 UTF-8 字节数及 C++ / Rust 的输出空间。用带历史的单份和多份旧库测试首次命名、切换、改名、同名、旧请求拒绝和名称与正文独立恢复。
 11. 对照[核心协议](../../concord/schema/api.json)、[事件聚合](../../concord/crates/api/src/bus.rs)与[字段转换](../../concord/crates/api/src/convert.rs)，跑[订阅契约](../test/monitor.test.mjs)和[开闭核对](../test/connection-proof.test.mjs)。再用实际核心重跑[限时回显](../README.md#r3-本机规则命中验证)：`inboundType` 为 `Tun`、配置 `IP-CIDR` 在事件中为 `IPCIDR`，不能只按字段注释或配置名匹配。检查规则索引、源端口、代理链、`counters:false` 下结束记录与双向各 32 字节的末值；首答、丢批策略或结束语义变化时先定位差异，不放宽验收。
+12. 用[双节点样本](../entry/src/main/ets/extension/LabSelector.ets)重跑 [R4 切换](../README.md#r4-本机代理组切换)。对照[选择实现](../../concord/crates/engine/src/engine/proxies.rs)核实组、节点类型与排列、首选 A、固定 B、空值清 pin、完整重载后的选择和写入范围；分别测试回执先到、增量先到、缺失及切换中停止。检查实际链为叶节点在前、`GLOBAL` 在后。不可把 `changed`、事件批号或历史缓存单独当成转发生效。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 
@@ -184,7 +185,7 @@ if ($LASTEXITCODE) { throw 'arm64 service lab build failed' }
 if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 ```
 
-5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，和 `libflclash_bridge.so` 配对。现检 8 个导出：`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对实验包的桥含 `listenControl`、`exchangeControl`、`readControlResult`、`openServiceStream` 四个方法名，普通包均不含。[build-hap.ps1](../build-hap.ps1) 当前只接受 `INTERNET` 和规定库；需要 `GET_NETWORK_INFO` 或 Flutter HAR 时为产品/实验新增独立预期清单，不能取消检查。debug 去符号不等于正式 Release。
+5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，和 `libflclash_bridge.so` 配对。现检 8 个导出：`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对[桥方法清单](../build-native.mjs)的 12 个实验方法（包括 `prepareAlternateProxy`）只出现在实验包。[build-hap.ps1](../build-hap.ps1) 限普通包仅 `INTERNET`，实验包另有 `GET_NETWORK_INFO`；新增权限或 Flutter HAR 时分变体明确清单，不能取消检查。debug 去符号不等于正式 Release。
 6. **系统行为**：模拟器按[路线](roadmap.md)测试支持的项目，其余保留未测。真实授权、路由、物理网络、后台、帧率与功耗另经许可验证。`bash tool/check_changed.sh` 按实际范围运行；合入 `main` 前必须本地 `dart run tool/test.dart` 跑全套，记录未通过/未运行项。
 
 ## 4. 回退与长期节奏

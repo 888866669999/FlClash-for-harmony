@@ -79,6 +79,7 @@ function setup({ lab = true, baseline = 'stage', request = randomUUID(), revisio
   });
   x.load('extension/CoreClient');
   const config = x.load('extension/Configuration');
+  x.load('extension/ProxyGroups');
   const { ApplyTransaction } = x.load('extension/ApplyTransaction');
   const run = () => new ApplyTransaction(() => active, request).run(root, revision);
   return { run, request, revision, config, trace, calls, entries, logs, cancel: () => { active = false; } };

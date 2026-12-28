@@ -22,7 +22,8 @@ function setup(options = {}) {
         if (!answers.every(Boolean)) throw new Error('protection denied');
         if (options.lostRoute) route = 'unknown';
       },
-      async checkServiceProxy() {
+      async checkServiceProxy(alternate) {
+        assert.equal(alternate, checks % 2 === 1);
         events.push('proxy');
         if (!await this.protect(200 + checks)) throw new Error('protect');
         return 45000 + ++checks;
@@ -90,7 +91,7 @@ function setup(options = {}) {
       let expectedPort = 45001;
       assert.equal(await tunnel.checkTraffic(client), expectedPort);
       await lease.hold(async () => {
-        assert.equal(await tunnel.checkTraffic(client), ++expectedPort);
+        assert.equal(await tunnel.checkTraffic(client, expectedPort % 2 === 1), ++expectedPort);
       });
     } finally {
       lease.releasing();

@@ -112,8 +112,8 @@ export class CoreClient {
     return reply.result;
   }
 
-  prepareProxy(): number {
-    const port = this.session.prepareProxy();
+  prepareProxy(alternate: boolean = false): number {
+    const port = alternate ? this.serviceProtection().prepareAlternateProxy() : this.session.prepareProxy();
     if (!Number.isInteger(port) || port < 1024 || port > 65535) {
       throw new Error('Invalid diagnostic port');
     }

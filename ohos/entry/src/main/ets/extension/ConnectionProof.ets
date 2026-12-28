@@ -52,11 +52,16 @@ function bytes(value: number): boolean {
 }
 
 class Evidence {
+  private readonly leaf: string;
   id: number = 0;
   start: number = 0;
   source: number = 0;
   complete: boolean = false;
   wake?: () => void;
+
+  constructor(leaf: string) {
+    this.leaf = leaf;
+  }
 
   open(info: Opened, lastId: number): void {
     if (this.id || !Number.isSafeInteger(info.id) || info.id <= lastId || !Number.isSafeInteger(info.start) ||
@@ -66,8 +71,9 @@ class Evidence {
       throw new Error('Unexpected tunnel connection');
     }
     if (info.rule !== 'IPCIDR' || info.rulePayload !== '192.0.2.2/32' || info.ruleIndex !== 0 ||
-      one(info.chains) !== 'LOCAL-CHECK' || info.failure !== undefined || info.mitm !== false ||
-      info.mitmRefused !== false || !bytes(info.upload) || !bytes(info.download)) {
+      !Array.isArray(info.chains) || info.chains.length !== 2 || info.chains[0] !== this.leaf ||
+      info.chains[1] !== 'GLOBAL' || info.failure !== undefined || info.mitm !== false || info.mitmRefused !== false ||
+      !bytes(info.upload) || !bytes(info.download)) {
       throw new Error('Unexpected tunnel decision');
     }
     this.id = info.id;
@@ -107,11 +113,11 @@ export class ConnectionProof {
     pending.finish(one(delta.closed), one(delta.counters), one(delta.ended));
   }
 
-  async verify(run: () => Promise<number | undefined>): Promise<void> {
+  async verify(leaf: string, run: () => Promise<number | undefined>): Promise<void> {
     if (this.closed || this.pending) {
       throw new Error('Connection proof unavailable');
     }
-    const pending = new Evidence();
+    const pending = new Evidence(leaf);
     this.pending = pending;
     try {
       const source = await run();

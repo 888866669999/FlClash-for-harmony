@@ -6,7 +6,7 @@ const cache = '/cache';
 const home = `${cache}/local-service`;
 const profilePath = `${home}/reject.yaml`;
 const rules = [
-  { type: 'IPCIDR', payload: '192.0.2.2/32', target: 'LOCAL-CHECK' },
+  { type: 'IPCIDR', payload: '192.0.2.2/32', target: 'GLOBAL' },
   { type: 'Match', target: 'REJECT' },
 ];
 
@@ -64,7 +64,13 @@ function setup(options = {}) {
         default: throw new Error(`unexpected ${method}`);
       }
     }
-    prepareProxy() { this.open(); requests.push('proxy.prepare'); events.push('proxy.prepare'); return 21777; }
+    prepareProxy(alternate = false) {
+      this.open();
+      const label = alternate ? 'proxy.alternate' : 'proxy.prepare';
+      requests.push(label);
+      events.push(label);
+      return alternate && !options.samePort ? 21778 : 21777;
+    }
     prepareTun(fd) { this.open(); requests.push('tun.adopt'); events.push('tun.adopt'); assert.equal(fd, 35); return 42; }
     route() { this.open(); return route; }
     get disconnected() { return this.closed || !!this.offline; }
@@ -110,7 +116,8 @@ function setup(options = {}) {
       this.verifyCalls++;
       events.push('vpn.verify');
     }
-    async checkTraffic(client) {
+    async checkTraffic(client, alternate) {
+      assert.equal(alternate, this.trafficCalls % 2 === 1);
       assert(this.owned && this.active() && route === 'tunnel');
       this.trafficCalls++;
       events.push('vpn.traffic');
@@ -162,17 +169,29 @@ function setup(options = {}) {
         this.fail();
         throw new Error('connection watch failed');
       }
+    }
+    async watchProxies() {
+      events.push('monitor.proxies');
+      if (options.onProxies) await options.onProxies();
+      if (options.proxiesFail || this.closed) {
+        this.fail();
+        throw new Error('proxy watch failed');
+      }
       this.checked = 0;
     }
     async verifyProxy(run) {
       assert(!this.closed);
-      assert.equal(await run(), 45001 + this.checked);
+      const alternate = this.checked % 2 === 1;
+      if (this.checked && options.onSelection) await options.onSelection();
+      if (options.routeLostAt === this.checked + 1) route = 'unknown';
+      assert.equal(await run(alternate), 45001 + this.checked);
       events.push('monitor.proof');
       if (options.onProof) await options.onProof();
       if (options.proofFailAt === ++this.checked || this.closed) {
         this.fail();
         throw new Error('missing proof');
       }
+      return alternate;
     }
     fail() {
       if (this.closed) return;
@@ -237,6 +256,8 @@ function setup(options = {}) {
   const x = sandbox(modules);
   modules['../service/TunnelCoordinator'] = x.modules['./TunnelCoordinator'];
   x.load('extension/Configuration');
+  x.load('extension/ProxyGroups');
+  x.load('extension/LabSelector');
   const { EngineCheck } = x.load('extension/EngineCheck');
   const service = new x.TunnelCoordinator('service-A', async lease => {
     const active = () => lease.active();
@@ -256,20 +277,34 @@ test('service check runs the first check, rechecks serially, then stops once in 
   await x.advance(0);
 
   assert.deepEqual(x.events, [
-    'core.open', 'core.hello', 'proxy.prepare', 'core.init', 'config.validate', 'config.apply',
+    'core.open', 'core.hello', 'proxy.prepare', 'proxy.alternate', 'core.init', 'config.validate', 'config.apply',
     'config.general', 'rule.list', 'engine.state', 'engine.start', 'engine.state', 'vpn.create',
     'tun.adopt', 'tun.start', 'vpn.verify', 'monitor.open', 'monitor.watch', 'monitor.connections',
-    'vpn.traffic', 'monitor.proof', 'engine.state',
+    'monitor.proxies', 'vpn.traffic', 'monitor.proof', 'engine.state',
     'network.open', 'network.start',
   ]);
   assert.deepEqual(x.requests, [
-    'core.hello', 'proxy.prepare', 'core.init', 'config.validate', 'config.apply', 'config.general',
+    'core.hello', 'proxy.prepare', 'proxy.alternate', 'core.init', 'config.validate', 'config.apply', 'config.general',
     'rule.list', 'engine.state', 'engine.start', 'engine.state', 'tun.adopt', 'tun.start', 'engine.state',
   ]);
   assert.equal(x.files.length, 1);
   assert.equal(x.files[0].path, profilePath);
   assert.equal(x.files[0].closed, true);
-  assert.match(x.files[0].yaml, /IP-CIDR,192\.0\.2\.2\/32,LOCAL-CHECK/);
+  assert.equal(x.files[0].yaml.slice(x.files[0].yaml.indexOf('proxies:')), `proxies:
+  - {name: LOCAL-A, type: http, server: 127.0.0.1, port: 21777}
+  - {name: LOCAL-B, type: http, server: 127.0.0.1, port: 21778}
+proxy-groups:
+  - name: GLOBAL
+    type: select
+    proxies: [LOCAL-A, LOCAL-B]
+    empty-fallback: REJECT
+    disable-udp: true
+    interval: 0
+    url: 'http://127.0.0.1:1/'
+rules:
+  - IP-CIDR,192.0.2.2/32,GLOBAL,no-resolve
+  - MATCH,REJECT
+`);
 
   const first = x.snapshot();
   assert.deepEqual([first.phase, first.generation, first.checks, first.errorCode, x.timers.size],
@@ -284,6 +319,8 @@ test('service check runs the first check, rechecks serially, then stops once in 
     ['running', 3, 3, 2]);
   assert.equal(x.logs.filter(e => e === 'extension.rule_verified').length, 3);
   assert.equal(x.monitors[0].checked, 3);
+  assert.deepEqual(x.logs.filter(e => e.startsWith('extension.selector_')),
+    ['extension.selector_primary', 'extension.selector_alternate', 'extension.selector_primary']);
 
   x.events.length = 0;
   x.service.stop();
@@ -406,7 +443,19 @@ test('network close failure marks cleanup unknown and still unwinds tunnel, engi
   assert.deepEqual([x.sessions.length, x.tunnels.length, x.networks.length], [1, 1, 1]);
 });
 
+test('a shared listener cannot produce a selector profile', async () => {
+  const x = setup({ samePort: true });
+  x.service.start();
+  await x.advance(0);
+  assert.deepEqual(x.requests, ['core.hello', 'proxy.prepare', 'proxy.alternate']);
+  assert.equal(x.files.length, 0);
+  assert.equal(x.snapshot().errorCode, 'startup');
+  assert.equal(x.owned(), 0);
+});
+
 for (const [label, options, traffic, checks] of [
+  ['proxy subscription', { proxiesFail: true }, 0, 0],
+  ['route lost during selection', { routeLostAt: 2 }, 1, 1],
   ['subscription', { connectionsFail: true }, 0, 0],
   ['first proof', { proofFailAt: 1 }, 1, 0],
   ['repeat proof', { proofFailAt: 2 }, 2, 1],
@@ -422,12 +471,34 @@ for (const [label, options, traffic, checks] of [
     assert.equal(x.tunnels[0].trafficCalls, traffic);
     assert.equal(x.logs.filter(e => e === 'extension.rule_verified').length, checks);
     assert.equal(x.logs.includes('extension.vpn_verified'), checks === 1);
+    assert(x.logs.some(e => e.startsWith('extension.failed.')));
+    assert(!x.logs.some(e => e.startsWith('extension.cancelled.')));
     assert.equal(x.route(), 'original');
   });
 }
 
+test('a stop during a selector change cancels the probe, but cannot hide a cleanup failure', async () => {
+  for (const destroyFail of [false, true]) {
+    const gate = Promise.withResolvers();
+    const x = setup({ onSelection: () => gate.promise, destroyFail });
+    x.service.start();
+    await x.advance(5000);
+    assert.equal(x.snapshot().checks, 1);
+    x.service.stop();
+    gate.resolve();
+    await x.advance(0);
+    assert.equal(x.snapshot().errorCode, destroyFail ? 'cleanup' : 'none');
+    assert.equal(x.snapshot().phase, destroyFail ? 'cleanupUnknown' : 'idle');
+    assert.equal(x.tunnels[0].trafficCalls, 1);
+    assert.equal(x.snapshot().checks, 1);
+    assert.equal(x.logs.some(e => e.startsWith('extension.failed.')), destroyFail);
+    assert.equal(x.logs.some(e => e.startsWith('extension.cancelled.')), !destroyFail);
+    assert.equal(x.timers.size, 0);
+  }
+});
+
 for (const [stage, hook] of [
-  ['monitor.watch', 'onWatch'], ['monitor.connections', 'onConnections'],
+  ['monitor.watch', 'onWatch'], ['monitor.connections', 'onConnections'], ['monitor.proxies', 'onProxies'],
   ['monitor.proof', 'onProof'], ['network.start', 'onNetworkStart'],
 ]) {
   test(`stop while ${stage} is pending never enters hold`, async () => {

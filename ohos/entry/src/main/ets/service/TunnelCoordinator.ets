@@ -2,6 +2,7 @@ import { Fault, LOCAL_REVISION, Phase, TunnelSnapshot } from './TunnelSnapshot';
 
 export interface Lease {
   active: () => boolean;
+  cancelled: () => boolean;
   attaching: () => void;
   onStop: (cancel: () => void) => void;
   hold: (check: () => Promise<void>) => Promise<void>;
@@ -78,6 +79,8 @@ export class TunnelCoordinator {
     this.limit(15000, Fault.Timeout);
     const lease: Lease = {
       active: (): boolean => this.live(generation),
+      cancelled: (): boolean => generation === this.generation && this.phase === Phase.Stopping &&
+        this.fault === Fault.None,
       attaching: (): void => {
         if (this.live(generation) && this.phase === Phase.Preparing) {
           this.move(Phase.Attaching);

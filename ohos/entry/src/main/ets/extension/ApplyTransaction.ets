@@ -2,43 +2,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { CoreClient } from './CoreClient';
 import { applyChecked, claimEngine, healthy, initialize, Profile, releaseEngine } from './Configuration';
-
-interface NodeInfo {
-  name: string;
-  type: string;
-  provider?: string;
-}
-
-interface GroupInfo {
-  name: string;
-  type: string;
-  now: string;
-  all: string[];
-  hidden: boolean;
-  emptyFallback: string;
-}
-
-interface Groups {
-  order: string[];
-  groups: GroupInfo[];
-  nodes: NodeInfo[];
-}
-
-function verifyGroups(value: Groups): void {
-  if (!Array.isArray(value.order) || value.order.length !== 1 || value.order[0] !== 'GLOBAL' ||
-    !Array.isArray(value.groups) || value.groups.length !== 1 || !Array.isArray(value.nodes)) {
-    throw new Error('Unexpected group layout');
-  }
-  const group = value.groups[0];
-  const builtins: string[] = ['DIRECT', 'REJECT', 'REJECT-DROP', 'COMPATIBLE', 'PASS', 'PASS-RULE'];
-  const nodes = value.nodes.filter((node: NodeInfo) => !builtins.includes(node.name));
-  if (group.name !== 'GLOBAL' || group.type !== 'Selector' || group.now !== 'TEST-NODE' ||
-    !Array.isArray(group.all) || group.all.length !== 1 || group.all[0] !== 'TEST-NODE' ||
-    group.hidden !== false || group.emptyFallback !== 'REJECT' || nodes.length !== 1 ||
-    nodes[0].name !== 'TEST-NODE' || nodes[0].type !== 'Vmess' || nodes[0].provider !== undefined) {
-    throw new Error('Unexpected selector or node');
-  }
-}
+import { Groups, verifyGroups } from './ProxyGroups';
 
 export class ApplyTransaction {
   private readonly active: () => boolean;
@@ -73,7 +37,7 @@ export class ApplyTransaction {
     const profile: Profile = { path: `${root}/profile-trial/sample-${revision}.yaml` };
     await applyChecked(client, profile, (stage: string) => this.enter(stage), 'GLOBAL', digest);
     this.enter('groups');
-    verifyGroups(await client.call('proxy.groups') as Groups);
+    verifyGroups(await client.call('proxy.groups') as Groups, ['TEST-NODE'], 'Vmess');
     this.enter('verified');
     return digest;
   }

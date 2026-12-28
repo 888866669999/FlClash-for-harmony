@@ -46,11 +46,11 @@ export class PlatformHost {
     }
   }
 
-  async checkProxy(): Promise<number> {
+  async checkProxy(alternate: boolean): Promise<number> {
     if (!this.live()) {
       throw new Error('Inactive protection owner');
     }
-    const check: Promise<number> = this.session.checkServiceProxy();
+    const check: Promise<number> = this.session.checkServiceProxy(alternate);
     const port = await check;
     if (!this.live()) {
       throw new Error('Proxy check cancelled');

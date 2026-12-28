@@ -152,7 +152,7 @@ export class SystemTunnel {
     return true;
   }
 
-  async checkTraffic(client: CoreClient): Promise<number | undefined> {
+  async checkTraffic(client: CoreClient, alternate: boolean = false): Promise<number | undefined> {
     let port: number | undefined;
     const before = await this.counters(client);
     if (!this.active()) {
@@ -160,7 +160,9 @@ export class SystemTunnel {
     }
     try {
       if (this.host) {
-        port = await this.host.checkProxy();
+        port = await this.host.checkProxy(alternate);
+      } else if (alternate) {
+        throw new Error('Alternate proxy unavailable');
       } else {
         await client.checkProxy((fd: number, done: (ok: boolean) => void) => {
           this.protectCoreSocket(fd).then(done, () => done(false));

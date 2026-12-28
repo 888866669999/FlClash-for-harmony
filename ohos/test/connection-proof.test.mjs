@@ -5,7 +5,7 @@ import { sandbox } from './service-fixture.mjs';
 const PORT = 45001, START = 1711111110000;
 const OPEN = {
   id: 1, start: START, network: 'tcp', sourceIp: '192.0.2.1', sourcePort: PORT,
-  destinationIp: '192.0.2.2', destinationPort: 18080, inboundType: 'Tun', chains: ['LOCAL-CHECK'], rule: 'IPCIDR',
+  destinationIp: '192.0.2.2', destinationPort: 18080, inboundType: 'Tun', chains: ['LOCAL-A', 'GLOBAL'], rule: 'IPCIDR',
   rulePayload: '192.0.2.2/32', ruleIndex: 0, upload: 0, download: 0, mitm: false, mitmRefused: false,
 };
 const open = (diff = {}) => ({ ...OPEN, ...diff });
@@ -29,7 +29,7 @@ test('native receipt and core evidence succeed in either order, split and allowe
     [false, false, 'local'], [false, true, 'remote'], [true, false, 'finished'], [true, true, 'local'],
   ]) {
     const { x, p } = setup();
-    const run = p.verify(async () => PORT);
+    const run = p.verify('LOCAL-A', async () => PORT);
     const end = close(1, 32, 32, reason);
     const deltas = split ? [{ opened: [open()] }, end] : [{ opened: [open()], ...end }];
     if (early) for (const item of deltas) p.accept(item);
@@ -43,7 +43,7 @@ test('native receipt and core evidence succeed in either order, split and allowe
 test('1500ms wait starts at native success and timed-out deltas throw', async () => {
   const { x, p } = setup();
   const gate = Promise.withResolvers();
-  const outcome = p.verify(async () => gate.promise).then(() => 'ok', () => 'fail');
+  const outcome = p.verify('LOCAL-A', async () => gate.promise).then(() => 'ok', () => 'fail');
   p.accept({ opened: [open()] });
   await x.advance(5000);
   assert.equal(x.timers.size, 0);
@@ -59,14 +59,14 @@ test('1500ms wait starts at native success and timed-out deltas throw', async ()
 test('close cancels waits, keeps in-flight native work and rejects waiting or closed deltas', async () => {
   const native = setup();
   const gate = Promise.withResolvers();
-  const run = native.p.verify(async () => gate.promise);
+  const run = native.p.verify('LOCAL-A', async () => gate.promise);
   native.p.close();
   const state = await Promise.race([run.then(() => 'ok', () => 'fail'), native.x.advance(5000).then(() => 'pending')]);
   assert.deepEqual([state, native.x.timers.size], ['pending', 0]);
   gate.resolve(PORT);
   await assert.rejects(run);
   const waiting = setup();
-  const waitRun = waiting.p.verify(async () => PORT);
+  const waitRun = waiting.p.verify('LOCAL-A', async () => PORT);
   await waiting.x.advance(0);
   waiting.p.accept({ opened: [open()] });
   assert.equal(waiting.x.timers.size, 1);
@@ -82,7 +82,8 @@ test('invalid deltas throw synchronously and outer close rejects a waiting verif
     ...[0, -1, 1.5, 65536, '45001'].map(sourcePort => ({ sourcePort })),
     ...[-1, 1.5, 33].flatMap(value => [{ upload: value }, { download: value }]),
     { network: 'udp' }, { sourceIp: '192.0.2.9' }, { destinationIp: '192.0.2.9' }, { destinationPort: 18081 }, { inboundType: 'socks5' },
-    { chains: ['DIRECT'] }, { chains: ['LOCAL-CHECK', 'DIRECT'] }, { rule: 'MATCH' }, { rulePayload: '192.0.2.3/32' }, { ruleIndex: 1 },
+    { chains: ['LOCAL-A'] }, { chains: ['LOCAL-B', 'GLOBAL'] }, { chains: ['GLOBAL', 'LOCAL-A'] },
+    { chains: ['LOCAL-A', 'DIRECT'] }, { chains: ['LOCAL-A', 'GLOBAL', 'DIRECT'] }, { rule: 'MATCH' }, { rulePayload: '192.0.2.3/32' }, { ruleIndex: 1 },
     { mitm: true }, { mitmRefused: true }, { start: 1.5 }, { failure: { kind: 'timeout', message: '' } },
   ];
   const closes = [
@@ -101,7 +102,7 @@ test('invalid deltas throw synchronously and outer close rejects a waiting verif
   for (const bad of bads) {
     const { x, p } = setup();
     const gate = Promise.withResolvers();
-    const run = p.verify(async () => gate.promise);
+    const run = p.verify('LOCAL-A', async () => gate.promise);
     assert.throws(() => p.accept(bad));
     p.close();
     gate.resolve(PORT);
@@ -116,7 +117,7 @@ test('duplicate opens and closes abort even when the native receipt is late', as
   for (const first of [{ opened: [open()] }, delta()]) {
     const { p } = setup();
     const gate = Promise.withResolvers();
-    const run = p.verify(() => gate.promise);
+    const run = p.verify('LOCAL-A', () => gate.promise);
     p.accept(first);
     assert.throws(() => p.accept(first.closed ? close() : first));
     p.close();
@@ -131,11 +132,11 @@ test('native failures, invalid ports and mismatched source ports reject', async 
     async () => NaN, async () => -1, async () => 0, async () => 65536, async () => undefined,
   ]) {
     const { x, p } = setup();
-    await assert.rejects(p.verify(native));
+    await assert.rejects(p.verify('LOCAL-A', native));
     assert.equal(x.timers.size, 0);
   }
   const { x, p } = setup();
-  const run = p.verify(async () => PORT);
+  const run = p.verify('LOCAL-A', async () => PORT);
   await x.advance(0);
   assert.doesNotThrow(() => p.accept(delta({ sourcePort: 45002 })));
   await assert.rejects(run);
@@ -146,31 +147,31 @@ test('proofs isolate concurrent evidence and reuse requires increasing ids', asy
   const { x, ConnectionProof } = setup();
   const a = new ConnectionProof();
   const b = new ConnectionProof();
-  const sa = watch(a.verify(async () => PORT));
-  const sb = watch(b.verify(async () => 45002));
+  const sa = watch(a.verify('LOCAL-A', async () => PORT));
+  const sb = watch(b.verify('LOCAL-B', async () => 45002));
   a.accept({ opened: [open()] });
-  b.accept({ opened: [open({ id: 2, sourcePort: 45002 })], ...close(2) });
+  b.accept({ opened: [open({ id: 2, sourcePort: 45002, chains: ['LOCAL-B', 'GLOBAL'] })], ...close(2) });
   await x.advance(0);
   assert.deepEqual([sa.v, sb.v], ['pending', 'ok']);
   a.accept(close(1));
   await x.advance(0);
   assert.deepEqual([sa.v, sb.v], ['ok', 'ok']);
   const reuse = new ConnectionProof();
-  const r1 = reuse.verify(async () => PORT);
+  const r1 = reuse.verify('LOCAL-A', async () => PORT);
   reuse.accept(delta());
   await r1;
   assert.throws(() => reuse.accept(delta()));
-  const r2 = reuse.verify(async () => PORT);
+  const r2 = reuse.verify('LOCAL-A', async () => PORT);
   reuse.accept(delta({ id: 2 }, close(2)));
   await r2;
-  const r3 = reuse.verify(async () => PORT);
+  const r3 = reuse.verify('LOCAL-A', async () => PORT);
   assert.throws(() => reuse.accept(delta()));
   reuse.close();
   await assert.rejects(r3);
   const gate = Promise.withResolvers();
   const busy = new ConnectionProof();
-  const b1 = busy.verify(async () => gate.promise);
-  await assert.rejects(busy.verify(async () => PORT));
+  const b1 = busy.verify('LOCAL-A', async () => gate.promise);
+  await assert.rejects(busy.verify('LOCAL-A', async () => PORT));
   busy.close();
   gate.resolve(PORT);
   await assert.rejects(b1);

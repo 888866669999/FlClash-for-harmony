@@ -5,7 +5,7 @@
 
 - R1 在已获 VPN 授权的 MatePad 上已跑通普通包的一次性检查和 ARM64 实验包的 10 轮限时本机隧道，包括主动停止、满 60 秒回收及错过终态后的页面恢复。首次授权、撤权和进程异常退出等仍待实测。
 - R2 已用同一普通包在手机、平板和 PC 模拟器验证草稿恢复与受限离线检查。加密后的草稿另在[独立三端沙箱](profile-storage.md)复测。三端普通包已实测[新增、选择与切换](profile-storage.md#多份配置与保留数据升级实测2026-12-28)，手机另测保留数据装回单份版本时拒绝写入。PC 另测[加密名称、重名、保留数据降级和导出](profile-storage.md#配置重命名与降级实测2026-12-28)。实验包在 MatePad 上验证 EL2 和 EL4 两种布局的[合成草稿跨进程交付与回退](../README.md#r2-实验包配置回退)，并在独立沙箱及 [MatePad 真实扩展](profile-storage.md#matepad-真实扩展丢回执2026-12-28)验证 EL4 下丢回执后的跨进程恢复。R3 已在同一设备上验证 32 路并发保护、默认网络上报和本机回显逐次命中规则，未交付个人草稿或进行公网出站测试。
-- R4 提前实现了现有 ArkUI 页面的[三端窗口适配](../README.md#手机平板与-pc-的窗口适配)，用 MatePad 真机和手机、PC 模拟器验证。另完成[历史树合并与冲突预检](upstream-sync.md#历史树合并演练)。服务状态、代理组和实际版本升级回退仍按后文单独验收。
+- R4 提前实现了现有 ArkUI 页面的[三端窗口适配](../README.md#手机平板与-pc-的窗口适配)，用 MatePad 真机和手机、PC 模拟器验证。另完成[历史树合并与冲突预检](upstream-sync.md#历史树合并演练)。[双节点自动切换](../README.md#r4-本机代理组切换)已在 MatePad 通过。用户手选、服务状态页和实际版本升级回退仍按后文单独验收。
 
 [既有工程与历史记录](../README.md) · [系统 API、数据路径与开源对照](network-and-references.md) · [Flutter 迁移与取舍](flutter-migration.md) · [上游同步手册](upstream-sync.md)
 
@@ -36,7 +36,7 @@
 
 ## R1 · 让“连接”和“检查”成为两件事
 
-**R1 实装与设计的差异**：实验包使用[自管 NDK 套接字](../native/control_socket.cpp)（`AF_UNIX / SOCK_SEQPACKET`），不使用 ArkTS LocalSocket 或通用核心监听器。[控制协议](../entry/src/main/ets/service/ControlProtocol.ets)每个扩展实例仅允许一次 `Start`，固定 `local-v1`，不接收外部配置、路径或版本选择。UI 通过定时全量快照重连；[第二个核心会话](../entry/src/main/ets/extension/ServiceClient.ets)在持有期间监听引擎状态。模拟器验证了普通应用父子进程交换；MatePad 实机另验证了 UI 与 VPN 扩展通信。错过终态的已绑定控制器可在确认端点和锁已释放后核对私有清理回执，不凭失联推断成功。
+**R1 实装与设计的差异**：实验包使用[自管 NDK 套接字](../native/control_socket.cpp)（`AF_UNIX / SOCK_SEQPACKET`），不使用 ArkTS LocalSocket 或通用核心监听器。[控制协议](../entry/src/main/ets/service/ControlProtocol.ets)每个扩展实例仅允许一次 `Start`，固定内置版本（R1 为 `local-v1`，R4 为 `local-v2`），不接收外部配置、路径或版本选择。UI 通过定时全量快照重连；[第二个核心会话](../entry/src/main/ets/extension/ServiceClient.ets)在持有期间监听引擎状态。模拟器验证了普通应用父子进程交换；MatePad 实机另验证了 UI 与 VPN 扩展通信。错过终态的已绑定控制器可在确认端点和锁已释放后核对私有清理回执，不凭失联推断成功。
 
 以下为原设计和验收条件，文件路径相对 `ohos/entry/src/main/ets/`。完整产品的多轮启动与增量状态不等同于本版实验入口。
 
@@ -115,6 +115,8 @@
 **后续验收**：在真实网络切换及多路拨号下继续核对 FD 与回调收支。具备相应能力且获准的实验环境再做 10 组正反对照、3 组断网恢复。模拟器不支持 VPN，只跑离线和组件测试；已做的真机验证不涉及真实订阅。无法验证就维持 R1 本机或 R2 离线能力。
 
 ## R4 · 最小原生客户端与上游演练
+
+**R4-1 已验证**：独立回环节点 A、B 在同一 VPN 和引擎内交替切换，组快照、选择回执、事件增量与实际连接均须一致。下一步将这一链路用于原生手选，明确待确认、已生效、停止中、换代及失联的显示和动作边界。自动轮换不算用户交互或持久化验收。
 
 - 按[首页](../../lib/views/dashboard/dashboard.dart)、[导航](../../lib/providers/state/navigation.dart)先设计手机单列和平板分栏，确认空配置、授权中、运行、停止中、未知、回退、离线的交互，再实现 `pages/Dashboard.ets`、`pages/Profiles.ets`、`pages/Proxies.ets`。首页常显“仅本应用 · 单目标测试”，不展示虚假全局模式开关；诊断保留独立入口。用中英文、深浅色、大字体、横竖屏、键盘与返回行为验收。
 - 复用 R1 的 Facade 与快照。对照[流同步](../../lib/core/state_sync.dart)、[代理动作](../../lib/providers/actions/proxies.dart)与[核心选择持久化](../../concord/crates/engine/src/engine/proxies.rs)。`proxy.watch` 首快照加增量；序列缺口、换配置、重连先全量重建。`proxy.select({group,proxy})` 的空值是清 pin，结合 `changed` 和 `seq` 确认，失败恢复权威快照；不要让 UI 和核心相互覆盖选择。先用两份受控叶节点和一个手选组验证，复杂 provider 另开范围。
