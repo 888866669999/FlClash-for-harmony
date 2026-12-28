@@ -318,22 +318,7 @@ function host(out, target, lab, device) {
   bundle.app.bundleName = device ? 'org.flclash.harmony.vpncheck' : lab ? 'org.flclash.harmony.tunnellab' : 'org.flclash.harmony.flutterlab';
   const module = JSON.parse(read(`ohos/${main}/module.json5`));
   if (!device) delete module.module.extensionAbilities;
-  if (lab) {
-    module.module.deviceTypes = ['2in1'];
-  } else {
-    module.module.requestPermissions.push({
-      name: 'ohos.permission.READ_PASTEBOARD', reason: '$string:paste_reason',
-      usedScene: { abilities: ['EntryAbility'], when: 'inuse' },
-    });
-    for (const [locale, value] of Object.entries({
-      base: 'Read the clipboard when you paste text or import a profile from it.',
-      zh_CN: '在你粘贴文本或从剪贴板导入配置时读取剪贴板。',
-      zh_TW: '在你貼上文字或從剪貼簿匯入設定時讀取剪貼簿。',
-    })) {
-      write(join(dir, `${main}/resources/${locale}/element/string.json`),
-        JSON.stringify({ string: [{ name: 'paste_reason', value }] }));
-    }
-  }
+  if (lab) module.module.deviceTypes = ['2in1'];
   write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
   write(join(dir, `${main}/module.json5`), JSON.stringify(module));
   write(join(dir, 'AppScope/resources/base/element/string.json'),

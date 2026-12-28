@@ -28,19 +28,28 @@ export class SystemEndpoint {
 
   start(): void {
     if (this.listening || this.closing) return;
-    if (!this.context.applicationInfo.name || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(this.request) ||
-      !endpoint.listen(this.context.filesDir)) {
+    if (!this.context.applicationInfo.name || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(this.request)) {
+      hilog.warn(0, 'FlClashVpn', 'extension.invalid_request');
+      this.close();
+      return;
+    }
+    if (!endpoint.listen(this.context.filesDir)) {
+      hilog.warn(0, 'FlClashVpn', 'endpoint.listen_failed');
       this.close();
       return;
     }
     this.listening = true;
+    hilog.info(0, 'FlClashVpn', 'endpoint.listening');
     this.watchdog = setTimeout(() => this.close(), 30000);
     this.schedule();
   }
 
   private schedule(): void {
     this.timer = setTimeout(() => {
-      this.poll().catch(() => this.close());
+      this.poll().catch(() => {
+        hilog.warn(0, 'FlClashVpn', 'endpoint.poll_failed');
+        this.close();
+      });
     }, 10);
   }
 
@@ -52,6 +61,7 @@ export class SystemEndpoint {
       try {
         await this.dispatch(req);
       } catch {
+        hilog.warn(0, 'FlClashVpn', 'endpoint.dispatch_failed');
         this.close();
       } finally {
         this.busy = false;
@@ -72,6 +82,7 @@ export class SystemEndpoint {
       this.protecting = true;
       try {
         await vpn.protect(req.socket);
+        hilog.info(0, 'FlClashVpn', 'endpoint.protected');
       } finally {
         this.protecting = false;
       }
@@ -79,12 +90,13 @@ export class SystemEndpoint {
       return;
     }
     if (req.text === prefix + 'ready' && !this.vpn) {
-      endpoint.reply(prefix + 'ready', -1);
+      if (endpoint.reply(prefix + 'ready', -1)) hilog.info(0, 'FlClashVpn', 'endpoint.ready');
     } else if (req.text === prefix + 'open' && !this.vpn) {
       if (!endpoint.pending() || !endpoint.reply(prefix + 'opening', -1)) {
         this.close();
         return;
       }
+      hilog.info(0, 'FlClashVpn', 'endpoint.opening');
       const vpn = vpnExtension.createVpnConnection(this.context);
       this.vpn = vpn;
       const id = await vpn.generateVpnId();
@@ -105,6 +117,7 @@ export class SystemEndpoint {
     } else if (req.text === prefix + 'take' && this.descriptor >= 3 && !this.delivered) {
       this.delivered = endpoint.reply(prefix + 'tun', this.descriptor);
       if (!this.delivered) this.close();
+      else hilog.info(0, 'FlClashVpn', 'endpoint.delivered');
     } else if (req.text === prefix + 'drop') {
       endpoint.reply(prefix + 'draining', -1);
       this.close();

@@ -17,7 +17,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const context = { filesDir: '/private/files', cacheDir: '/private/cache', applicationInfo: { name: 'test.bundle' } };
 
 function setup(options = {}) {
-  const events = [], replies = [], timers = new Map(), queue = [];
+  const events = [], replies = [], stages = [], timers = new Map(), queue = [];
   let opened, seq = 0;
   const native = {
     listen(path) { assert.equal(path, context.filesDir); events.push('listen'); return !options.busy; },
@@ -39,7 +39,9 @@ function setup(options = {}) {
       createVpnConnection(c) { assert.equal(c, context); return vpn; },
       async stopVpnExtensionAbility(want) { events.push('stop:' + want.abilityName); },
     } },
-    '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {}, error() {} } },
+    '@kit.PerformanceAnalysisKit': { hilog: {
+      info: (...args) => stages.push(args), warn: (...args) => stages.push(args), error: (...args) => stages.push(args),
+    } },
   };
   const host = {};
   endpoint(modules['./SystemEndpoint'] = {}, key => modules[key], undefined,
@@ -63,7 +65,7 @@ function setup(options = {}) {
     await tick();
   }
   async function attach() { await send('open'); await send('take'); }
-  return { app, make, send, tick, events, timers, replies, attach, get config() { return opened; } };
+  return { app, make, send, tick, events, timers, replies, stages, attach, get config() { return opened; } };
 }
 
 test('only the isolated ARM64 check adds a manual command and the system extension', () => {
@@ -81,6 +83,32 @@ test('only the isolated ARM64 check adds a manual command and the system extensi
   assert.deepEqual(Object.keys(deps), ['libflclash_vpn.so']);
   assert.match(files['entry/src/main/ets/extension/CoreVpnExtensionAbility.ets'], /extends VpnExtensionAbility/);
   assert.doesNotMatch(Object.values(files).join(''), /childProcessManager|libflclash_peer/);
+});
+
+test('extension diagnostics identify handoff stages without logging request or socket data', async () => {
+  const x = setup();
+  await x.send('ready');
+  await x.attach();
+  await x.send('protect', 12, second);
+  await x.send('protect', 12);
+  await x.send('protect', 13);
+  await x.send('drop');
+  x.app.onDestroy();
+  assert.deepEqual(x.stages, [
+    'extension.created', 'endpoint.listening', 'endpoint.ready', 'endpoint.opening', 'vpn.created',
+    'endpoint.delivered', 'endpoint.protected', 'endpoint.protected', 'extension.destroyed',
+  ].map(stage => [0, 'FlClashVpn', stage]));
+});
+
+test('diagnostics distinguish a missing request from a busy endpoint before opening the VPN', async () => {
+  for (const [options, stage] of [
+    [{ request: 'invalid' }, 'extension.invalid_request'], [{ busy: true }, 'endpoint.listen_failed'],
+  ]) {
+    const x = setup(options);
+    await flush();
+    assert.deepEqual(x.stages, [[0, 'FlClashVpn', 'extension.created'], [0, 'FlClashVpn', stage]]);
+    assert(!x.events.includes('create'));
+  }
 });
 
 test('no permission, route, or descriptor is implied by a ready endpoint', async () => {
@@ -207,7 +235,7 @@ function host(canUse = true) {
       }),
       startVpnExtensionAbility: async want => { launches.push(want); },
     } },
-    '@kit.PerformanceAnalysisKit': { hilog: { warn() {} } },
+    '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
   };
   entry(api, key => deps[key], () => canUse);
   const instance = new api.default();

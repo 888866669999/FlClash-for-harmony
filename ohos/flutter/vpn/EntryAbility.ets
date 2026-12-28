@@ -35,7 +35,9 @@ export default class EntryAbility extends SharedEntry {
     this.observer.onAuthorizationResult(this.permission);
     const want: Want = { bundleName: this.context.applicationInfo.name, abilityName: 'CoreVpnExtensionAbility',
       parameters: { request: id } };
+    hilog.info(0, 'FlClashVpn', 'launch.requested');
     await vpnExtension.startVpnExtensionAbility(want);
+    hilog.info(0, 'FlClashVpn', 'launch.returned');
     if (this.request !== id || this.denied) throw new Error('Request unavailable');
   }
 
@@ -58,6 +60,7 @@ export default class EntryAbility extends SharedEntry {
     } else if (call.method === 'vpn.denied') {
       result.success(this.denied);
     } else if (call.method === 'vpn.finish') {
+      hilog.info(0, 'FlClashVpn', this.denied ? 'launch.denied' : 'launch.finished');
       this.clear();
       result.success(null);
     } else {

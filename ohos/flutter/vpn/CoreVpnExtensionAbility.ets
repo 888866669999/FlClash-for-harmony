@@ -11,6 +11,7 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
   onCreate(want: Want): void {
     if (CoreVpnExtensionAbility.owner) return;
     CoreVpnExtensionAbility.owner = this;
+    hilog.info(0, 'FlClashVpn', 'extension.created');
     const request = want.parameters?.['request'];
     this.endpoint = new SystemEndpoint(this.context, typeof request === 'string' ? request : '', () => {
       if (!this.destroyed && CoreVpnExtensionAbility.owner === this) {
@@ -21,11 +22,13 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
     try {
       this.endpoint.start();
     } catch {
+      hilog.warn(0, 'FlClashVpn', 'extension.start_failed');
       this.endpoint.close();
     }
   }
 
   onDestroy(): void {
+    hilog.info(0, 'FlClashVpn', 'extension.destroyed');
     this.destroyed = true;
     if (CoreVpnExtensionAbility.owner === this) CoreVpnExtensionAbility.owner = undefined;
     this.endpoint?.close();

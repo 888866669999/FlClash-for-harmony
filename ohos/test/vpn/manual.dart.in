@@ -31,7 +31,9 @@
       await dialogs.showAlert(title: title, message: TextSpan(text: zh
         ? '测试流量已通过系统隧道，套接字保护已验证，原路由已恢复。'
         : 'Test traffic passed through the system tunnel. Socket protection and route restoration were verified.'));
-    } catch (_) {
+    } catch (error, stack) {
+      final where = RegExp(r'(system_check|vpn_port|ohos_tunnel|ohos_backend)\.dart:(\d+)').firstMatch(stack.toString());
+      debugPrint('VpnCheck failed: ${error.runtimeType} at ${where?.group(1)}:${where?.group(2)}');
       if (!ref.mounted) return;
       await dialogs.showAlert(title: title, message: TextSpan(text: zh
         ? '验证未完成，请在系统设置中核对 VPN 是否已断开。'

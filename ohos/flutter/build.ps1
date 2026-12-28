@@ -21,7 +21,7 @@ $arch = if ($Abi -eq 'x86_64') { 'x86_64' } else { 'aarch64' }
 $mode = @()
 $bundle = 'org.flclash.harmony.flutterlab'
 $devices = '2in1,phone,tablet'
-$permissions = 'ohos.permission.INTERNET,ohos.permission.READ_PASTEBOARD'
+$permissions = 'ohos.permission.INTERNET'
 $libraries = @('libflutter.so', 'libconcord.so', 'libflclash_sqlite3.so')
 $entry = 'lib/main.dart'
 $artifactName = "FlClash-Flutter-$Abi-unsigned.hap"
@@ -30,7 +30,6 @@ if ($TunnelLab) {
     $mode += 'tunnel-lab'
     $bundle = 'org.flclash.harmony.tunnellab'
     $devices = '2in1'
-    $permissions = 'ohos.permission.INTERNET'
     $libraries += 'libflclash_peer.so'
     $entry = 'lib/tunnel_lab.dart'
     $artifactName = 'FlClash-TunnelLab-x86_64-unsigned.hap'
