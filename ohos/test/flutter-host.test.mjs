@@ -42,6 +42,7 @@ function host(deviceType, { free = false, fault } = {}) {
       listener.add(callback);
     },
     off(name, callback) {
+      if (fault === 'off') throw new Error('closed');
       assert.equal(name, 'freeWindowModeChange');
       assert.ok(listener.delete(callback));
     },
@@ -51,8 +52,9 @@ function host(deviceType, { free = false, fault } = {}) {
     return current;
   } };
   return {
-    create: () => app.onWindowStageCreate(stage),
-    destroy: () => app.onWindowStageWillDestroy(stage),
+    create: (target = stage) => app.onWindowStageCreate(target),
+    destroy: (target = stage) => app.onWindowStageWillDestroy(target),
+    newStage: () => ({ getMainWindowSync: () => current }),
     configure: () => app.configureFlutterEngine(engine),
     cleanup: () => app.cleanUpFlutterEngine(engine),
     toggle: value => { for (const callback of listener) callback(value); },
@@ -102,6 +104,54 @@ test('engine-first launch and recreation deliver changes only to the active subs
   assert.equal(app.desktop(), true);
   app.toggle(false);
   assert.deepEqual(app.sent.at(-1), ['desktopLayoutChanged', false]);
+});
+
+test('a queued callback from a closed stage cannot change a recreated tablet window', () => {
+  const app = host('tablet');
+  app.configure();
+  app.create();
+  assert.equal(app.desktop(), false);
+  const [stale] = app.listener;
+  app.destroy();
+  stale(true);
+  assert.equal(app.desktop(), false);
+  app.create();
+  app.toggle(true);
+  stale(false);
+  assert.equal(app.desktop(), true);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
+});
+
+test('a lost window during teardown cannot override the next stage', () => {
+  const app = host('tablet', { fault: 'off' });
+  app.create();
+  app.configure();
+  const [stale] = app.listener;
+  assert.equal(app.desktop(), false);
+  app.destroy();
+  app.create();
+  stale(true);
+  assert.equal(app.desktop(), false);
+  app.toggle(true);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
+});
+
+test('a late destroy does not disconnect the replacement stage', () => {
+  const app = host('tablet');
+  app.configure();
+  app.create();
+  assert.equal(app.desktop(), false);
+  const [stale] = app.listener;
+  const next = app.newStage();
+  app.create(next);
+  assert.equal(app.listener.size, 1);
+  app.destroy();
+  app.toggle(true);
+  stale(false);
+  assert.equal(app.desktop(), true);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
+  app.destroy(next);
+  assert.equal(app.listener.size, 0);
 });
 
 test('window failure preserves PC identity and keeps the Flutter lifecycle intact', () => {

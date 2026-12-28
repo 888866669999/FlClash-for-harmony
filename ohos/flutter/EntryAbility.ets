@@ -8,51 +8,71 @@ import {
 
 import { Documents } from './Documents';
 
+interface WindowBinding {
+  stage: window.WindowStage;
+  target: window.Window;
+  changed: (free: boolean) => void;
+}
+
 export default class EntryAbility extends FlutterAbility implements MethodCallHandler {
   private channels: MethodChannel[] = [];
   private platform?: MethodChannel;
   private readonly computer: boolean = deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_2IN1;
   private desktop: boolean = this.computer;
   private observing: boolean = false;
-  private readonly onFreeWindow = (free: boolean): void => {
+  private windowBinding?: WindowBinding;
+
+  private updateLayout(free: boolean): void {
     const desktop = this.computer || free;
     hilog.info(0, 'FlClash', 'layout device=%{public}s free=%{public}s desktop=%{public}s',
       deviceInfo.deviceType, String(free), String(desktop));
     if (this.desktop === desktop) return;
     this.desktop = desktop;
     if (this.observing) this.platform?.invokeMethod('desktopLayoutChanged', desktop);
-  };
+  }
 
   onWindowStageCreate(stage: window.WindowStage): void {
+    this.unbindWindow();
     try {
-      this.observeWindow(stage.getMainWindowSync());
+      this.observeWindow(stage, stage.getMainWindowSync());
     } catch {
-      this.onFreeWindow(false);
+      this.updateLayout(false);
       hilog.warn(0, 'FlClash', 'Main window unavailable');
     }
     super.onWindowStageCreate(stage);
   }
 
-  private observeWindow(current: window.Window): void {
+  private observeWindow(stage: window.WindowStage, target: window.Window): void {
+    const changed = (free: boolean): void => {
+      if (this.windowBinding?.changed === changed) this.updateLayout(free);
+    };
     try {
-      current.on('freeWindowModeChange', this.onFreeWindow);
+      target.on('freeWindowModeChange', changed);
+      this.windowBinding = { stage, target, changed };
     } catch {
       hilog.warn(0, 'FlClash', 'Could not observe free window mode');
     }
     try {
-      this.onFreeWindow(current.isInFreeWindowMode());
+      this.updateLayout(target.isInFreeWindowMode());
     } catch {
-      this.onFreeWindow(false);
+      this.updateLayout(false);
       hilog.warn(0, 'FlClash', 'Could not query free window mode');
     }
   }
 
-  onWindowStageWillDestroy(stage: window.WindowStage): void {
+  private unbindWindow(): void {
+    const binding = this.windowBinding;
+    if (!binding) return;
+    this.windowBinding = undefined;
     try {
-      stage.getMainWindowSync().off('freeWindowModeChange', this.onFreeWindow);
+      binding.target.off('freeWindowModeChange', binding.changed);
     } catch {
       hilog.warn(0, 'FlClash', 'Window already closed');
     }
+  }
+
+  onWindowStageWillDestroy(stage: window.WindowStage): void {
+    if (this.windowBinding?.stage === stage) this.unbindWindow();
     super.onWindowStageWillDestroy(stage);
   }
 

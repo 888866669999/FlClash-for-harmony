@@ -1,14 +1,22 @@
 import 'dart:convert';
 
 import 'package:fl_clash/common/layout.dart';
+import 'package:fl_clash/common/ohos_window.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/manager/theme_manager.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/pages/home.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
+import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/dashboard/dashboard.dart';
+import 'package:fl_clash/views/dashboard/flow.dart';
 import 'package:fl_clash/views/dashboard/widgets/widgets.dart';
 import 'package:fl_clash/views/navigation.dart';
+import 'package:fl_clash/widgets/widgets.dart'
+    show FloatingNavigationBar, NavigationSidebar;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,6 +31,11 @@ import 'helpers/test_profiles.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   group('Desktop input', _inputTests);
+  testWidgets(
+    'a mounted home keeps its page and saved cards through free-window changes',
+    _toggleWindow,
+    variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+  );
   testWidgets(
     'free windows keep the desktop card geometry across live resizes',
     _resizeDashboard,
@@ -104,6 +117,131 @@ Future<void> _resizeDashboard(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
   }
+}
+
+Future<void> _toggleWindow(WidgetTester tester) async {
+  const channel = MethodChannel('org.flclash.harmony/platform');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (_) async => false);
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    channel.setMethodCallHandler(null);
+    harmonyDesktop.value = false;
+  });
+  await harmonyWindow.initialize();
+  const custom = [
+    DashboardWidget.currentOutbound,
+    DashboardWidget.memoryInfo,
+    DashboardWidget.networkSpeed,
+    DashboardWidget.vpnButton,
+  ];
+  final container = ProviderContainer(
+    overrides: [
+      initProvider.overrideWithBuild((_, _) => true),
+      profilesProvider.overrideWith(TestProfiles.new),
+      navigationItemsStateProvider.overrideWithValue(
+        NavigationItemsState(
+          value: [
+            NavigationItem(
+              glyph: AppGlyphs.tools,
+              label: PageLabel.tools,
+              builder: (_) => const SizedBox.shrink(),
+            ),
+            NavigationItem(
+              glyph: AppGlyphs.dashboard,
+              label: PageLabel.dashboard,
+              builder: (_) =>
+                  const DashboardView(platform: SupportPlatform.HarmonyOS),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+  addTearDown(container.dispose);
+  globalState.container = container;
+  container.listen(groupsProvider, (_, _) {});
+  container
+      .read(appSettingProvider.notifier)
+      .update((state) => state.copyWith(dashboardWidgets: custom));
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  tester.view.physicalSize = const Size(800, 920);
+  container.read(viewSizeProvider.notifier).value = tester.view.physicalSize;
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: Consumer(
+        builder: (_, ref, _) => TestApp(
+          theme: watchAppTheme(ref, Brightness.light),
+          darkTheme: watchAppTheme(ref, Brightness.dark),
+          child: const HomePage(),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  final dashboard = find.byType(DashboardView);
+  final mounted = tester.state(dashboard);
+  for (final (width, desktop, twoColumns) in const [
+    (800.0, false, true),
+    (800.0, true, true),
+    (620.0, true, false),
+    (600.0, true, false),
+    (420.0, true, false),
+    (420.0, false, false),
+    (601.0, false, false),
+    (800.0, false, true),
+    (800.0, true, true),
+  ]) {
+    final size = Size(width, 920);
+    if (size != tester.view.physicalSize) {
+      tester.view.physicalSize = size;
+      container.read(viewSizeProvider.notifier).value = size;
+    }
+    final response = await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(
+        MethodCall('desktopLayoutChanged', desktop),
+      ),
+      null,
+    );
+    channel.codec.decodeEnvelope(response!);
+    await tester.pump();
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(tester.takeException(), isNull);
+    final app = tester.widget<TestApp>(find.byType(TestApp));
+    final target = desktop ? TapTargetSize.shrinkWrap : TapTargetSize.padded;
+    expect(app.theme!.tapTargetSize, target);
+    expect(app.darkTheme!.tapTargetSize, target);
+    expect(tester.state(dashboard), same(mounted));
+    expect(
+      container.read(navigationStateProvider).pageLabel,
+      PageLabel.dashboard,
+    );
+    expect(container.read(navigationStateProvider).currentIndex, 1);
+    expect(
+      find.byType(NavigationSidebar),
+      width > 600 ? findsOneWidget : findsNothing,
+    );
+    expect(
+      find.byType(FloatingNavigationBar),
+      width <= 600 ? findsOneWidget : findsNothing,
+    );
+    final flow = tester.widget<DashboardFlow>(find.byType(DashboardFlow));
+    expect(flow.widgets, custom);
+    expect(
+      flow.twoColumns,
+      twoColumns,
+      reason: 'width $width, desktop $desktop',
+    );
+    expect(container.read(appSettingProvider).dashboardWidgets, custom);
+  }
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump(const Duration(seconds: 5));
 }
 
 void _inputTests() {
