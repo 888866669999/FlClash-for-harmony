@@ -11,8 +11,15 @@
 | 调研时 `harmony/next` 的起点、当时远端 `main` | [`3bd22c49e67c1ae805a6278d102bd317435ad844`](https://github.com/concord-net/FlClash/commit/3bd22c49e67c1ae805a6278d102bd317435ad844)，`0.9.7+2026110401` | 只读追踪 `upstream`，默认候选取 `main` 的明确 SHA，发布优先已核实的稳定标签；标签与 main 不混作一条基线。 |
 | 远端 `pre` | [`d488ab617865816df06690b39a98f5a14c9b7f46`](https://github.com/concord-net/FlClash/commit/d488ab617865816df06690b39a98f5a14c9b7f46) | 预警和兼容实验，不直接混入生产线。 |
 | `concord` gitlink | [`75f4014f32e149732979cf167485820199263400`](https://github.com/concord-net/concord/tree/75f4014f32e149732979cf167485820199263400) | 以选定 FlClash 提交的指针为准，不单独追核心 `main`。 |
-| `plugins/prism_ui` gitlink | [`c661c8040033daac613f12e8bedae0f4d061e69f`](https://github.com/chen08209/prism_ui/tree/c661c8040033daac613f12e8bedae0f4d061e69f) | 即使主线是 ArkUI，也要跟踪视觉、交互和 shader 变化，不能让整仓失去可构建性。 |
+| `plugins/prism_ui` gitlink | [`c661c8040033daac613f12e8bedae0f4d061e69f`](https://github.com/chen08209/prism_ui/tree/c661c8040033daac613f12e8bedae0f4d061e69f) | 直接使用上游组件。复核 OHOS 的穷尽分支、桌面输入、材质和 shader。 |
 | 工具链 | Flutter 3.50.3、[Rust 1.100.0](../../concord/rust-toolchain.toml)、CLI 26.0.1.450、ETS SDK 26.0.1.130 | 一次只变一类。根 Flutter、实验 CPF、鸿蒙 CLI 三套版本分别记录。 |
+
+### 共享客户端的同步门禁
+
+1. 在集成分支合入上游后按目标树的 gitlink 初始化两个子模块。不要把构建副本、CPF SDK 或依赖覆盖回写根项目。先在根目录跑原版 Flutter 检查，再按[独立构建说明](../flutter/README.md)跑两种 ABI。
+2. [构建投影](../flutter/project.mjs)按源片段及匹配次数失败即停。锚点不符时先读上游的新调用链，删除已不需要的适配，只改平台差异。`pubspec.lock` 除 Material 导出与其不再使用的 Cupertino 依赖外必须一致。升级 CPF 时单独核查这两项是否还能移除、OHOS 原生资产目标和 AOT。
+3. `checkFrontend` 比较五个界面目录及三份响应式源文件。只允许内存卡的同进程条件这一处差异；切到扩展进程时连同相应补丁和测试一起删除。运行 [Node 负例](../test/flutter-projection.test.mjs)和 [CPF 断点测试](../test/desktop_test.dart.in)，不通过放宽整个目录绕过差异。
+4. 用同一合成配置比较手机、平板和电脑：全屏 → 近方形 → 竖长窄窗，切页、切组后再放大。另验桌面和触控初始卡片、切换模式保留自定义顺序、系统自由多窗开关、选择保持、文件往返和服务接管。对照版本用相同的布局设置、可用逻辑宽度和输入设备。上游断点变化以新上游为准，不在鸿蒙侧复制一份布局算法。
 
 调研开始时 `ohos/` 整体未跟踪，根仓库和两个子模块只有一层历史，子模块的 detached HEAD 与 gitlink 一致。未跟踪文件不在 `git diff` 或远端备份内，首次纳入或后续新增文件时都要显式检查。
 
@@ -142,7 +149,7 @@ git submodule status --recursive
 | `lib/core`、`lib/providers/actions`、`lib/common/recipe.dart`、配置数据库 | 受限导入、版本指针、服务快照、代理选择 | 比较相同输入的有效配置，选择恢复、DNS、测速值与取消、意图交错、旧版数据迁移；不只看返回码。 |
 | `android` 的 ServiceState、设置变更分派 | 鸿蒙仲裁器与 UI 能力表 | 原版哪些设置即时、重配或重启；按鸿蒙系统实际能力处理，不复制 JNI、进程杀停或权限模型。 |
 | `pubspec.yaml`、`lib/common/constant.dart`、`arb`、`assets/images` | [AppScope](../AppScope/app.json5)、[prepare.mjs](../prepare.mjs)、声明和图标 | `versionName+versionCode`、`disclaimerVersion`、中英十节与动作键、图标来源。只改输入和转换器，不手改生成物。 |
-| `lib/views`、`lib/widgets`、`plugins/prism_ui` | 页面行为矩阵和 Flutter 旁路样例 | 识别新增入口和可用性条件；测试空态、横屏、深色、语义焦点和动效。平台专属补丁可记录“不适用”并说明原因。 |
+| `lib/views`、`lib/widgets`、`plugins/prism_ui` | 共享前端差异检查和三端页面行为矩阵 | 识别新增入口和可用性条件；测试空态、横屏、深色、语义焦点和动效。平台专属补丁可记录“不适用”并说明原因。 |
 | `pubspec.lock`、Flutter pin、构建脚本、插件 | [Flutter 评估](flutter-migration.md)、鸿蒙独立 CI | 重扫 hook 目标、插件注册、AOT、两份库与新增 HAR，保持真实 Linux/Android 原构建行为。 |
 
 ### 离线解析库的独立锁
@@ -190,7 +197,7 @@ if ($LASTEXITCODE) { throw 'arm64 service lab build failed' }
 if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 ```
 
-5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，和 `libflclash_bridge.so` 配对。现检 8 个导出：`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对[桥方法清单](../build-native.mjs)的 12 个实验方法（包括 `prepareAlternateProxy`）只出现在实验包。[build-hap.ps1](../build-hap.ps1) 限普通包仅 `INTERNET`，实验包另有 `GET_NETWORK_INFO`；新增权限或 Flutter HAR 时分变体明确清单，不能取消检查。debug 去符号不等于正式 Release。
+5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，原生诊断包再与 `libflclash_bridge.so` 配对。现检 10 个导出：`concord_open`、`concord_init_dart_api`、`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对[桥方法清单](../build-native.mjs)的 13 个实验方法（包括 `prepareAlternateProxy`、`checkServiceDelay`）只出现在实验包。[build-hap.ps1](../build-hap.ps1) 限普通包仅 `INTERNET`，实验包另有 `GET_NETWORK_INFO`；[共享客户端](../flutter/build.ps1)另外核对 `INTERNET` 与 `READ_PASTEBOARD`、无扩展、Flutter 资源与三个 ELF。debug 去符号不等于正式 Release。
 6. **系统行为**：模拟器按[路线](roadmap.md)测试支持的项目，其余保留未测。真实授权、路由、物理网络、后台、帧率与功耗另经许可验证。`bash tool/check_changed.sh` 按实际范围运行；合入 `main` 前必须本地 `dart run tool/test.dart` 跑全套，记录未通过/未运行项。
 
 ## 4. 回退与长期节奏

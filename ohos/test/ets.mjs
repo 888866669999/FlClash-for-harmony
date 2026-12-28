@@ -10,9 +10,9 @@ const ts = createRequire(import.meta.url)(resolve(sdk,
   'default/openharmony/ets/build-tools/ets-loader/node_modules/typescript'));
 
 export function compile(name) {
-  const url = new URL(`../entry/src/main/ets/${name}.ets`, import.meta.url);
+  const url = name instanceof URL ? name : new URL(`../entry/src/main/ets/${name}.ets`, import.meta.url);
   const { outputText } = ts.transpileModule(readFileSync(url, 'utf8'), {
-    fileName: `${name}.ts`,
+    fileName: `${url.pathname}.ts`,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 },
   });
   return Function('exports', 'require', 'canIUse', 'setTimeout', 'clearTimeout', outputText);

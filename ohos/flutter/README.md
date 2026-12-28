@@ -1,0 +1,79 @@
+# 共享 Flutter 客户端 · HarmonyOS NEXT
+
+[迁移取舍](../research/flutter-migration.md) · [上游同步手册](../research/upstream-sync.md) · [独立原生诊断包](../README.md)
+
+这是**未签名 Developer 包** `org.flclash.harmony.flutterlab`。直接启动上游 [main.dart](../../lib/main.dart)、`Application` 和 `HomePage`，使用鸿蒙 Stage 与 CPF-Flutter 引擎，不需要 Android 环境，也不把原版页面另写一份。当前可验证原版界面、本地配置和同进程 Concord 会话，**不能接管系统网络**。不要把原生诊断包的签名、数据或 VPN 授权当作本包的能力。
+
+## 构建
+
+从仓库根目录使用 PowerShell 7。先按[原生工具准备](../README.md#构建未签名开发包)检出含子模块的工作树，准备 Windows x64、MSVC、Git、Rust 1.100.0 的两个 OHOS 目标，以及华为 Command Line Tools 26.0.1.450（SDK 26.0.1.130 / API 26）。不需要先构建诊断包。
+
+使用独立的 [CPF-Flutter 3.50.0+ohos-0.0.1-pre](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9)，Dart 3.14.0，引擎与 HAR 固定为 `d55dc4bdf08dd31de6cb88fd8e56c8bccea7656b`。根项目仍用其自身的 Flutter 3.50.3，**不要在根目录运行 CPF 的 `pub get` 或 `create`**。以下路径以仓库旁的工具目录为例；已有 SDK 时跳过克隆。
+
+```powershell
+$env:HARMONY_CLI_HOME = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
+$env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
+git clone --depth 1 --branch 3.50.0+ohos-0.0.1-pre --single-branch $env:FLUTTER_GIT_URL ../cpf-sdk-350
+$env:CPF_FLUTTER_ROOT = (Resolve-Path ../cpf-sdk-350).Path
+$cpf = "$env:CPF_FLUTTER_ROOT/bin/flutter.bat"
+$node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
+& $cpf --no-version-check precache --ohos
+./ohos/flutter/build.ps1 -Abi x86_64
+./ohos/flutter/build.ps1 -Abi arm64-v8a
+```
+
+两个目标依次构建。`-Tools` 和 `-Flutter` 可以代替环境变量。首次构建需要下载 Cargo、Pub、引擎和 [SQLite 3.54.0](https://www.sqlite.org/2026/sqlite-amalgamation-3540000.zip) 等依赖。SQLite 按 SHA-256 校验，再由 NDK 编译。`-Offline` 要求已有 SQLite 源码压缩包，并启用 Cargo 和 Pub 离线解析；不等于禁止所有工具联网。
+
+| 目标 | 仓库内输出 |
+| --- | --- |
+| x86_64 模拟器 | `build/ohos-flutter/x64/FlClash-Flutter-x86_64-unsigned.hap` |
+| ARM64，安装前须另签名 | `build/ohos-flutter/arm64/FlClash-Flutter-arm64-v8a-unsigned.hap` |
+
+[脚本](build.ps1)调用 `flutter assemble`（`lib/main.dart`、`DEVELOPER=true`、Debug），安装同架构的本地 HAR，执行 Hvigor、ArkTS 检查和解包验收。只有包名、权限、设备、窗口、资源、原生资产和三份 ELF 均通过才替换同架构旧 HAP。默认清理本次构建副本，保留成品和校验过的 SQLite 压缩包。该目录仅作构建用途，不放手写文件。
+
+## 设备与输入
+
+[EntryAbility](EntryAbility.ets) 读取 `deviceInfo.deviceType === TYPE_2IN1` 和 `Window.isInFreeWindowMode()`，监听 `freeWindowModeChange`。两者任一为真就启用桌面交互，包括滚动条、文字选择、悬停、拖动及点击区。窗口接口不可用时仍保留电脑标识。系统普通悬浮窗不等同于自由多窗，平板横屏也不是电脑标识。使用系统标题栏，不调用 Windows 窗口插件或 Helper。
+
+[窗口桥](ohos_window.dart)在启动前接收事件，迟到的查询不会覆盖较新的切换。Prism 和主题使用同一份模式值。页面选择与排版仍由上游 [布局](../../lib/common/layout.dart)、[视图状态](../../lib/providers/app.dart)和[导航](../../lib/providers/state/navigation.dart)决定，不能把电脑强制锁在宽屏：
+
+| 窗口逻辑宽度 | 上游导航 | API 26 电脑模拟器实测例子（物理像素，标准代理标签页） |
+| --- | --- | --- |
+| ≤ 600 | 浮动底栏 | 608 × 1404、699 × 1585：2 列 |
+| > 600 且 ≤ 840 | 图标侧栏 | 1459 × 1459：3 列 |
+| > 840 | 可展开侧栏 | 2090 × 1394：4 列；3120 × 1955：6 列 |
+
+首次创建配置时，桌面模式沿用上游电脑版的默认卡片列表，触控模式使用手机默认列表。切换模式或缩放不改已保存的顺序。系统开关按真实平台过滤，鸿蒙显示 VPN 卡而非 Windows 的系统代理和 TUN 双开关。
+
+列数按可用内容区计算，不按设备名或上述截图尺寸硬编码。对照 Windows 同一布局设置下的窄窗和最大化显示，未验证逐像素等同。用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试，未在 MatePad 上运行本包。
+
+## 开发包的边界
+
+- [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
+- [后端](ohos_backend.dart)通过 `concord_start`、`FfiFrameChannel`、`CoreClient` 与 `RpcCoreApi` 接入真实核心，校验协议 1、OHOS、非特权身份与会话代次。重连只重建会话。UI 与核心同进程，内存卡只计一次进程 RSS。
+- 只声明 `INTERNET` 和 `READ_PASTEBOARD`。本包跳过应用更新、启动及定时资源更新、深链和 VPN 自启；原版网络检测等仍可能访问网络。用合成配置验证，不要导入个人订阅。VPN 按钮报告启动失败，不伪造已连接。看到扫码、系统集成或 Tailscale 入口不代表可用。
+- 下一步在 `CoreBackend` 边界替换本地 FFI，让 `VpnExtensionAbility` 独占运行核心和受保护套接字，UI 通过受控跨进程会话取得状态。**不能在同一产品并行启动两个 Concord**。切换时移除本地内存条件与启动拦截，再按[服务验证路线](../research/roadmap.md)验收。正式签名、Release/AOT、帧时和真实出站另验。
+
+## 回归与同步
+
+使用根 Flutter 跑仓库检查，CPF 测试只在 `-KeepWork` 的临时副本内运行。示例沿用上面的环境变量：
+
+```powershell
+flutter pub get
+flutter analyze --no-fatal-infos
+flutter test ohos/test/ohos_backend_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
+& $node --test --test-concurrency=3 ohos/test/*.test.mjs
+./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
+Push-Location build/ohos-flutter/x64
+try {
+    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart
+    & $cpf --no-version-check test --no-pub build/desktop_test.dart
+} finally {
+    Pop-Location
+    & $node ohos/flutter/project.mjs clean x64
+}
+```
+
+[project.mjs](project.mjs) 拷贝当前工作树的源码、资源和插件，不修改根仓库和子模块。按上游源码匹配次数应用平台补丁；缺少或重复锚点时停止。CPF 临时用 SDK Material 导出替代 `material_ui 1.12.0`，去掉其不再使用的 `cupertino_ui 1.1.7`，其余锁文件变化一律拒绝。投影关闭桌面 `native` 与 `setup` 构建项，单独校验 SQLite 映射。
+
+界面检查对比五个 UI 目录和三份响应式源文件；本基线 257 份中 256 份逐字节一致，唯一例外是内存卡同进程判断。更新上游时只维护确实需要的平台差异，不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。

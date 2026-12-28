@@ -1,0 +1,154 @@
+[CmdletBinding()]
+param(
+    [string]$Tools = $env:HARMONY_CLI_HOME,
+    [string]$Flutter = $env:CPF_FLUTTER_ROOT,
+    [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'x86_64',
+    [switch]$Offline,
+    [switch]$KeepWork
+)
+
+$ErrorActionPreference = 'Stop'
+if (!$Tools -or !$Flutter) { throw 'Pass -Tools <command-line-tools> and -Flutter <CPF SDK>.' }
+$cli = (Resolve-Path -LiteralPath $Tools).Path
+$cpf = (Resolve-Path -LiteralPath $Flutter).Path
+$node = "$cli/tool/node/node.exe"
+$repo = Split-Path (Split-Path $PSScriptRoot)
+$Abi = $Abi.ToLowerInvariant()
+$target = if ($Abi -eq 'x86_64') { 'x64' } else { 'arm64' }
+$arch = if ($Abi -eq 'x86_64') { 'x86_64' } else { 'aarch64' }
+$output = "$repo/build/ohos-flutter"
+$work = "$output/$target"
+$sdk = (Get-Content -LiteralPath "$cli/sdk/default/sdk-pkg.json" -Raw | ConvertFrom-Json).data
+if ($sdk.platformVersion -ne '26.0.1' -or $sdk.apiVersion -ne '26') { throw 'Expected HarmonyOS API 26.' }
+if ((Get-Content -LiteralPath "$repo/ohos/build-profile.json5" -Raw | ConvertFrom-Json).app.signingConfigs.Count) {
+    throw 'Use an unsigned build profile.'
+}
+if ((& git -C $cpf rev-parse HEAD) -cne '6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9') {
+    throw 'Expected CPF-Flutter 3.50.0+ohos-0.0.1-pre.'
+}
+foreach ($file in 'engine.ohos.version', 'engine.ohos.har.version') {
+    if ((Get-Content -LiteralPath "$cpf/bin/internal/$file" -Raw).Trim() -cne 'd55dc4bdf08dd31de6cb88fd8e56c8bccea7656b') {
+        throw "Unexpected CPF pin: $file"
+    }
+}
+
+function Build-Sqlite($destination) {
+    $name = 'sqlite-amalgamation-3540000'
+    $archive = "$output/$name.zip"
+    if (!(Test-Path -LiteralPath $archive)) {
+        if ($Offline) { throw "Cache $name.zip under build/ohos-flutter first." }
+        Invoke-WebRequest -Uri "https://www.sqlite.org/2026/$name.zip" -OutFile $archive
+    }
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne '68E913B0FE8EC6B4E5F391C594A28872884E80D6CD042A1E50C957BE46B5AA4D') {
+        throw 'Unexpected SQLite amalgamation hash.'
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath "$work/build/sqlite"
+    $ndk = $env:OHOS_SDK_NATIVE
+    & "$ndk/llvm/bin/clang.exe" "--target=$arch-linux-ohos" "--sysroot=$ndk/sysroot" -O2 -shared -fPIC `
+        -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_COLUMN_METADATA `
+        -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=3 '-Wl,-soname,libflclash_sqlite3.so' `
+        '-Wl,-z,max-page-size=16384' '-Wl,-z,defs' "$work/build/sqlite/$name/sqlite3.c" -o "$destination/libflclash_sqlite3.so" -lm
+    if ($LASTEXITCODE) { throw 'SQLite cross compilation failed.' }
+}
+
+function Read-Entry($archive, $name) {
+    $reader = [IO.StreamReader]::new($archive.GetEntry($name).Open())
+    try { $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+}
+
+function Test-FlutterHap($path) {
+    $zip = [IO.Compression.ZipFile]::OpenRead($path)
+    try {
+        $manifest = Read-Entry $zip 'module.json'
+        $module = $manifest.module
+        $api = (Read-Entry $zip 'pack.info').summary.modules[0].apiVersion
+        $ability = $module.abilities[0]
+        if ($manifest.app.bundleName -cne 'org.flclash.harmony.flutterlab' -or $manifest.app.debug -ne $true -or
+            $manifest.app.compileSdkVersion -ne $sdk.version -or $api.compatible -ne 26 -or $api.target -ne 26 -or
+            $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -or
+            (($module.requestPermissions.name | Sort-Object) -join ',') -cne 'ohos.permission.INTERNET,ohos.permission.READ_PASTEBOARD' -or
+            (($module.deviceTypes | Sort-Object) -join ',') -cne '2in1,phone,tablet' -or
+            (($ability.supportWindowMode | Sort-Object) -join ',') -cne 'floating,fullscreen,split' -or
+            $ability.minWindowWidth -ne 320 -or $ability.minWindowHeight -ne 240) {
+            throw 'Unexpected Developer app identity, permission, device or window contract.'
+        }
+        $assets = 'resources/rawfile/flutter_assets'
+        $native = (Read-Entry $zip "$assets/NativeAssetsManifest.json").'native-assets'."ohos_$target"
+        if (($native.'package:sqlite3/src/ffi/libsqlite3.g.dart' -join ',') -cne 'system,libflclash_sqlite3.so' -or
+            !$zip.GetEntry("$assets/kernel_blob.bin").Length -or !$zip.GetEntry('ets/modules.abc').Length -or
+            @($zip.Entries | Where-Object { $_.Name -like '*.so' }).Count -ne 3) { throw 'Invalid Flutter assets.' }
+        foreach ($name in 'libflutter.so', 'libconcord.so', 'libflclash_sqlite3.so') {
+            $entry = $zip.GetEntry("libs/$Abi/$name")
+            if (!$entry.Length) { throw "Missing $Abi/$name" }
+            $stream = $entry.Open()
+            try {
+                $header = [IO.BinaryReader]::new($stream).ReadBytes(20)
+                $machine = if ($target -eq 'x64') { 62 } else { 183 }
+                if ([BitConverter]::ToUInt32($header, 0) -ne 0x464c457f -or $header[4] -ne 2 -or
+                    [BitConverter]::ToUInt16($header, 18) -ne $machine) { throw "Wrong ELF: $name" }
+            } finally { $stream.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+}
+
+$previous = @{}
+foreach ($name in 'PATH', 'JAVA_HOME', 'DEVECO_TOOL_HOME', 'DEVECO_SDK_HOME', 'DEVECO_NODE_HOME', 'DEVECO_HVIGOR_HOME',
+        'DEVECO_OHPM_HOME', 'OHOS_SDK_NATIVE', 'FLCLASH_SERVICE_LAB', 'FLCLASH_CONCORD_ONLY', 'FLUTTER_GIT_URL', 'CARGO_NET_OFFLINE') {
+    $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+}
+$projected = $false
+Push-Location -LiteralPath $repo
+try {
+    $env:DEVECO_TOOL_HOME = $cli
+    $env:DEVECO_SDK_HOME = "$cli/sdk"
+    $env:DEVECO_NODE_HOME = "$cli/tool/node"
+    $env:DEVECO_HVIGOR_HOME = "$cli/hvigor"
+    $env:DEVECO_OHPM_HOME = "$cli/ohpm"
+    $env:JAVA_HOME = "$cli/tool/jre"
+    $env:OHOS_SDK_NATIVE = "$cli/sdk/default/openharmony/native"
+    $env:PATH = "$cpf/bin;$cli/bin;$cli/tool/node;$cli/tool/jre/bin;$cli/sdk/default/openharmony/toolchains;" + $env:PATH
+    $env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
+    $env:FLCLASH_SERVICE_LAB = '0'
+    $env:FLCLASH_CONCORD_ONLY = '1'
+    $pubArgs = @()
+    if ($Offline) { $pubArgs += '--offline'; $env:CARGO_NET_OFFLINE = 'true' }
+    & $node "$PSScriptRoot/project.mjs" project $target
+    if ($LASTEXITCODE) { throw 'Flutter projection failed.' }
+    $projected = $true
+    & $node "$repo/ohos/build-native.mjs" $Abi
+    if ($LASTEXITCODE) { throw 'Concord build failed.' }
+    Set-Location -LiteralPath $work
+    & "$cpf/bin/flutter.bat" --no-version-check pub get @pubArgs
+    if ($LASTEXITCODE) { throw 'Flutter dependencies failed.' }
+    $defines = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('DEVELOPER=true'))
+    & "$cpf/bin/flutter.bat" --no-version-check assemble "-dTargetPlatform=ohos-$target" '-dTargetFile=lib/main.dart' `
+        -dBuildMode=debug "-dDartDefines=$defines" --output=build/ohos debug_ohos_application
+    if ($LASTEXITCODE) { throw 'Flutter assembly failed.' }
+    & $node "$PSScriptRoot/project.mjs" host $target
+    if ($LASTEXITCODE) { throw 'Host staging failed.' }
+    Copy-Item -LiteralPath "$cpf/bin/cache/artifacts/engine/ohos-$target/flutter.har" -Destination 'ohos/flutter.har'
+    $libs = "$work/ohos/entry/libs/$Abi"
+    [void][IO.Directory]::CreateDirectory($libs)
+    Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libconcord.so" -Destination $libs
+    Build-Sqlite $libs
+    Set-Location -LiteralPath "$work/ohos"
+    & "$cli/bin/ohpm.bat" install
+    if ($LASTEXITCODE) { throw 'Local Flutter HAR installation failed.' }
+    & "$cli/bin/hvigorw.bat" --mode module -p module=entry@default -p product=default -p buildMode=debug assembleHap --no-daemon
+    if ($LASTEXITCODE) { throw 'HAP assembly failed.' }
+    & $node "$cli/codelinter/index.js" "$cli/sdk" -e 'error,warn' -f json -o "$work/lint.json" entry/src/main/ets
+    if ($LASTEXITCODE -or (Get-Content -LiteralPath "$work/lint.json" -Raw) -notmatch '^\s*\[\s*\]\s*$') { throw 'ArkTS lint failed.' }
+    $hap = 'entry/build/default/outputs/default/entry-default-unsigned.hap'
+    Test-FlutterHap (Resolve-Path -LiteralPath $hap).Path
+    $artifact = "$work/FlClash-Flutter-$Abi-unsigned.hap"
+    [IO.File]::Move((Resolve-Path -LiteralPath $hap).Path, $artifact, $true)
+    Write-Host "Unsigned Flutter Developer HAP: $artifact"
+    Write-Host "SHA256: $((Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash)"
+} finally {
+    Pop-Location
+    foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name]) }
+    if ($projected -and !$KeepWork) {
+        & $node "$PSScriptRoot/project.mjs" clean $target
+        if ($LASTEXITCODE) { throw 'Flutter work directory cleanup failed.' }
+    }
+}

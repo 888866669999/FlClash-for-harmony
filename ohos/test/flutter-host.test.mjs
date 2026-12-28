@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { compile } from './ets.mjs';
+
+const loadEntry = compile(new URL('../flutter/EntryAbility.ets', import.meta.url));
+const loadDocuments = compile(new URL('../flutter/Documents.ets', import.meta.url));
+
+function host(deviceType, { free = false, fault } = {}) {
+  const sent = [];
+  const channels = new Map();
+  const lifecycle = [];
+  const listener = new Set();
+  class FlutterAbility {
+    onWindowStageCreate() { lifecycle.push('create'); }
+    onWindowStageWillDestroy() { lifecycle.push('destroy'); }
+    configureFlutterEngine() { lifecycle.push('configure'); }
+    cleanUpFlutterEngine() { lifecycle.push('cleanup'); }
+  }
+  class MethodChannel {
+    constructor(messenger, name) { channels.set(name, this); }
+    setMethodCallHandler(handler) { this.handler = handler; }
+    invokeMethod(...args) { sent.push(args); }
+  }
+  const deviceInfo = { deviceType, DeviceTypes: { TYPE_2IN1: '2in1' }, sdkApiVersion: 26 };
+  const out = {};
+  loadEntry(out, id => ({
+    '@kit.BasicServicesKit': { deviceInfo },
+    '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
+    '@ohos/flutter_ohos': { FlutterAbility, MethodChannel },
+    './Documents': { Documents: class {} },
+  })[id]);
+  const app = new out.default();
+  const engine = { getDartExecutor: () => ({ getBinaryMessenger: () => ({}) }) };
+  const current = {
+    isInFreeWindowMode() {
+      if (fault === 'query') throw new Error('no query');
+      return free;
+    },
+    on(name, callback) {
+      if (fault === 'listen') throw new Error('no listener');
+      assert.equal(name, 'freeWindowModeChange');
+      listener.add(callback);
+    },
+    off(name, callback) {
+      assert.equal(name, 'freeWindowModeChange');
+      assert.ok(listener.delete(callback));
+    },
+  };
+  const stage = { getMainWindowSync() {
+    if (fault === 'window') throw new Error('no window');
+    return current;
+  } };
+  return {
+    create: () => app.onWindowStageCreate(stage),
+    destroy: () => app.onWindowStageWillDestroy(stage),
+    configure: () => app.configureFlutterEngine(engine),
+    cleanup: () => app.cleanUpFlutterEngine(engine),
+    toggle: value => { for (const callback of listener) callback(value); },
+    desktop() {
+      let value;
+      channels.get('org.flclash.harmony/platform').handler.onMethodCall(
+        { method: 'desktopLayout' }, { success: result => { value = result; } });
+      return value;
+    },
+    sent, lifecycle, listener, channels,
+  };
+}
+
+for (const type of ['phone', 'tablet', '2in1']) {
+  for (const free of [false, true]) {
+    test(`${type} free=${free} selects desktop independently of window size`, () => {
+      const app = host(type, { free });
+      app.create();
+      app.configure();
+      assert.equal(app.listener.size, 1);
+      assert.equal(app.desktop(), type === '2in1' || free);
+      assert.deepEqual(app.sent, []);
+      for (const mode of [free, !free, !free, free]) app.toggle(mode);
+      assert.deepEqual(app.sent, type === '2in1' ? [] : [
+        ['desktopLayoutChanged', !free], ['desktopLayoutChanged', free],
+      ]);
+      app.destroy();
+      app.cleanup();
+      assert.equal(app.listener.size, 0);
+      assert.deepEqual(app.lifecycle, ['create', 'configure', 'destroy', 'cleanup']);
+      for (const channel of app.channels.values()) assert.equal(channel.handler, null);
+    });
+  }
+}
+
+test('engine-first launch and recreation deliver changes only to the active subscriber', () => {
+  const app = host('tablet', { free: true });
+  app.configure();
+  assert.equal(app.desktop(), false);
+  app.create();
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
+  app.cleanup();
+  app.toggle(false);
+  app.configure();
+  app.toggle(true);
+  assert.equal(app.sent.length, 1);
+  assert.equal(app.desktop(), true);
+  app.toggle(false);
+  assert.deepEqual(app.sent.at(-1), ['desktopLayoutChanged', false]);
+});
+
+test('window failure preserves PC identity and keeps the Flutter lifecycle intact', () => {
+  for (const fault of ['window', 'listen', 'query']) {
+    for (const type of ['2in1', 'tablet']) {
+      const app = host(type, { free: true, fault });
+      app.create();
+      app.configure();
+      assert.equal(app.desktop(), type === '2in1' || fault === 'listen');
+      if (fault === 'query') {
+        app.toggle(true);
+        assert.equal(app.desktop(), true);
+      }
+      app.destroy();
+      assert.deepEqual(app.lifecycle, ['create', 'configure', 'destroy']);
+    }
+  }
+});
+
+function documents({ source = new Uint8Array(), size = source.length, local = true,
+  regular = true, select, save, fault } = {}) {
+  const uri = 'file://docs/fixture.yaml';
+  const events = [];
+  const written = [];
+  const chunks = [];
+  let position = 0;
+  class DocumentViewPicker {
+    select(options) {
+      assert.deepEqual([options.maxSelectNumber, options.selectMode], [1, 'file']);
+      events.push('select');
+      return select ? select() : [uri];
+    }
+    save(options) {
+      assert.deepEqual(options.newFileNames, ['fixture.yaml']);
+      events.push('save');
+      return save ? save() : [uri];
+    }
+  }
+  const picker = {
+    DocumentViewPicker, DocumentSelectOptions: class {}, DocumentSaveOptions: class {},
+    DocumentSelectMode: { FILE: 'file' },
+  };
+  const fileUri = { FileUri: class {
+    name = 'fixture.yaml';
+    isRemoteUri() { return !local; }
+  } };
+  const file = { fd: 19 };
+  const fileIo = {
+    OpenMode: { READ_ONLY: 0, WRITE_ONLY: 1, NOFOLLOW: 2, NONBLOCK: 4 },
+    open(path, flags) {
+      assert.equal(path, uri);
+      events.push(`open:${flags}`);
+      return file;
+    },
+    stat(fd) {
+      assert.equal(fd, file.fd);
+      return { size, isFile: () => regular };
+    },
+    read(fd, buffer) {
+      assert.equal(fd, file.fd);
+      chunks.push(buffer.byteLength);
+      const part = source.subarray(position, position + Math.min(97003, buffer.byteLength));
+      new Uint8Array(buffer).set(part);
+      position += part.length;
+      return part.length;
+    },
+    write(fd, buffer) {
+      assert.equal(fd, file.fd);
+      chunks.push(buffer.byteLength);
+      if (fault === 'write') return 0;
+      const part = Buffer.from(buffer).subarray(0, 113023);
+      written.push(part);
+      return part.length;
+    },
+    fsync(fd) {
+      assert.equal(fd, file.fd);
+      events.push('sync');
+      if (fault === 'sync') throw new Error('sync failed');
+    },
+    close(handle) {
+      assert.equal(handle, file);
+      events.push('close');
+    },
+  };
+  const out = {};
+  loadDocuments(out, id => id === '@kit.CoreFileKit' ? { fileIo, picker, fileUri } : {});
+  const docs = new out.Documents({});
+  const call = (method, args = {}) => new Promise(resolve => {
+    docs.onMethodCall({ method, argument: key => args[key] }, {
+      success: value => resolve({ value }), error: code => resolve({ code }),
+      notImplemented: () => resolve({ code: 'unsupported' }),
+    });
+  });
+  return { call, events, written, chunks, uri };
+}
+
+test('document picker handles short reads and writes without dropping or duplicating bytes', async () => {
+  const source = Uint8Array.from({ length: 600013 }, (_, i) => i % 251);
+  const reader = documents({ source });
+  const { value } = await reader.call('open');
+  assert.equal(value.get('name'), 'fixture.yaml');
+  assert.deepEqual(value.get('bytes'), source);
+  assert.deepEqual(reader.events, ['select', 'open:6', 'close']);
+  assert.equal(reader.chunks.at(-1), 1);
+  const writer = documents();
+  const result = await writer.call('save', { name: value.get('name'), bytes: value.get('bytes') });
+  assert.deepEqual(result, { value: writer.uri });
+  assert.deepEqual(writer.events, ['save', 'open:7', 'sync', 'close']);
+  assert.deepEqual(Buffer.concat(writer.written), Buffer.from(source));
+  for (const { chunks } of [reader, writer]) assert.equal(Math.max(...chunks), 256 * 1024);
+});
+
+test('picker cancellation releases the single request slot, without opening a file', async () => {
+  const waiting = Promise.withResolvers();
+  const docs = documents({ select: () => waiting.promise, save: () => [] });
+  const args = { name: 'fixture.yaml', bytes: new Uint8Array() };
+  const first = docs.call('open');
+  assert.deepEqual(await docs.call('save', args), { code: 'busy' });
+  waiting.resolve([]);
+  assert.deepEqual(await first, { value: null });
+  assert.deepEqual(await docs.call('save', args), { value: null });
+  assert.deepEqual(await docs.call('other'), { code: 'unsupported' });
+  assert.deepEqual(docs.events, ['select', 'save']);
+});
+
+test('invalid selections, file changes and oversize inputs fail without leaking a descriptor', async () => {
+  for (const options of [{ local: false }, { select: () => ['one', 'two'] }]) {
+    const docs = documents(options);
+    assert.deepEqual(await docs.call('open'), { code: 'document' });
+    assert.deepEqual(docs.events, ['select']);
+  }
+  for (const options of [{ size: 32 * 1024 * 1024 + 1 }, { regular: false }, { size: 1 },
+    { size: 0, source: new Uint8Array([1]) }]) {
+    const docs = documents(options);
+    assert.deepEqual(await docs.call('open'), { code: 'document' });
+    assert.deepEqual(docs.events, ['select', 'open:6', 'close']);
+  }
+});
+
+test('save refuses unsafe names and nonempty destinations, closes on write or flush failure', async () => {
+  const args = { name: 'fixture.yaml', bytes: new Uint8Array([9]) };
+  const docs = documents({ size: 2 });
+  for (const name of ['..', 'bad/name', 'bad\\name', 'bad\0name']) {
+    assert.deepEqual(await docs.call('save', { ...args, name }), { code: 'document' });
+  }
+  assert.deepEqual(docs.events, []);
+  assert.deepEqual(await docs.call('save', args), { code: 'document' });
+  assert.deepEqual(docs.written, []);
+  assert.deepEqual(docs.events, ['save', 'open:7', 'close']);
+  for (const fault of ['write', 'sync']) {
+    const destination = documents({ fault });
+    assert.deepEqual(await destination.call('save', args), { code: 'document' });
+    assert.equal(destination.events.at(-1), 'close');
+    assert.equal(destination.events.includes('sync'), fault === 'sync');
+  }
+});

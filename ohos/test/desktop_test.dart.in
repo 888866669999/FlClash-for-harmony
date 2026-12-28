@@ -1,0 +1,138 @@
+import 'dart:convert';
+
+import 'package:fl_clash/common/layout.dart';
+import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/app.dart';
+import 'package:fl_clash/providers/state.dart';
+import 'package:fl_clash/views/navigation.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/ohos_input.dart';
+import 'package:prism_ui/scroll_behavior.dart';
+import 'package:prism_ui/text_selection_controls.dart';
+import 'package:prism_ui/theme_data.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    debugDefaultTargetPlatformOverride = TargetPlatform.ohos;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      harmonyDesktop.value = false;
+    });
+  });
+
+  test('desktop and touch use upstream navigation at every window width', () {
+    final container = ProviderContainer(
+      overrides: [
+        navigationItemsStateProvider.overrideWithValue(
+          NavigationItemsState(
+            value: navigation.getItems(
+              openLogs: true,
+              hasProxies: true,
+              trafficStatistics: true,
+            ),
+          ),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    for (final width in [
+      320.0,
+      368.0,
+      599.0,
+      600.0,
+      601.0,
+      768.0,
+      840.0,
+      841.0,
+      1200.0,
+      1707.0,
+      320.0,
+    ]) {
+      container.read(viewSizeProvider.notifier).value = Size(width, 800);
+      for (final desktop in [false, true, false]) {
+        harmonyDesktop.value = desktop;
+        final mobile = width <= 600;
+        final mode = mobile
+            ? ViewMode.mobile
+            : width <= 840
+            ? ViewMode.laptop
+            : ViewMode.desktop;
+        expect(container.read(viewModeProvider), mode);
+        expect(container.read(isMobileViewProvider), mobile);
+        expect(canExpandSidebar(mode), width > 840);
+        final items = container.read(currentNavigationItemsStateProvider).value;
+        expect(items.map((item) => item.label), [
+          PageLabel.dashboard,
+          PageLabel.proxies,
+          PageLabel.profiles,
+          if (!mobile) ...[PageLabel.requests, PageLabel.logs, PageLabel.usage],
+          PageLabel.tools,
+        ]);
+      }
+    }
+  });
+
+  test('only a new dashboard takes its defaults from the input mode', () {
+    const custom = [
+      DashboardWidget.currentOutbound,
+      DashboardWidget.memoryInfo,
+      DashboardWidget.networkSpeed,
+    ];
+    for (final desktop in [true, false, true]) {
+      harmonyDesktop.value = desktop;
+      final fresh = Config.realFromJson(null);
+      final defaults = desktop
+          ? defaultDashboardWidgets
+          : androidDefaultDashboardWidgets;
+      expect(fresh.appSettingProps.dashboardWidgets, defaults);
+      expect(dashboardWidgetsFromJson(null), defaults);
+      final saved = fresh.copyWith(
+        appSettingProps: fresh.appSettingProps.copyWith(
+          dashboardWidgets: custom,
+        ),
+      );
+      harmonyDesktop.value = !desktop;
+      expect(fresh.appSettingProps.dashboardWidgets, defaults);
+      final json = jsonDecode(jsonEncode(saved)) as Map<String, Object?>;
+      final restored = Config.realFromJson(json);
+      expect(restored.appSettingProps.dashboardWidgets, custom);
+    }
+  });
+
+  test('standard proxy columns follow the available content width', () {
+    for (final desktop in [false, true]) {
+      harmonyDesktop.value = desktop;
+      expect(getProxiesColumns(368, ProxiesLayout.standard), 2);
+      expect(getProxiesColumns(700, ProxiesLayout.standard), 3);
+      expect(getProxiesColumns(1707 - 220, ProxiesLayout.standard), 6);
+    }
+  });
+
+  test('Prism follows input mode without changing the actual platform', () {
+    for (final desktop in [false, true, false]) {
+      harmonyDesktop.value = desktop;
+      final platform = defaultTargetPlatform;
+      expect(platform, TargetPlatform.ohos);
+      expect(isDesktopPlatform, desktop);
+      expect(isTouchPlatform(platform), !desktop);
+      expect(
+        ThemeData().tapTargetSize,
+        desktop ? TapTargetSize.shrinkWrap : TapTargetSize.padded,
+      );
+      expect(
+        textSelectionControlsFor(platform),
+        same(
+          textSelectionControlsFor(
+            desktop ? TargetPlatform.linux : TargetPlatform.android,
+          ),
+        ),
+      );
+    }
+  });
+}

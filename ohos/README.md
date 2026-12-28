@@ -1,9 +1,15 @@
 # FlClash 原生鸿蒙适配
 
-这是 HarmonyOS NEXT 原生 Stage 工程。界面和 VPN 扩展使用 ArkTS / ArkUI，扩展通过 C++ Node-API 桥调用上游 Rust Concord 核心。
-鸿蒙代码和上游客户端在同一仓库，沿用根目录的 [GPL-3.0](../LICENSE)。维护分支为 `harmony/next`。
+界面主线是[上游 Flutter 客户端 + 鸿蒙 Stage 宿主](flutter/README.md)，不再用 ArkUI 逐页重做 FlClash。鸿蒙代码集中在 `ohos/`，与上游客户端同仓，沿用根目录的 [GPL-3.0](../LICENSE)。维护分支为 `harmony/next`。
 
-## 当前开发版：原生首页、本地配置与诊断
+| 要验证的内容 | 构建入口 | 能力边界 |
+| --- | --- | --- |
+| 原版页面、代理组、本地文件、手机 / 平板 / 电脑与自由多窗 | [Flutter Developer](flutter/README.md) · `flutter/build.ps1` | 独立包 `org.flclash.harmony.flutterlab`，在 UI 进程运行 Concord；已构建两种架构，在三种模拟器验证。**没有 VPN 扩展**。 |
+| 原生 VPN 生命周期、套接字保护、限时本机隧道 | [原生诊断包](#构建未签名开发包) · `build-hap.ps1` | 保留已有 ArkUI 和 `VpnExtensionAbility`，通过 C++ Node-API 对接 Concord。下方 R1–R4 真机记录属于这条路径。 |
+
+电脑或系统自由多窗使用桌面交互；导航和代理列数保留[上游布局](../lib/common/layout.dart)的窗口宽度规则。小窗也可以显示底栏。两种构建不共享授权、配置或运行状态；都不是日常代理包。
+
+## 原生诊断包：本地配置与服务验证
 
 | 构建 | 同意声明后的入口 | 本轮验证范围 |
 | --- | --- | --- |
@@ -18,20 +24,22 @@
 
 [实施路线与验收条件](research/roadmap.md) · [鸿蒙 API 与开源对照](research/network-and-references.md) · [Flutter 迁移评估](research/flutter-migration.md) · [同步上游与回退](research/upstream-sync.md)
 
-R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 已验证限时服务的并发套接字保护、默认网络上报与本机连接逐次命中规则，尚未验证实际 DNS 解析或远端代理出站。R4 已在实验包中串联原生手选、选择回执、组状态、代理流量与切换后的实际连接，完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。Flutter 迁移只作为独立对照方案。
+R1 在已获 VPN 授权的 MatePad 上验证了限时本机隧道，尚未覆盖首次授权和撤权。R2 普通包支持[加密本地配置库](research/profile-storage.md)、切换与逐份恢复、受限检查和明文另存；实验包已在真机扩展内完成[合成配置回退](#r2-实验包配置回退)。个人草稿还不能交给扩展。R3 已验证限时服务的并发套接字保护、默认网络上报与本机连接逐次命中规则，尚未验证实际 DNS 解析或远端代理出站。R4 已在实验包中串联原生手选、选择回执、组状态、代理流量与切换后的实际连接，完成了现有页面的窗口适配，并用[只读预检](sync-check.mjs)、[历史树合并](research/upstream-sync.md#历史树合并演练)与[配方往返](research/upstream-sync.md#同一配方在两个核心版本间的往返)检查上游变化。完整客户端、发布包升级和数据回退仍待验收。共享前端的实现与待验项见[迁移说明](research/flutter-migration.md)。
 
 ## 接手基线
 
 | 组件 | 固定版本 | 复用范围 |
 | --- | --- | --- |
-| [FlClash](../README_zh_CN.md) | 0.9.7+2026110401 · [3bd22c49](https://github.com/concord-net/FlClash/commit/3bd22c49e67c1ae805a6278d102bd317435ad844) | 移动端行为、配置约定、文案和资源 |
+| [FlClash](../README_zh_CN.md) | 0.9.7+2026110401 · [3bd22c49](https://github.com/concord-net/FlClash/commit/3bd22c49e67c1ae805a6278d102bd317435ad844) | 共享入口、页面、导航、状态、配置、文案和资源 |
 | [Concord](../concord/bins/ohos/) | 75f4014f | 已有 OHOS 入口、C ABI、[协议 1](../concord/schema/api.json)和运行引擎 |
-| [prism_ui](../plugins/prism_ui/) | c661c804 | 原版 Flutter 依赖和视觉参照，不是 ArkUI 组件库 |
+| [prism_ui](../plugins/prism_ui/) | c661c804 | 共享控件、手势、材质和动效，构建副本补 OHOS 输入分支 |
 
 [原版控制器](../lib/core/controller.dart)只有 Android 库与桌面服务两条路径。鸿蒙不走 JNI、桌面 Helper 或 Android 兼容层。
 新代码在本目录，不改上面两个子模块。上游升级时先核对 gitlink、协议和导出符号，再重跑构建与行为测试。
 
 ## 构建未签名开发包
+
+本节及以下 R1–R4 记录针对原生诊断包。构建原版界面请转到 [Flutter Developer](flutter/README.md)。
 
 实测环境为 Windows x64、PowerShell 7、MSVC、Git for Windows（含 Perl）、rustup 和华为
 [Command Line Tools](https://developer.huawei.com/consumer/cn/download/command-line-tools-for-hmos) 26.0.1.450。
@@ -510,9 +518,8 @@ cargo +1.100.0 test --locked --manifest-path ohos/profile/Cargo.toml --target-di
 6. 真机验收：授权拒绝、撤权、连续启停、切网、UI 退出重连、进程复用、无效配置回滚。用实际流量核对 IPv4/IPv6、DNS、
    代理与直连路径、应用自身无回环；停止后路由恢复、FD 无累积。仅有系统 VPN 图标或握手成功都不算通过。
 
-### 3. 移动端功能对齐
+### 3. 共享客户端与原生服务对接
 
-按[首页](../lib/views/dashboard/dashboard.dart)和[导航](../lib/providers/state/navigation.dart)继续补齐运行状态、速度、模式和工具；本地配置选择已接入，尚非启用操作；
-再接订阅更新、[代理组选择、测速与回滚](../lib/providers/actions/proxies.dart)、连接、日志和设置。
-随后评估扫码与深链、覆写、编辑器、备份恢复的兼容范围。发布前另验 Release 构建、签名、商店权限、真机性能及
-[GPL-3.0](../LICENSE) 与所用依赖的分发要求。
+直接使用上游[首页](../lib/views/dashboard/dashboard.dart)、[导航](../lib/providers/state/navigation.dart)与[代理操作](../lib/providers/actions/proxies.dart)。下一步在 `CoreBackend` 边界把运行核心交给扩展，用同一套 API 取回状态和回执，禁止 UI 与扩展同时持有运行核心。启动、断开、模式、连接、流量、测速与日志都要用实际服务核对。
+
+订阅更新、扫码、深链、覆写、编辑器和备份恢复按原版操作逐项验收。发布前另验 Release 构建、签名、商店权限、真机性能及 [GPL-3.0](../LICENSE) 与所用依赖的分发要求。

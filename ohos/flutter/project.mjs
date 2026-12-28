@@ -1,0 +1,335 @@
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const memoryCard = 'lib/views/dashboard/widgets/memory_info.dart';
+const platform = "const MethodChannel('org.flclash.harmony/platform')";
+const windowImport = ["import 'package:fl_clash/common/common.dart';",
+  "import 'package:fl_clash/common/common.dart';\nimport 'package:fl_clash/common/ohos_window.dart';"];
+const inputImport = ["import 'package:flutter/widgets.dart';",
+  "import 'package:flutter/widgets.dart';\nimport 'package:prism_ui/ohos_input.dart';"];
+const desktopCase = ['final desktop = switch (defaultTargetPlatform) {',
+  'final desktop = switch (defaultTargetPlatform) {\n      TargetPlatform.ohos => harmonyDesktop.value,'];
+
+// Each edit has an upstream anchor and a required match count. Never patch the checkout.
+export const edits = {
+  'pubspec.yaml': [
+    ['build_assets: true', 'build_assets: false', 2],
+    ['  user_defines:', `  user_defines:
+    sqlite3:
+      source: system
+      name: flclash_sqlite3`],
+  ],
+  'plugins/prism_ui/lib/scroll_behavior.dart': [
+    inputImport,
+    ['switch (platform) {', 'switch (platform) {\n  TargetPlatform.ohos => !harmonyDesktop.value,'],
+    ['TargetPlatform.android =>', `TargetPlatform.ohos when harmonyDesktop.value => child,
+      TargetPlatform.ohos || TargetPlatform.android =>`],
+  ],
+  'plugins/prism_ui/lib/text_selection_controls.dart': [
+    inputImport,
+    ['switch (defaultTargetPlatform) {', 'switch (defaultTargetPlatform) {\n  TargetPlatform.ohos => harmonyDesktop.value,'],
+    ['switch (platform) {', `switch (platform) {
+      TargetPlatform.ohos => harmonyDesktop.value ? _pointerTextSelectionControls : _touchTextSelectionControls,`],
+  ],
+  'plugins/prism_ui/lib/theme_data.dart': [
+    inputImport, desktopCase,
+    ['TargetPlatform.android ||', 'TargetPlatform.ohos || TargetPlatform.android ||'],
+  ],
+  'plugins/prism_ui/lib/tooltip.dart': [inputImport, desktopCase],
+  'plugins/prism_ui/lib/drag_back.dart': [
+    inputImport,
+    ['TargetPlatform.linux ||', `TargetPlatform.ohos when harmonyDesktop.value => computePanSlop(kind, settings),
+      TargetPlatform.linux ||`],
+  ],
+  'plugins/prism_ui/lib/side_sheet.dart': [
+    ['case TargetPlatform.android:', 'case TargetPlatform.ohos:\n      case TargetPlatform.android:'],
+  ],
+  'lib/main.dart': [
+    ["import 'common/preferences_store.dart';", "import 'common/preferences_store.dart';\nimport 'common/ohos_picker.dart';\nimport 'common/ohos_window.dart';"],
+    ['      WidgetsFlutterBinding.ensureInitialized();',
+      '      WidgetsFlutterBinding.ensureInitialized();\n      if (Platform.isOhos) registerHarmonyPicker();'],
+    ['if (Platform.isWindows || Platform.isLinux)', 'if (Platform.isOhos || Platform.isWindows || Platform.isLinux)'],
+    ['await RustLib.init();', 'if (Platform.isOhos) {\n          await harmonyWindow.initialize();\n        } else {\n          await RustLib.init();\n        }'],
+    ['defaultTargetPlatform == TargetPlatform.android ||',
+      'defaultTargetPlatform == TargetPlatform.ohos ||\n      defaultTargetPlatform == TargetPlatform.android ||'],
+  ],
+  'lib/common/system.dart': [
+    ['bool get isAndroid =>', 'bool get isOhos => Platform.isOhos;\n\n  bool get isAndroid =>'],
+    ['    return native.osMajorVersion();', `    if (isOhos) {
+      final version = await ${platform}.invokeMethod<int>('sdkApiVersion');
+      if (version == null) throw StateError('Missing HarmonyOS API version');
+      return version;
+    }
+    return native.osMajorVersion();`],
+    ['if (system.isAndroid) {', 'if (system.isAndroid || isOhos) {'],
+  ],
+  'lib/common/picker.dart': [
+    ['if (!system.isAndroid && uri != null', 'if (!system.isAndroid && !system.isOhos && uri != null'],
+  ],
+  'lib/common/path.dart': [['      getDownloadsDirectory;', '      Platform.isOhos ? () async => null : getDownloadsDirectory;']],
+  'lib/enum/enum.dart': [
+    ['  Android;', '  Android,\n  HarmonyOS;'],
+    ['    } else if (system.isAndroid) {', `    } else if (Platform.isOhos) {
+      return SupportPlatform.HarmonyOS;
+    } else if (system.isAndroid) {`],
+    ['vpnButton(platforms: [SupportPlatform.Android])',
+      'vpnButton(platforms: [SupportPlatform.Android, SupportPlatform.HarmonyOS])'],
+  ],
+  'lib/models/config.dart': [
+    ['final List<DashboardWidget> platformDefaultDashboardWidgets = system.isAndroid',
+      'List<DashboardWidget> get platformDefaultDashboardWidgets => !isDesktopPlatform'],
+  ],
+  'lib/application.dart': [
+    ['  final platformApp = isDesktop', `  if (Platform.isOhos) {
+    return AppEnvManager(
+      child: LocaleManager(
+        child: ThemeManager(child: AppStateManager(child: CoreManager(child: child))),
+      ),
+    );
+  }
+  final platformApp = isDesktop`],
+    ['      _autoUpdateProfilesTask();\n      _initLink();', `      if (!Platform.isOhos) {
+        _autoUpdateProfilesTask();
+        _initLink();
+      }`],
+  ],
+  [memoryCard]: [
+    ['widget.coreInProcess ?? system.isAndroid;', 'widget.coreInProcess ?? (system.isAndroid || system.isOhos);'],
+  ],
+  'lib/manager/theme_manager.dart': [
+    windowImport,
+    ['  final inputs = (', '  final inputs = (\n    desktop: ref.watch(harmonyDesktopProvider),'],
+    ['if (!system.isAndroid)', 'if (!system.isAndroid && !system.isOhos)'],
+  ],
+  'lib/providers/actions/system.dart': [
+    ['      await app?.moveTaskToBack();', `      if (Platform.isOhos) {
+        await ${platform}.invokeMethod<void>('background');
+        return;
+      }
+      await app?.moveTaskToBack();`],
+  ],
+  'lib/bootstrap.dart': [
+    ['    unawaited(_container.read(updateActionProvider.notifier).checkUpdate());',
+      '    if (!Platform.isOhos) unawaited(_container.read(updateActionProvider.notifier).checkUpdate());'],
+    ['    if (!_bootDecision.isDegraded) {\n      unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());',
+      '    if (!Platform.isOhos && !_bootDecision.isDegraded) {\n      unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());'],
+    ['    unawaited(_container.read(locationPermissionsProvider.notifier).refresh());',
+      '    if (!Platform.isOhos) unawaited(_container.read(locationPermissionsProvider.notifier).refresh());'],
+  ],
+  'lib/providers/config.dart': [
+    ["import 'package:fl_clash/models/models.dart';",
+      "import 'package:fl_clash/models/models.dart';\nimport 'package:fl_clash/ui/ui.dart' show BannerLevel;"],
+    ['    return const VpnProps();\n  }', `    return const VpnProps(enable: false);
+  }
+
+  @override
+  set value(VpnProps next) {
+    if (next.enable) {
+      dialogs.showBanner(currentAppLocalizations.vpnServiceStartFailed, level: BannerLevel.error);
+    }
+    super.value = next.copyWith(enable: false);
+  }`],
+    ['config.vpnProps', 'config.vpnProps.copyWith(enable: false)', 2],
+  ],
+  'lib/providers/actions/setup.dart': [
+    ['final autoRun = ref.read(appSettingProvider).autoRun;', 'final autoRun = !Platform.isOhos && ref.read(appSettingProvider).autoRun;'],
+    ['  Future<bool> setRunning(bool running, {bool initialize = false}) {', `  Future<bool> setRunning(bool running, {bool initialize = false}) {
+    if (Platform.isOhos && running) {
+      dialogs.showBanner(currentAppLocalizations.vpnServiceStartFailed, level: BannerLevel.error);
+      return Future.value(false);
+    }`],
+  ],
+  'lib/core/controller.dart': [
+    ["import 'dart:io';", "import 'dart:io';\nimport 'ohos_backend.dart';"],
+    ['system.isAndroid ? coreLib! : coreService!', 'Platform.isOhos ? HarmonyBackend() : system.isAndroid ? coreLib! : coreService!'],
+  ],
+};
+
+export function adapt(path, source) {
+  for (const [before, after, count = 1] of edits[path] ?? []) {
+    const matches = source.split(before);
+    if (matches.length !== count + 1) {
+      throw new Error(`${path}: expected ${count} occurrences of ${before}, found ${matches.length - 1}`);
+    }
+    source = matches.join(after);
+  }
+  return source;
+}
+
+function read(path) {
+  return readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
+}
+
+export function checkInputs() {
+  for (const file of Object.keys(edits)) adapt(file, read(file));
+  const lock = read('pubspec.lock');
+  for (const [name, version] of [['sqlite3', '3.9.3'], ['material_ui', '1.12.0'], ['cupertino_ui', '1.1.7'],
+    ['file_picker', '13.5.0'], ['file_picker_platform_interface', '4.4.0']]) {
+    const entry = lock.split(`\n  ${name}:\n`)[1]?.split(/\n  \w/)[0];
+    if (!entry?.includes(`version: "${version}"`)) throw new Error(`Review ${name} compatibility for CPF`);
+  }
+}
+
+export function checkResolution(resolved) {
+  const expected = read('pubspec.lock')
+    .replace(/^  cupertino_ui:\n(?:    .*\n)+/m, '')
+    .replace(/^  material_ui:\n(?:    .*\n)+/m, `  material_ui:
+    dependency: "direct overridden"
+    description:
+      path: cpf_material
+      relative: true
+    source: path
+    version: "1.12.0+cpf"
+`);
+  if (resolved.replaceAll('\r\n', '\n') !== expected) {
+    throw new Error('Unexpected CPF dependency change. Compare the projected pubspec.lock with upstream.');
+  }
+}
+
+export function checkFrontend(out) {
+  function compare(path) {
+    const expected = path.replaceAll('\\', '/') === memoryCard
+      ? Buffer.from(adapt(memoryCard, read(memoryCard)))
+      : readFileSync(join(root, path));
+    if (!expected.equals(readFileSync(join(out, path)))) {
+      throw new Error(`Frontend differs from upstream: ${path}`);
+    }
+  }
+  for (const path of ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart']) {
+    compare(path);
+  }
+  for (const dir of ['views', 'pages', 'widgets', 'ui', 'features']) {
+    const path = join('lib', dir);
+    const source = join(root, path);
+    const target = join(out, path);
+    const files = readdirSync(source, { recursive: true });
+    if (files.length !== readdirSync(target, { recursive: true }).length) {
+      throw new Error(`Unexpected file count in ${path}`);
+    }
+    for (const file of files) {
+      if (lstatSync(join(source, file)).isFile()) compare(join(path, file));
+    }
+  }
+}
+
+function write(path, content) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+
+const scratch = ['.dart_tool', 'arb', 'assets', 'build', 'concord', 'cpf_material', 'lib', 'ohos', 'plugins',
+  'shaders', 'l10n.yaml', 'lint.json', 'pubspec_overrides.yaml', 'pubspec.lock', 'pubspec.yaml', '.flutter-plugins-dependencies'];
+
+function clean(out) {
+  for (const name of scratch) {
+    const path = join(out, name);
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ||
+        (existsSync(path) && realpathSync(path) !== path)) throw new Error(`Unexpected redirect: ${path}`);
+    rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+function project(out) {
+  checkInputs();
+  clean(out);
+  function copy(path) {
+    cpSync(join(root, path), join(out, path), { recursive: true });
+  }
+  for (const path of ['lib', 'assets', 'arb', 'shaders', 'pubspec.lock', 'l10n.yaml',
+    'concord/assets/ca-certificates.crt']) copy(path);
+  for (const plugin of ['native', 'prism_ui', 'setup', 'setup/setup_hooks', 'dynamic_color', 'code_forge']) {
+    const dir = `plugins/${plugin}`;
+    copy(`${dir}/pubspec.yaml`);
+    for (const item of ['lib', 'hook', 'shaders', 'LICENSE', 'NOTICE']) {
+      const path = `${dir}/${item}`;
+      if (existsSync(join(root, path))) copy(path);
+    }
+  }
+  for (const path of Object.keys(edits)) write(join(out, path), adapt(path, read(path)));
+  write(join(out, 'plugins/prism_ui/lib/ohos_input.dart'), read('ohos/flutter/ohos_input.dart'));
+  write(join(out, 'lib/common/ohos_input.dart'), "export 'package:prism_ui/ohos_input.dart';\n");
+  for (const name of ['ohos_picker', 'ohos_window']) {
+    write(join(out, `lib/common/${name}.dart`), read(`ohos/flutter/${name}.dart`));
+  }
+  write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
+  write(join(out, 'lib/core/ohos_backend.dart'), read('ohos/flutter/ohos_backend.dart'));
+  write(join(out, 'cpf_material/lib/material_ui.dart'), "export 'package:flutter/material.dart';\n");
+  write(join(out, 'cpf_material/pubspec.yaml'), `name: material_ui
+publish_to: none
+version: 1.12.0+cpf
+environment:
+  sdk: ^3.14.0
+dependencies:
+  flutter:
+    sdk: flutter
+`);
+  write(join(out, 'pubspec_overrides.yaml'), 'dependency_overrides:\n  material_ui:\n    path: cpf_material\n');
+}
+
+function host(out, target) {
+  checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'));
+  checkFrontend(out);
+  const dir = join(out, 'ohos');
+  const assets = join(out, 'build/ohos/flutter_assets');
+  const manifest = JSON.parse(readFileSync(join(assets, 'NativeAssetsManifest.json'), 'utf8'));
+  const key = `ohos_${target}`;
+  const sqlite = manifest['native-assets'][key]?.['package:sqlite3/src/ffi/libsqlite3.g.dart'];
+  if (JSON.stringify(sqlite) !== '["system","libflclash_sqlite3.so"]') throw new Error(`Invalid ${key} SQLite mapping`);
+  const main = 'entry/src/main';
+  if (existsSync(dir)) throw new Error('Generate a fresh Flutter projection before staging the host');
+  function copy(from, to = from) {
+    cpSync(join(root, from), join(dir, to), { recursive: true });
+  }
+  for (const path of ['build-profile.json5', 'hvigorfile.ts', 'hvigor/hvigor-config.json5',
+    'oh-package.json5', 'entry/build-profile.json5', 'AppScope/resources/base/profile/configuration.json',
+    `${main}/resources/base/profile/main_pages.json`, `${main}/resources/base/element/color.json`,
+    `${main}/resources/dark/element/color.json`]) copy(`ohos/${path}`, path);
+  copy('ohos/flutter/EntryAbility.ets', `${main}/ets/entryability/EntryAbility.ets`);
+  copy('ohos/flutter/Documents.ets', `${main}/ets/entryability/Documents.ets`);
+  copy('ohos/flutter/Index.ets', `${main}/ets/pages/Index.ets`);
+  copy('android/app/src/main/ic_launcher-playstore.png', 'AppScope/resources/base/media/app_icon.png');
+  copy('assets/images/icon.png', `${main}/resources/base/media/glyph.png`);
+  const bundle = JSON.parse(read('ohos/AppScope/app.json5'));
+  bundle.app.bundleName = 'org.flclash.harmony.flutterlab';
+  const module = JSON.parse(read(`ohos/${main}/module.json5`));
+  delete module.module.extensionAbilities;
+  module.module.requestPermissions.push({
+    name: 'ohos.permission.READ_PASTEBOARD', reason: '$string:paste_reason',
+    usedScene: { abilities: ['EntryAbility'], when: 'inuse' },
+  });
+  for (const [locale, value] of Object.entries({
+    base: 'Read the clipboard when you paste text or import a profile from it.',
+    zh_CN: '在你粘贴文本或从剪贴板导入配置时读取剪贴板。',
+    zh_TW: '在你貼上文字或從剪貼簿匯入設定時讀取剪貼簿。',
+  })) {
+    write(join(dir, `${main}/resources/${locale}/element/string.json`),
+      JSON.stringify({ string: [{ name: 'paste_reason', value }] }));
+  }
+  write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
+  write(join(dir, `${main}/module.json5`), JSON.stringify(module));
+  write(join(dir, 'AppScope/resources/base/element/string.json'),
+    JSON.stringify({ string: [{ name: 'app_name', value: 'FlClash Flutter Dev' }] }));
+  write(join(dir, 'entry/hvigorfile.ts'), `import { hapTasks } from '@ohos/hvigor-ohos-plugin';
+export default { system: hapTasks, plugins: [] };
+`);
+  write(join(dir, 'entry/oh-package.json5'), JSON.stringify({ name: 'entry', version: '1.0.0',
+    dependencies: { '@ohos/flutter_ohos': 'file:../flutter.har' } }));
+  cpSync(assets, join(dir, main, 'resources/rawfile/flutter_assets'), { recursive: true });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [, , step, target] = process.argv;
+  if (!['x64', 'arm64'].includes(target)) throw new Error('Expected x64 or arm64');
+  let out = realpathSync(root);
+  for (const name of ['build', 'ohos-flutter', target]) {
+    out = join(out, name);
+    if (lstatSync(out, { throwIfNoEntry: false })?.isSymbolicLink() ||
+        (existsSync(out) && realpathSync(out) !== out)) throw new Error(`Unexpected redirect: ${out}`);
+  }
+  if (step === 'project') project(out);
+  else if (step === 'host') host(out, target);
+  else if (step === 'clean') clean(out);
+  else throw new Error('Expected project, host or clean');
+}

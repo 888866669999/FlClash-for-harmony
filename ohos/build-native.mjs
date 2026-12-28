@@ -18,6 +18,7 @@ const labSources = lab ? ['ohos/native/service_stream.cpp', 'ohos/native/control
 const library = 'libconcord.so';
 const bridge = 'libflclash_bridge.so';
 const exportsNeeded = [
+  'concord_open', 'concord_init_dart_api',
   'concord_start', 'concord_set_platform_host', 'concord_open_callback', 'concord_send',
   'concord_close', 'concord_adopt_fd', 'concord_listen', 'concord_listen_stop',
 ];
@@ -137,11 +138,6 @@ function build() {
     'build', '--locked', '--target', target,
     '--target-dir', targetDir, '-p', 'concord-ohos'], { cwd: core, env, stdio: 'inherit' });
 
-  const profileDir = join(root, 'build', 'ohos', 'profile');
-  execFileSync('cargo.exe', ['+' + rust, 'build', '--release', '--locked', '--target', target,
-    '--target-dir', profileDir, ...(lab ? ['--features', 'apply-lab'] : [])],
-    { cwd: join(root, 'ohos/profile'), env, stdio: 'inherit' });
-  const profile = join(profileDir, target, 'release', 'libflclash_profile.a');
   const raw = join(targetDir, target, 'debug', 'libconcord_ohos.so');
   mkdirSync(out, { recursive: true });
   const staged = join(out, library + '.' + process.pid);
@@ -149,6 +145,15 @@ function build() {
   try {
     execFileSync(strip, ['--strip-unneeded', '-o', staged, raw], { stdio: 'inherit' });
     checkElf(readelf, staged, library, ['libhilog_ndk.z.so'], { exports: exportsNeeded });
+    if (process.env.FLCLASH_CONCORD_ONLY === '1') {
+      renameSync(staged, join(out, library));
+      return;
+    }
+    const profileDir = join(root, 'build', 'ohos', 'profile');
+    execFileSync('cargo.exe', ['+' + rust, 'build', '--release', '--locked', '--target', target,
+      '--target-dir', profileDir, ...(lab ? ['--features', 'apply-lab'] : [])],
+      { cwd: join(root, 'ohos/profile'), env, stdio: 'inherit' });
+    const profile = join(profileDir, target, 'release', 'libflclash_profile.a');
     execFileSync(clang, [...flags, ...nativeMaps, '-D__MUSL__', '-DFLCLASH_VERSION="' + version + '"',
       '-DFLCLASH_SERVICE_LAB=' + Number(lab), ...labSources, '-std=c++17', '-fexceptions', '-fvisibility=hidden', '-Wall', '-Wextra', '-Werror',
       '-fPIC', '-shared', '-Wl,-z,defs', '-Wl,-soname,' + bridge, '-Wl,--strip-all',
