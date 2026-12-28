@@ -77,7 +77,7 @@ test('only the isolated ARM64 check adds a manual command and the system extensi
   assert.match(files['lib/providers/actions/setup.dart'], /_setupScheduler.run/);
   assert.match(files['lib/providers/actions/setup.dart'], /!system.isOhos &&/);
   assert.doesNotMatch(files['lib/core/system_check.dart'], /new HarmonyBackend|HarmonyBackend\(|api.init\(/);
-  assert.match(files['lib/core/system_check.dart'], /await port.authorize\(\);\s+_require\(valid\(\)\);/);
+  assert.match(files['lib/core/system_check.dart'], /await port.authorize\(current\);\s+_require\(current\(\)\);/);
   assert.throws(() => prepareDevice(n => n.endsWith('/common.dart') ? '' : read(n), () => {}, adapt));
   deviceHost((from, to) => { files[to] = read(from); }, () => {}, deps);
   assert.deepEqual(Object.keys(deps), ['libflclash_vpn.so']);
@@ -109,6 +109,24 @@ test('diagnostics distinguish a missing request from a busy endpoint before open
     assert.deepEqual(x.stages, [[0, 'FlClashVpn', 'extension.created'], [0, 'FlClashVpn', stage]]);
     assert(!x.events.includes('create'));
   }
+});
+
+test('liveness belongs to one request and never consumes or duplicates the offered descriptor', async () => {
+  const x = setup();
+  await x.send('alive', -1, second);
+  await x.send('alive', 12);
+  await x.send('alive');
+  assert.deepEqual(x.replies, [['refused', -1], ['refused', -1], [id + ':alive', -1]]);
+  assert.deepEqual(x.events, ['listen']);
+  await x.send('open');
+  await x.send('alive');
+  assert.deepEqual(x.replies.at(-1), ['refused', -1]);
+  await x.send('take');
+  await x.send('alive');
+  await x.send('take');
+  assert.deepEqual(x.replies.slice(-2), [[id + ':alive', -1], ['refused', -1]]);
+  await x.send('drop');
+  assert.equal(x.timers.size, 0);
 });
 
 test('no permission, route, or descriptor is implied by a ready endpoint', async () => {
@@ -219,8 +237,8 @@ test('protection rejection and failed destroy cannot produce a success receipt',
   assert(!x.replies.some(([msg]) => msg.endsWith(':protected')));
 });
 
-function host(canUse = true) {
-  const callbacks = [], removed = [], launches = [], ids = [id, second];
+function host(canUse = true, start = async () => {}) {
+  const callbacks = [], removed = [], launches = [], results = [], ids = [id, second];
   const api = {};
   const deps = {
     './SharedEntry': { default: class {
@@ -233,7 +251,7 @@ function host(canUse = true) {
       createVpnObserver: () => ({
         onAuthorizationResult: cb => callbacks.push(cb), offAuthorizationResult: cb => removed.push(cb),
       }),
-      startVpnExtensionAbility: async want => { launches.push(want); },
+      startVpnExtensionAbility: async want => { launches.push(want); await start(want); },
     } },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
   };
@@ -241,8 +259,12 @@ function host(canUse = true) {
   const instance = new api.default();
   const invoke = (method, request) => new Promise((resolve, reject) => instance.onMethodCall({
     method, argument: name => name === 'id' ? request : undefined,
-  }, { success: resolve, error: code => reject(new Error(code)), notImplemented: () => reject(new Error('unsupported')) }));
-  return {invoke, instance, callbacks, removed, launches};
+  }, {
+    success(value) { results.push([method, request, 'ok']); resolve(value); },
+    error(code) { results.push([method, request, code]); reject(new Error(code)); },
+    notImplemented: () => reject(new Error('unsupported')),
+  }));
+  return {invoke, instance, callbacks, removed, launches, results};
 }
 
 test('authorization is explicit, scoped and released across repeated starts', async () => {
@@ -265,6 +287,56 @@ test('authorization is explicit, scoped and released across repeated starts', as
   h.instance.onDestroy();
   assert.equal(h.removed[1], h.callbacks[1]);
   await assert.rejects(h.invoke('vpn.denied', second));
+});
+
+for (const action of ['deny', 'finish', 'destroy']) {
+  test(action + ' resolves a pending launch once and ignores its late return during the next request', async () => {
+    const pending = [];
+    const h = host(true, () => new Promise(resolve => pending.push(resolve)));
+    await h.invoke('vpn.prepare');
+    const failed = assert.rejects(h.invoke('vpn.launch', id), /launch/);
+    if (action === 'deny') h.callbacks[0](false);
+    else if (action === 'destroy') h.instance.onDestroy();
+    else await h.invoke('vpn.finish', id);
+    await flush();
+    const launches = () => h.results.filter(([method]) => method === 'vpn.launch');
+    assert.deepEqual(launches(), [['vpn.launch', id, 'launch']]);
+    await failed;
+    if (action === 'deny') {
+      h.callbacks[0](true);
+      assert.equal(await h.invoke('vpn.denied', id), true);
+      await h.invoke('vpn.finish', id);
+    }
+    assert.deepEqual(h.removed, [h.callbacks[0]]);
+    if (action === 'destroy') {
+      pending[0]();
+      await flush();
+      assert.equal(launches().length, 1);
+      return;
+    }
+    await h.invoke('vpn.prepare');
+    const next = h.invoke('vpn.launch', second);
+    h.callbacks[1](true);
+    h.callbacks[0](false);
+    pending[0]();
+    await flush();
+    assert.equal(launches().length, 1);
+    pending[1]();
+    await next;
+    assert.deepEqual(launches()[1], ['vpn.launch', second, 'ok']);
+    assert.equal(await h.invoke('vpn.denied', second), false);
+    await h.invoke('vpn.finish', second);
+  });
+}
+
+test('an authorization grant cannot replace a failed system launch', async () => {
+  const h = host(true, async () => { throw new Error('start failed'); });
+  await h.invoke('vpn.prepare');
+  const failed = assert.rejects(h.invoke('vpn.launch', id), /launch/);
+  h.callbacks[0](true);
+  await failed;
+  await h.invoke('vpn.finish', id);
+  assert.deepEqual(h.removed, [h.callbacks[0]]);
 });
 
 test('unsupported devices do not launch an extension', async () => {

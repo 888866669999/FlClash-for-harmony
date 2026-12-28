@@ -38,6 +38,7 @@ typedef InheritedTunnel = ({
 });
 
 abstract interface class TunnelPort {
+  Future<void> ensureCurrent();
   Future<InheritedTunnel> acquire();
   Future<void> verify();
   Future<void> release();
@@ -101,6 +102,8 @@ final class HarmonyTunnel {
     _check();
     await _state(EngineState.configured);
     _check();
+    await _port.ensureCurrent().timeout(_timeout);
+    _check();
     _engineRequested = true;
     try {
       await _activate();
@@ -132,6 +135,8 @@ final class HarmonyTunnel {
     await _port.verify().timeout(_timeout);
     _check();
     await _state(EngineState.running);
+    _check();
+    await _port.ensureCurrent().timeout(_timeout);
     _check();
   }
 

@@ -16,6 +16,7 @@ class _Device {
   final resume = Completer<void>();
   String? hold;
   bool denied = false;
+  bool valid = true;
   bool denyAfterReady = false;
   late final port = VpnPort(
     _path,
@@ -34,6 +35,11 @@ class _Device {
     if (call.method == 'vpn.prepare') return [_path, _id, '/test/cache'];
     expect(call.arguments, {'id': _id});
     steps.add(call.method);
+    if (hold == call.method) {
+      hold = null;
+      entered.complete();
+      await resume.future;
+    }
     if (failures.contains(call.method)) throw PlatformException(code: 'fail');
     if (call.method == 'vpn.denied') return denied;
     expect(call.method, isIn(['vpn.launch', 'vpn.finish']));
@@ -66,7 +72,7 @@ class _Device {
 
   Future<void> open() async {
     expect(await port.listen(), 17777);
-    await port.authorize();
+    await port.authorize(() => valid);
   }
 }
 
@@ -86,7 +92,7 @@ void main() {
     () async {
       final port = await VpnPort.prepare((_) async {});
       expect((port.path, port.id, port.cache), (_path, _id, '/test/cache'));
-      await expectLater(port.authorize(), throwsStateError);
+      await expectLater(port.authorize(() => true), throwsStateError);
       await expectLater(port.acquire(), throwsStateError);
       await expectLater(port.verify(), throwsStateError);
       await port.release();
@@ -98,7 +104,7 @@ void main() {
     'the device checks route, protection and traffic before confirmed cleanup',
     () async {
       await d.open();
-      await expectLater(d.port.authorize(), throwsStateError);
+      await expectLater(d.port.authorize(() => d.valid), throwsStateError);
       final tun = await d.port.acquire();
       expect(tun.handle, 23);
       expect(tun.address, ['192.0.2.1/30']);
@@ -108,19 +114,19 @@ void main() {
       await d.port.verify();
       await Future.wait([d.port.release(), d.port.release()]);
       await expectLater(d.port.verify(), throwsStateError);
-      expect(d.steps, [
+      expect(d.steps.where((step) => step != 'vpn.denied'), [
         'prepare',
         'vpn.launch',
-        'vpn.denied',
         'ready',
-        'vpn.denied',
         'open',
         'issued',
         'take',
+        'alive',
         'adopt',
         'route',
         'protect',
         'before',
+        'alive',
         'traffic',
         'after',
         'detach',
@@ -132,6 +138,87 @@ void main() {
     },
   );
 
+  for (final entry in const {
+    'ready': 'open',
+    'open': 'issued',
+    'issued': 'take',
+    'take': 'adopt',
+    'alive': 'adopt',
+    'route': 'protect',
+    'protect': 'traffic',
+  }.entries) {
+    for (final deny in [true, false]) {
+      test(
+        'invalidation during ${entry.key} prevents ${entry.value} (denied: $deny)',
+        () async {
+          d.hold = entry.key;
+          Future<void> activate() async {
+            await d.open();
+            await d.port.acquire();
+            await d.port.verify();
+          }
+
+          final rejected = expectLater(activate(), throwsStateError);
+          await d.entered.future;
+          d.denied = deny;
+          d.valid = deny;
+          d.resume.complete();
+          await rejected;
+          await d.port.release();
+          expect(d.steps, isNot(contains(entry.value)));
+          expect(
+            d.steps,
+            containsAllInOrder(['drop', 'closed', 'reset', 'vpn.finish']),
+          );
+        },
+      );
+    }
+  }
+
+  for (final held in ['vpn.launch', 'vpn.denied', 'ready']) {
+    test(
+      'late $held after cancellation cannot reopen the private endpoint',
+      () async {
+        d.hold = held;
+        await d.port.listen();
+        final failure = expectLater(
+          d.port.authorize(() => d.valid),
+          throwsStateError,
+        );
+        await d.entered.future;
+        await d.port.release();
+        d.resume.complete();
+        await failure;
+        await expectLater(d.port.acquire(), throwsStateError);
+        expect(d.steps.where((s) => s == 'vpn.finish'), hasLength(1));
+        expect(d.steps.last, 'vpn.finish');
+        expect(d.steps, isNot(contains('open')));
+      },
+    );
+  }
+
+  testWidgets(
+    'timed out permission is terminal even if the system returns later',
+    (tester) async {
+      d.hold = 'vpn.launch';
+      await d.port.listen();
+      final failed = expectLater(
+        d.port.authorize(() => d.valid),
+        throwsA(isA<TimeoutException>()),
+      );
+      await tester.pump();
+      expect(d.entered.isCompleted, isTrue);
+      await tester.pump(const Duration(seconds: 31));
+      await failed;
+      d.resume.complete();
+      await tester.pump();
+      await expectLater(d.port.acquire(), throwsStateError);
+      await d.port.release();
+      expect(d.steps, isNot(contains('ready')));
+      expect(d.steps.last, 'vpn.finish');
+    },
+  );
+
   for (final late in [false, true]) {
     test(
       'denial before or during readiness never opens a VPN (late: $late)',
@@ -140,7 +227,7 @@ void main() {
         d.denyAfterReady = late;
         d.failures.add('drop');
         await d.port.listen();
-        await expectLater(d.port.authorize(), throwsStateError);
+        await expectLater(d.port.authorize(() => d.valid), throwsStateError);
         await expectLater(d.port.acquire(), throwsStateError);
         await d.port.release();
         expect(d.steps, isNot(contains('open')));

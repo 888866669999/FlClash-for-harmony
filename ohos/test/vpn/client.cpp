@@ -97,6 +97,7 @@ extern "C" __attribute__((visibility("default"))) int vpn_call(const char* path,
     if (!active || active->id != id || active->root != path) return -1;
     auto& run = *active;
     if (op == "ready") return run.Exchange(":ready", ":ready");
+    if (op == "alive") return run.Exchange(":alive", ":alive");
     if (op == "open") return run.Exchange(":open", ":opening");
     if (op == "issued") return run.Exchange(":issued", ":issued");
     if (op == "take") return run.Receive();

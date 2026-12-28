@@ -96,7 +96,7 @@ Future<void> _apply(RpcCoreApi api, File profile) async {
 }
 
 Future<void> _verify(CoreApi api, Future<void> Function() exchange) async {
-  final before = (await api.stats(view: StatsView.detail)).tun!;
+  var before = (await api.stats(view: StatsView.detail)).tun!;
   _require(
     before.tcpAccepted != null &&
         before.tcpAccepted! >= 0 &&
@@ -107,15 +107,18 @@ Future<void> _verify(CoreApi api, Future<void> Function() exchange) async {
         before.txErrors == 0 &&
         before.tcpRefused == 0,
   );
-  await exchange();
-  final after = (await api.stats(view: StatsView.detail)).tun!;
-  _require(
-    after.tcpAccepted == before.tcpAccepted! + 1 &&
-        after.rxPackets! > before.rxPackets! &&
-        after.rxDropped == before.rxDropped &&
-        after.txErrors == 0 &&
-        after.tcpRefused == 0,
-  );
+  for (var i = 0; i < 3; i++) {
+    await exchange();
+    final after = (await api.stats(view: StatsView.detail)).tun!;
+    _require(
+      after.tcpAccepted == before.tcpAccepted! + 1 &&
+          after.rxPackets! > before.rxPackets! &&
+          after.rxDropped == before.rxDropped &&
+          after.txErrors == 0 &&
+          after.tcpRefused == 0,
+    );
+    before = after;
+  }
 }
 
 Future<void> checkSystemVpn(
@@ -124,27 +127,31 @@ Future<void> checkSystemVpn(
   Future<bool> Function() restore, {
   Future<VpnPort> Function(TrafficCheck) prepare = VpnPort.prepare,
 }) async {
-  _require(valid());
+  final intended = backend.captureTunnelIntent();
+  bool current() => intended() && valid();
+  _require(current());
   final port = await prepare((exchange) => _verify(backend.api, exchange));
   var applying = false;
   var restored = false;
   try {
+    _require(current());
     final endpoint = await port.listen();
-    _require(valid());
-    await port.authorize();
-    _require(valid());
+    _require(current());
+    await port.authorize(current);
+    _require(current());
     final api = backend.api as RpcCoreApi;
     final file = File('${port.cache}/vpn-check-${port.id}.yaml');
     try {
       await file.writeAsString(_profile(endpoint), flush: true);
       await _validate(api, file);
-      _require(valid());
+      await port.ensureCurrent();
+      _require(current());
       applying = true;
       await _apply(api, file);
     } finally {
       if (await file.exists()) await file.delete();
     }
-    _require(valid());
+    _require(current());
     await backend.startTunnel(port);
     await backend.stopTunnel();
     _require(valid());

@@ -55,6 +55,7 @@ final class VpnPort implements TunnelPort {
   Future<void>? _released;
   bool _prepared = false;
   bool _started = false;
+  bool Function()? _valid;
   bool _ready = false;
   bool _attached = false;
   bool _opened = false;
@@ -93,28 +94,42 @@ final class VpnPort implements TunnelPort {
     return port;
   }
 
-  Future<void> authorize() async {
-    if (!_prepared || _started || _released != null) {
+  Future<void> authorize(bool Function() valid) async {
+    if (!_prepared || _started || _released != null || !valid()) {
       throw StateError('VPN unavailable');
     }
     _started = true;
-    await _invoke<void>('launch').timeout(const Duration(seconds: 30));
+    _valid = valid;
+    try {
+      await _launch().timeout(const Duration(seconds: 30));
+    } catch (_) {
+      _valid = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _launch() async {
+    await _invoke<void>('launch');
     await _wait('ready', const Duration(seconds: 30));
-    if (_released != null || await _invoke<bool>('denied') != false) {
+    await _checkAllowed();
+    _ready = true;
+  }
+
+  bool get _current => _released == null && _valid?.call() == true;
+
+  Future<void> _checkAllowed() async {
+    if (!_current ||
+        await _invoke<bool>('denied').timeout(const Duration(seconds: 2)) !=
+            false ||
+        !_current) {
       throw StateError('VPN not authorized');
     }
-    _ready = true;
   }
 
   Future<void> _wait(String action, Duration limit) async {
     final elapsed = Stopwatch()..start();
     while (elapsed.elapsed < limit) {
-      if (_released != null && action != 'closed') {
-        throw StateError('VPN cancelled');
-      }
-      if (action == 'ready' && await _invoke<bool>('denied') != false) {
-        throw StateError('VPN not authorized');
-      }
+      if (action != 'closed') await _checkAllowed();
       if (await _call(path, id, action) == 1) return;
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
@@ -122,11 +137,17 @@ final class VpnPort implements TunnelPort {
   }
 
   Future<void> _require(String action) async {
-    if (_released != null ||
-        await _call(path, id, action) != 1 ||
-        _released != null) {
+    await _checkAllowed();
+    if (!_current || await _call(path, id, action) != 1 || !_current) {
       throw StateError('VPN $action failed');
     }
+  }
+
+  @override
+  Future<void> ensureCurrent() async {
+    if (!_ready) throw StateError('VPN not ready');
+    await _require('alive');
+    await _checkAllowed();
   }
 
   @override
@@ -138,6 +159,8 @@ final class VpnPort implements TunnelPort {
     await _require('open');
     await _wait('issued', const Duration(seconds: 2));
     await _require('take');
+    await ensureCurrent();
+    if (!_current) throw StateError('VPN cancelled');
     _attached = true;
     final handle = _install(id, true);
     if (handle <= 0) throw StateError('VPN adoption failed');
@@ -154,7 +177,10 @@ final class VpnPort implements TunnelPort {
     if (!_attached || _released != null) throw StateError('VPN not attached');
     await _wait('route', const Duration(milliseconds: 1200));
     await _require('protect');
-    await checkTraffic(() => _require('traffic'));
+    await checkTraffic(() async {
+      await ensureCurrent();
+      await _require('traffic');
+    });
   }
 
   @override

@@ -104,6 +104,9 @@ final class _Peer implements TunnelPort {
   _Peer(this.root, this.id, this.api, {this.onAdopted});
 
   @override
+  Future<void> ensureCurrent() async => _require(!_released);
+
+  @override
   Future<InheritedTunnel> acquire() async {
     final handle = await _request(root, id, 'take');
     _require(!_released && handle > 0);

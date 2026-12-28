@@ -11,12 +11,14 @@ import 'session_channel.dart';
 
 const _startSteps = [
   'initial',
+  'guard before start',
   'engine.start',
   'running',
   'acquire',
   'tun.start',
   'verify',
   'confirmed',
+  'final guard',
 ];
 const _stopSteps = ['tun.stop', 'engine.stop', 'stopped', 'release'];
 
@@ -83,6 +85,10 @@ final class _Fixture implements TunnelPort {
       channel.inner.answer(id, <String, Object?>{});
     }
   }
+
+  @override
+  Future<void> ensureCurrent() =>
+      _step(_state == 'confirmed' ? 'final guard' : 'guard before start');
 
   @override
   Future<InheritedTunnel> acquire() async {

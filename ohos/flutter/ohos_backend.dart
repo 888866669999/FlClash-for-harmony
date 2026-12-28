@@ -79,20 +79,28 @@ final class HarmonyBackend extends CoreBackend {
     if (_opening != null && _opening == _channel.generation) _disconnect();
   }
 
+  bool Function() captureTunnelIntent() {
+    final revision = _tunnelRevision;
+    final generation = _active;
+    return () =>
+        _closing == null &&
+        !_uncertain &&
+        revision == _tunnelRevision &&
+        generation != null &&
+        generation == _active &&
+        generation == _channel.generation;
+  }
+
   Future<void> startTunnel(TunnelPort port) {
     if (_closing != null) return Future.error(StateError('Core closed'));
-    final revision = _tunnelRevision;
+    final current = captureTunnelIntent();
     final generation = _active;
     return _enqueue(() async {
       bool connected() =>
           generation != null &&
           generation == _active &&
           generation == _channel.generation;
-      if (_uncertain ||
-          generation == null ||
-          !connected() ||
-          revision != _tunnelRevision ||
-          _tunnel != null) {
+      if (generation == null || !current() || _tunnel != null) {
         throw StateError('No idle HarmonyOS session');
       }
       final tunnel = _tunnel = HarmonyTunnel(

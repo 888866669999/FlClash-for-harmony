@@ -91,6 +91,8 @@ export class SystemEndpoint {
     }
     if (req.text === prefix + 'ready' && !this.vpn) {
       if (endpoint.reply(prefix + 'ready', -1)) hilog.info(0, 'FlClashVpn', 'endpoint.ready');
+    } else if (req.text === prefix + 'alive' && (!this.vpn || this.delivered)) {
+      endpoint.reply(prefix + 'alive', -1);
     } else if (req.text === prefix + 'open' && !this.vpn) {
       if (!endpoint.pending() || !endpoint.reply(prefix + 'opening', -1)) {
         this.close();
