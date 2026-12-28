@@ -1,7 +1,7 @@
 import { util } from '@kit.ArkTS';
 import bridge from 'libflclash_bridge.so';
 import { cleanupResult, Operation, request, response } from './ControlProtocol';
-import { Phase, TunnelSnapshot } from './TunnelSnapshot';
+import { Phase, SelectionMode, TunnelSnapshot } from './TunnelSnapshot';
 
 export enum LinkState {
   Watching,
@@ -19,6 +19,7 @@ export class ServiceLink {
   private timer: number = -1;
   private busy: boolean = false;
   private subscribed: boolean = true;
+  private choice?: SelectionMode;
   private stopping: boolean = false;
   private sent: boolean = false;
   private failures: number = 0;
@@ -36,9 +37,21 @@ export class ServiceLink {
     this.subscribed = enabled;
     if (enabled) {
       this.refresh();
-    } else if (!this.stopping || this.sent) {
+    } else if (this.choice === undefined && (!this.stopping || this.sent)) {
       clearTimeout(this.timer);
     }
+  }
+
+  choose(mode: SelectionMode): void {
+    if (!this.subscribed || this.closed || this.stopping || this.failures || this.snapshot?.phase !== Phase.Running ||
+      (mode !== SelectionMode.Auto && mode !== SelectionMode.Primary && mode !== SelectionMode.Alternate)) {
+      return;
+    }
+    if (!this.busy && this.choice === undefined && this.snapshot.mode === mode) {
+      return;
+    }
+    this.choice = mode;
+    this.refresh();
   }
 
   stop(): void {
@@ -49,6 +62,7 @@ export class ServiceLink {
       this.refresh();
       return;
     }
+    this.choice = undefined;
     this.stopping = true;
     this.ticket = '';
     this.changed(LinkState.Stopping, this.snapshot);
@@ -70,7 +84,14 @@ export class ServiceLink {
 
   private async sync(): Promise<void> {
     const attach = this.failures > 0 || !this.snapshot;
-    const current = await this.exchange(attach ? Operation.Attach : Operation.Snapshot);
+    const choice = this.choice;
+    this.choice = undefined;
+    let operation = attach ? Operation.Attach : Operation.Snapshot;
+    if (!attach && choice !== undefined && this.snapshot?.phase === Phase.Running) {
+      operation = choice === SelectionMode.Auto ? Operation.UseAuto :
+        (choice === SelectionMode.Primary ? Operation.UsePrimary : Operation.UseAlternate);
+    }
+    const current = await this.exchange(operation);
     if (!current) {
       if (this.snapshot) {
         const idle = this.snapshot.phase === Phase.Idle && (this.snapshot.generation > 0 || this.sent);
@@ -84,6 +105,9 @@ export class ServiceLink {
       this.closed = true;
       this.changed(LinkState.Closed, this.snapshot);
       return;
+    }
+    if (choice !== undefined && current.phase === Phase.Running && current.mode !== choice) {
+      throw new Error('Selection unconfirmed');
     }
     this.snapshot = current;
     if (this.ticket) {
@@ -121,13 +145,16 @@ export class ServiceLink {
       this.failures = 0;
     } catch {
       this.ticket = '';
+      this.choice = undefined;
       this.failures++;
       this.changed(LinkState.Lost, this.snapshot);
     } finally {
       this.busy = false;
     }
-    if (!this.closed && this.failures < 3 && (this.subscribed || (this.stopping && !this.sent))) {
-      this.timer = setTimeout(() => this.refresh(), 1000);
+    if (!this.closed && this.failures < 3 &&
+      (this.subscribed || this.choice !== undefined || (this.stopping && !this.sent))) {
+      const delay = this.choice !== undefined ? 0 : (this.snapshot?.checking && !this.failures ? 200 : 1000);
+      this.timer = setTimeout(() => this.refresh(), delay);
     }
   }
 }

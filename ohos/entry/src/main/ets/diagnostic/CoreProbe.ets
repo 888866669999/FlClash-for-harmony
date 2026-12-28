@@ -6,7 +6,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { protectedProfileRoot } from '../profile/ProfileArea';
 import { LinkState, ServiceLink } from '../service/ServiceLink';
-import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
+import { Fault, Phase, SelectionMode, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { EXTENSION, ProbeChannel, Signal, trialRevision } from './ProbeChannel';
 
 export enum ProbeState {
@@ -71,15 +71,17 @@ class Attempt {
   }
 }
 
+type ProbeListener = (state: ProbeState, checks: number, snapshot?: TunnelSnapshot) => void;
+
 class CoreProbe {
   private active?: Attempt;
   private state: ProbeState = ProbeState.Idle;
-  private listener?: (state: ProbeState, checks: number) => void;
+  private listener?: ProbeListener;
   private directory: string = '';
   private link?: ServiceLink;
   private checks: number = 0;
 
-  attach(listener: (state: ProbeState, checks: number) => void, directory: string = ''): void {
+  attach(listener: ProbeListener, directory: string = ''): void {
     this.listener = listener;
     if (this.link) {
       this.update(ProbeState.ServiceConnect);
@@ -93,7 +95,7 @@ class CoreProbe {
     }
   }
 
-  detach(listener: (state: ProbeState, checks: number) => void): void {
+  detach(listener: ProbeListener): void {
     if (this.listener === listener) {
       this.listener = undefined;
       this.link?.observe(false);
@@ -101,11 +103,11 @@ class CoreProbe {
     }
   }
 
-  private update(state: ProbeState, checks: number = 0): void {
+  private update(state: ProbeState, checks: number = 0, snapshot?: TunnelSnapshot): void {
     this.checks = checks;
     hilog.info(0, 'CoreProbe', 'probe.state %{public}d', state);
     this.state = state;
-    this.listener?.(state, checks);
+    this.listener?.(state, checks, snapshot);
   }
 
   start(bundle: string, kind: ProbeKind = ProbeKind.Loopback, context?: common.Context): void {
@@ -135,6 +137,12 @@ class CoreProbe {
     this.update(ProbeState.Waiting);
     attempt.timer = setTimeout(() => this.finish(attempt, ProbeState.TimedOut), 60000);
     attempt.launch = this.launch(attempt).catch(() => this.finish(attempt, ProbeState.StartFailed));
+  }
+
+  choose(mode: SelectionMode): void {
+    if (this.listener && this.state === ProbeState.ServiceRun) {
+      this.link?.choose(mode);
+    }
   }
 
   cancelDiagnostic(): void {
@@ -324,7 +332,7 @@ class CoreProbe {
     } else if (status === LinkState.Stopping || snapshot?.phase === Phase.Stopping || snapshot?.phase === Phase.Idle) {
       this.update(ProbeState.ServiceDrain);
     } else if (snapshot?.phase === Phase.Running) {
-      this.update(ProbeState.ServiceRun, snapshot.checks);
+      this.update(ProbeState.ServiceRun, snapshot.checks, snapshot);
     } else if (snapshot?.phase === Phase.Attaching) {
       this.update(ProbeState.ServiceAttach);
     } else {

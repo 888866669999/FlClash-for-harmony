@@ -1,4 +1,10 @@
-export const LOCAL_REVISION = 'local-v2';
+export const LOCAL_REVISION = 'local-v3';
+
+export enum SelectionMode {
+  Auto = 'auto',
+  Primary = 'primary',
+  Alternate = 'alternate'
+}
 
 export enum Phase {
   Idle = 'idle',
@@ -26,4 +32,7 @@ export interface TunnelSnapshot {
   scope: string;
   errorCode: Fault;
   checks: number;
+  mode: SelectionMode;
+  alternate: boolean;
+  checking: boolean;
 }

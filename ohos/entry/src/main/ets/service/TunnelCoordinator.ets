@@ -1,11 +1,11 @@
-import { Fault, LOCAL_REVISION, Phase, TunnelSnapshot } from './TunnelSnapshot';
+import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot } from './TunnelSnapshot';
 
 export interface Lease {
   active: () => boolean;
   cancelled: () => boolean;
   attaching: () => void;
   onStop: (cancel: () => void) => void;
-  hold: (check: () => Promise<void>) => Promise<void>;
+  hold: (check: (alternate: boolean) => Promise<void>) => Promise<void>;
   releasing: () => void;
   uncertain: () => void;
   failed: () => void;
@@ -20,6 +20,10 @@ export class TunnelCoordinator {
   private phase: Phase = Phase.Idle;
   private fault: Fault = Fault.None;
   private checks: number = 0;
+  private mode: SelectionMode = SelectionMode.Auto;
+  private alternate: boolean = false;
+  private target?: boolean;
+  private immediate: boolean = false;
   private busy: boolean = false;
   private wanted: boolean = false;
   private timer: number = -1;
@@ -40,7 +44,9 @@ export class TunnelCoordinator {
   snapshot(): TunnelSnapshot {
     return {
       instance: this.instance, generation: this.generation, seq: this.seq, phase: this.phase,
-      revision: LOCAL_REVISION, scope: 'app-local', errorCode: this.fault, checks: this.checks
+      revision: LOCAL_REVISION, scope: 'app-local', errorCode: this.fault, checks: this.checks,
+      mode: this.mode, alternate: this.alternate,
+      checking: this.phase === Phase.Running && (this.immediate || this.target !== undefined)
     };
   }
 
@@ -52,6 +58,20 @@ export class TunnelCoordinator {
     if (this.phase === Phase.Idle) {
       this.begin();
     }
+  }
+
+  choose(mode: SelectionMode): boolean {
+    if (this.phase !== Phase.Running || !this.live(this.generation) ||
+      (mode !== SelectionMode.Auto && mode !== SelectionMode.Primary && mode !== SelectionMode.Alternate)) {
+      return false;
+    }
+    if (this.mode !== mode) {
+      this.mode = mode;
+      this.immediate = mode !== SelectionMode.Auto && this.target !== (mode === SelectionMode.Alternate);
+      this.seq++;
+      this.wake?.();
+    }
+    return true;
   }
 
   stop(): void {
@@ -75,6 +95,10 @@ export class TunnelCoordinator {
     const generation = ++this.generation;
     this.fault = Fault.None;
     this.checks = 0;
+    this.alternate = false;
+    this.mode = SelectionMode.Auto;
+    this.immediate = false;
+    this.target = undefined;
     this.move(Phase.Preparing);
     this.limit(15000, Fault.Timeout);
     const lease: Lease = {
@@ -93,7 +117,7 @@ export class TunnelCoordinator {
           this.cancellations.push(cancel);
         }
       },
-      hold: (check: () => Promise<void>): Promise<void> => this.hold(generation, check),
+      hold: (check: (alternate: boolean) => Promise<void>): Promise<void> => this.hold(generation, check),
       releasing: (): void => {
         if (this.active(generation)) {
           this.release(this.phase === Phase.Running ? Fault.Check : Fault.Startup);
@@ -180,7 +204,19 @@ export class TunnelCoordinator {
     this.interrupt();
   }
 
-  private async hold(generation: number, check: () => Promise<void>): Promise<void> {
+  private async waitForCheck(): Promise<boolean> {
+    const elapsed = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(true), 5000);
+      this.wake = (): void => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+    });
+    this.wake = undefined;
+    return elapsed;
+  }
+
+  private async hold(generation: number, check: (alternate: boolean) => Promise<void>): Promise<void> {
     if (!this.live(generation) || this.phase !== Phase.Attaching) {
       throw new Error('Stale tunnel');
     }
@@ -188,19 +224,20 @@ export class TunnelCoordinator {
     this.move(Phase.Running);
     this.limit(60000, Fault.None);
     while (this.live(generation)) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 5000);
-        this.wake = (): void => {
-          clearTimeout(timer);
-          resolve();
-        };
-      });
-      this.wake = undefined;
+      if (!this.immediate && !(await this.waitForCheck())) {
+        continue;
+      }
       if (!this.live(generation)) {
         return;
       }
-      await check();
+      this.immediate = false;
+      const target = this.mode === SelectionMode.Auto ? !this.alternate : this.mode === SelectionMode.Alternate;
+      this.target = target;
+      this.seq++;
+      await check(target);
       if (this.live(generation)) {
+        this.target = undefined;
+        this.alternate = target;
         this.checks++;
         this.seq++;
       }

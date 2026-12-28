@@ -160,7 +160,7 @@ git submodule status --recursive
 9. 对照[原版导出](../../lib/views/profiles/profiles.dart#L401)及命名规则，重跑[系统选择器边界](../test/profile-export.test.mjs)和[原件逐字节对比](../profile/src/store_tests.rs)。更新 SDK 后复核文件名、临时授权、取消和同名目标行为。回归[多份配置](../profile/src/collection_tests.rs)时，保留旧单份的上一版，经新增迁移后切换、重开、恢复、删除至空；确认切换与替换并发只提交一次，全库修订变化后旧导出失败。不能用届时选中的另一份、`good`、派生文件或 `accepted` 替代。
 10. [重命名](profile-storage.md#名称与上游对齐)同步时对照 `TextInputLimits.name`、`uniqueLabelFor`、`Profile` 导出名和数据库重名范围。核对中英文 `rename` / `save` ARB 键、`unicode-segmentation`、`FCI2` → `FCI3` 的读写、最大 UTF-8 字节数及 C++ / Rust 的输出空间。用带历史的单份和多份旧库测试首次命名、切换、改名、同名、旧请求拒绝和名称与正文独立恢复。
 11. 对照[核心协议](../../concord/schema/api.json)、[事件聚合](../../concord/crates/api/src/bus.rs)与[字段转换](../../concord/crates/api/src/convert.rs)，跑[订阅契约](../test/monitor.test.mjs)和[开闭核对](../test/connection-proof.test.mjs)。再用实际核心重跑[限时回显](../README.md#r3-本机规则命中验证)：`inboundType` 为 `Tun`、配置 `IP-CIDR` 在事件中为 `IPCIDR`，不能只按字段注释或配置名匹配。检查规则索引、源端口、代理链、`counters:false` 下结束记录与双向各 32 字节的末值；首答、丢批策略或结束语义变化时先定位差异，不放宽验收。
-12. 用[双节点样本](../entry/src/main/ets/extension/LabSelector.ets)重跑 [R4 切换](../README.md#r4-本机代理组切换)。对照[选择实现](../../concord/crates/engine/src/engine/proxies.rs)核实组、节点类型与排列、首选 A、固定 B、空值清 pin、完整重载后的选择和写入范围；分别测试回执先到、增量先到、缺失及切换中停止。检查实际链为叶节点在前、`GLOBAL` 在后。不可把 `changed`、事件批号或历史缓存单独当成转发生效。
+12. 用[双节点样本](../entry/src/main/ets/extension/LabSelector.ets)重跑 [R4 切换](../README.md#r4-本机代理组切换)。对照[选择实现](../../concord/crates/engine/src/engine/proxies.rs)核实组、节点类型与排列、首选 A、固定 B、空值清 pin、完整重载后的选择和写入范围；分别测试回执先到、增量先到、缺失及切换中停止。检查实际链为叶节点在前、`GLOBAL` 在后。不可把 `changed`、事件批号或历史缓存单独当成转发生效。再跑[手选组合](../README.md#r4-原生手选与批量回归)：固定目标复查不应重复写选择，离页及控制回执丢失不能重放，快速选择以后一次为准，停止或到期后不接纳旧结果。比较 UI 模式、验证中标记、实际叶节点与终态计数，允许手动期间按周期多次验证同一叶节点。
 
 ### E. 逐层验证，不能把命令清单写成已通过
 

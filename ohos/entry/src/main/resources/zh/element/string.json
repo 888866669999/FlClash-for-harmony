@@ -94,7 +94,7 @@
     },
     {
       "name": "service_device_info",
-      "value": "60 秒测试会通过仅供本应用使用的 VPN 反复收发本机数据。离开此页后测试仍会继续。所有检查均不访问外网或读取个人配置。"
+      "value": "60 秒测试仅通过本应用的 VPN 收发本机数据。可固定节点，或每 5 秒自动轮换。离开此页后测试仍会继续，不访问外网或读取个人配置。"
     },
     {
       "name": "service_info",
@@ -139,6 +139,34 @@
     {
       "name": "service_attach",
       "value": "正在验证路由和本机收发…"
+    },
+    {
+      "name": "selector_title",
+      "value": "本机代理组"
+    },
+    {
+      "name": "selector_auto",
+      "value": "自动"
+    },
+    {
+      "name": "selector_primary",
+      "value": "节点 A"
+    },
+    {
+      "name": "selector_alternate",
+      "value": "节点 B"
+    },
+    {
+      "name": "selector_checking",
+      "value": "正在验证节点…"
+    },
+    {
+      "name": "selector_verified_a",
+      "value": "已验证：节点 A"
+    },
+    {
+      "name": "selector_verified_b",
+      "value": "已验证：节点 B"
     },
     {
       "name": "service_run",

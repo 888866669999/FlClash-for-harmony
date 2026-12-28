@@ -1,11 +1,14 @@
 import { TunnelCoordinator } from './TunnelCoordinator';
-import { Fault, LOCAL_REVISION, Phase, TunnelSnapshot } from './TunnelSnapshot';
+import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot } from './TunnelSnapshot';
 
 export enum Operation {
   Attach = 'Attach',
   Snapshot = 'GetSnapshot',
   Start = 'Start',
-  Stop = 'Stop'
+  Stop = 'Stop',
+  UseAuto = 'UseAuto',
+  UsePrimary = 'UsePrimary',
+  UseAlternate = 'UseAlternate'
 }
 
 interface Request {
@@ -62,8 +65,21 @@ export function cleanupResult(raw: string, previous: TunnelSnapshot): TunnelSnap
   return state;
 }
 
+function validSelection(state: TunnelSnapshot): boolean {
+  if (typeof state.alternate !== 'boolean' || typeof state.checking !== 'boolean' ||
+    (state.checking && state.phase !== Phase.Running) ||
+    (state.checks === 0 && (state.alternate || state.mode !== SelectionMode.Auto))) {
+    return false;
+  }
+  if (state.mode === SelectionMode.Auto) {
+    return true;
+  }
+  return (state.mode === SelectionMode.Primary || state.mode === SelectionMode.Alternate) &&
+    (state.phase !== Phase.Running || state.checking || state.alternate === (state.mode === SelectionMode.Alternate));
+}
+
 function validate(state: TunnelSnapshot, instance: string, previous?: TunnelSnapshot): TunnelSnapshot {
-  if (!state || Object.keys(state).length !== 8 ||
+  if (!state || Object.keys(state).length !== 11 || !validSelection(state) ||
     !uuid(state.instance) || (instance !== '' && state.instance !== instance) || state.revision !== LOCAL_REVISION ||
     state.scope !== 'app-local' || !count(state.generation) || !count(state.seq) || !count(state.checks) ||
     !phases.includes(state.phase) || !faults.includes(state.errorCode) ||
@@ -73,6 +89,8 @@ function validate(state: TunnelSnapshot, instance: string, previous?: TunnelSnap
     state.errorCode !== Fault.None)) || state.generation > 1 || state.seq < state.generation ||
     (previous && (state.instance !== previous.instance || state.generation < previous.generation ||
       state.checks < previous.checks || state.seq < previous.seq ||
+      (state.checks === previous.checks && state.alternate !== previous.alternate) ||
+      (previous.phase === Phase.Stopping && state.mode !== previous.mode) ||
       (state.seq === previous.seq && JSON.stringify(previous) !== JSON.stringify(state))))) {
     throw new Error('Invalid snapshot');
   }
@@ -112,11 +130,20 @@ export class ControlProtocol {
         }
         this.ticket = '';
         this.coordinator.start();
-      } else if (data.ticket !== '' || (data.op !== Operation.Stop && data.op !== Operation.Snapshot)) {
+      } else if (data.ticket !== '') {
         return 'invalid';
       } else if (data.op === Operation.Stop) {
         this.ticket = '';
         this.coordinator.stop();
+      } else if (data.op === Operation.UseAuto || data.op === Operation.UsePrimary ||
+        data.op === Operation.UseAlternate) {
+        const mode = data.op === Operation.UseAuto ? SelectionMode.Auto :
+          (data.op === Operation.UsePrimary ? SelectionMode.Primary : SelectionMode.Alternate);
+        if (!this.coordinator.choose(mode)) {
+          return 'stale';
+        }
+      } else if (data.op !== Operation.Snapshot) {
+        return 'invalid';
       }
       if (this.seen.length === 256) {
         this.seen.shift();

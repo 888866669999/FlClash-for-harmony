@@ -172,14 +172,18 @@ export class EngineCheck {
     }
   }
 
-  private async verifyProxy(client: CoreClient, system: SystemTunnel, monitor: ServiceClient): Promise<void> {
+  private async verifyProxy(client: CoreClient, system: SystemTunnel, monitor: ServiceClient,
+    target: boolean = false): Promise<void> {
     this.enter('selection');
     this.checkRoute(client);
     const alternate = await monitor.verifyProxy((selected: boolean) => {
       this.enter('proxy');
       this.checkRoute(client);
       return system.checkTraffic(client, selected);
-    });
+    }, target);
+    if (alternate !== target) {
+      throw new Error('Incorrect proxy selection');
+    }
     this.enter('rule');
     hilog.info(0, 'CoreProbe', alternate ? 'extension.selector_alternate' : 'extension.selector_primary');
     hilog.info(0, 'CoreProbe', 'extension.rule_verified');
@@ -203,7 +207,7 @@ export class EngineCheck {
       await network.start();
       this.enter('hold');
       this.checkRoute(client);
-      await lease.hold(() => this.verifyProxy(client, system, monitor));
+      await lease.hold((alternate: boolean) => this.verifyProxy(client, system, monitor, alternate));
     } finally {
       lease.releasing();
       try {
@@ -222,7 +226,7 @@ export class EngineCheck {
     } catch {
       confirmed = false;
     }
-    if (this.lease && owned) {
+    if (owned) {
       try {
         await system.waitForRoute(client, 'original');
         hilog.info(0, 'CoreProbe', 'extension.vpn_restored');
@@ -253,11 +257,6 @@ export class EngineCheck {
           await this.remove(client, system);
         }
       }
-    }
-    if (system && !this.lease) {
-      this.enter('restore');
-      await system.waitForRoute(client, 'original');
-      hilog.info(0, 'CoreProbe', 'extension.vpn_restored');
     }
   }
 

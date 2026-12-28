@@ -117,7 +117,7 @@ function setup(options = {}) {
       events.push('vpn.verify');
     }
     async checkTraffic(client, alternate) {
-      assert.equal(alternate, this.trafficCalls % 2 === 1);
+      assert.equal(alternate, options.leaves?.[this.trafficCalls] ?? (this.trafficCalls % 2 === 1));
       assert(this.owned && this.active() && route === 'tunnel');
       this.trafficCalls++;
       events.push('vpn.traffic');
@@ -179,9 +179,9 @@ function setup(options = {}) {
       }
       this.checked = 0;
     }
-    async verifyProxy(run) {
+    async verifyProxy(run, alternate) {
       assert(!this.closed);
-      const alternate = this.checked % 2 === 1;
+      assert.equal(typeof alternate, 'boolean');
       if (this.checked && options.onSelection) await options.onSelection();
       if (options.routeLostAt === this.checked + 1) route = 'unknown';
       assert.equal(await run(alternate), 45001 + this.checked);
@@ -191,7 +191,7 @@ function setup(options = {}) {
         this.fail();
         throw new Error('missing proof');
       }
-      return alternate;
+      return options.wrongTargetAt === this.checked ? !alternate : alternate;
     }
     fail() {
       if (this.closed) return;
@@ -684,3 +684,37 @@ for (const method of ['tun.stop', 'engine.stop']) {
     assert(x.sessions.every(session => session.closeCalls === 1));
   });
 }
+
+test('the lease verifies its fixed leaf repeatedly and resumes automatic rotation from the confirmed leaf', async () => {
+  const leaves = [false, true, true, false, false, true];
+  const x = setup({ leaves });
+  const { Primary, Alternate, Auto } = x.types.SelectionMode;
+  x.service.start();
+  await x.advance(0);
+  for (const mode of [Alternate, Primary]) {
+    assert(x.service.choose(mode));
+    await x.advance(5000);
+    assert.equal(x.snapshot().alternate, mode === Alternate);
+    assert.equal(x.snapshot().checking, false);
+  }
+  assert(x.service.choose(Auto));
+  await x.advance(5000);
+  assert.equal(x.snapshot().checks, leaves.length);
+  assert.deepEqual(x.logs.filter(message => message.startsWith('extension.selector_')),
+    leaves.map(b => b ? 'extension.selector_alternate' : 'extension.selector_primary'));
+  x.service.stop();
+  await x.advance(0);
+  assert.deepEqual([x.route(), x.owned(), x.timers.size], ['original', 0, 0]);
+});
+
+test('a monitor reporting the wrong leaf cannot advance the verified selection or the count', async () => {
+  const x = setup({ wrongTargetAt: 2 });
+  x.service.start();
+  await x.advance(0);
+  x.service.choose(x.types.SelectionMode.Alternate);
+  await x.advance(0);
+  const state = x.snapshot();
+  assert.deepEqual([state.phase, state.checks, state.errorCode, state.alternate, state.checking],
+    ['idle', 1, 'check', false, false]);
+  assert.deepEqual([x.route(), x.owned(), x.timers.size], ['original', 0, 0]);
+});

@@ -94,7 +94,7 @@
     },
     {
       "name": "service_device_info",
-      "value": "The 60-second test repeatedly exchanges local data over an app-only VPN. It continues if you leave this page. No check contacts the internet or reads your profiles."
+      "value": "The 60-second test uses an app-only VPN. Choose a local node or rotate every 5 seconds. The test continues off this page without internet access or personal profiles."
     },
     {
       "name": "service_info",
@@ -139,6 +139,34 @@
     {
       "name": "service_attach",
       "value": "Checking the route and local traffic…"
+    },
+    {
+      "name": "selector_title",
+      "value": "Local proxy group"
+    },
+    {
+      "name": "selector_auto",
+      "value": "Auto"
+    },
+    {
+      "name": "selector_primary",
+      "value": "Node A"
+    },
+    {
+      "name": "selector_alternate",
+      "value": "Node B"
+    },
+    {
+      "name": "selector_checking",
+      "value": "Verifying node…"
+    },
+    {
+      "name": "selector_verified_a",
+      "value": "Verified: Node A"
+    },
+    {
+      "name": "selector_verified_b",
+      "value": "Verified: Node B"
     },
     {
       "name": "service_run",

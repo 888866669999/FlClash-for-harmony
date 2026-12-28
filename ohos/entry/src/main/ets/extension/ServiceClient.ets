@@ -104,7 +104,6 @@ export class ServiceClient {
   private readonly connections: Subscription = new Subscription();
   private readonly proxies: Subscription = new Subscription();
   private selector?: LabSelector;
-  private first: boolean = true;
   private checking: boolean = false;
   private readonly proof: ConnectionProof = new ConnectionProof();
   private closed: boolean = false;
@@ -183,21 +182,21 @@ export class ServiceClient {
     }
   }
 
-  async verifyProxy(run: (alternate: boolean) => Promise<number | undefined>): Promise<boolean> {
+  async verifyProxy(run: (alternate: boolean) => Promise<number | undefined>,
+    alternate: boolean = false): Promise<boolean> {
     const selector = this.selector;
     if (this.closed || !selector || this.checking) {
       throw new Error('Proxy verification unavailable');
     }
     this.checking = true;
     try {
-      if (!this.first) {
+      if (selector.alternate !== alternate) {
         await selector.toggle((params: SelectParams) => this.call('proxy.select', params));
       }
       await this.proof.verify(selector.leaf, () => run(selector.alternate));
       if (this.closed) {
         throw new Error('Proxy verification cancelled');
       }
-      this.first = false;
       return selector.alternate;
     } catch {
       this.fail();

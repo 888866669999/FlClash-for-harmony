@@ -8,7 +8,10 @@ const bundle = 'org.flclash.harmony.dev';
 const filesDir = '/app/files';
 
 function setup(options = {}) {
-  const listeners = new Map(), queue = [], frames = [], changes = [], stats = {
+  const listeners = new Map(), queue = [], frames = [], changes = [];
+  let lastSnapshot;
+  const engine = { checks: [], active: 0, peak: 0 };
+  const stats = {
     starts: 0, stops: 0, opens: 0, closes: 0, observers: 0, runs: 0, releases: 0, checks: 0,
   };
   let extension, socket, current, receipt = '', pending = false;
@@ -92,7 +95,18 @@ function setup(options = {}) {
         this.lease.attaching();
         if (options.startupFailure) throw new Error('no tunnel');
         stats.checks++;
-        await this.lease.hold(async () => { stats.checks++; });
+        engine.checks.push(false);
+        await this.lease.hold(async alternate => {
+          stats.checks++;
+          engine.checks.push(alternate);
+          engine.active++;
+          engine.peak = Math.max(engine.peak, engine.active);
+          try {
+            if (options.verify) await options.verify(alternate, engine.checks.length - 1, engine);
+          } finally {
+            engine.active--;
+          }
+        });
       } finally {
         this.lease.releasing();
         await options.release;
@@ -128,7 +142,11 @@ function setup(options = {}) {
   }
   function page() {
     const { coreProbe, ProbeKind, ProbeState } = x.load('diagnostic/CoreProbe');
-    function changed(state, checks) { changes.push([ProbeState[state], checks]); }
+    function changed(state, checks, snapshot) {
+      const name = ProbeState[state];
+      changes.push([name, checks]);
+      if (name === 'ServiceRun' && snapshot !== undefined) lastSnapshot = { ...snapshot };
+    }
     const show = () => coreProbe.attach(changed, filesDir);
     show();
     return {
@@ -136,11 +154,13 @@ function setup(options = {}) {
       start: () => coreProbe.start(bundle, ProbeKind.Service), stop: () => coreProbe.cancel(),
       diagnostic: () => coreProbe.start(bundle, ProbeKind.Tunnel),
       trial: () => coreProbe.start(bundle, ProbeKind.Trial, applicationContext(filesDir)),
+      choose: mode => coreProbe.choose(mode),
     };
   }
   const ui = page();
   return {
-    ...x, ui, page, open, stats, frames, changes, listeners, destroy: () => extension.onDestroy(),
+    ...x, ui, page, open, stats, engine, frames, changes, listeners,
+    destroy: () => extension.onDestroy(), snapshot: () => lastSnapshot,
     state: () => changes.at(-1)[0], ops: () => frames.map(frame => frame.op),
     async start(ms = 150) {
       await x.advance(0);
@@ -149,6 +169,35 @@ function setup(options = {}) {
       await x.advance(ms);
     },
   };
+}
+
+function selection(snapshot) {
+  assert(snapshot, 'Expected a ServiceRun snapshot');
+  assert.equal(typeof snapshot.mode, 'string');
+  assert.equal(typeof snapshot.alternate, 'boolean');
+  assert.equal(typeof snapshot.checking, 'boolean');
+  return { mode: snapshot.mode, alternate: snapshot.alternate, checking: snapshot.checking };
+}
+
+function assertSelectionFrame(frame) {
+  assert(frame, 'Expected a Use* request');
+  assert.deepEqual(Object.keys(frame).sort(), ['generation', 'id', 'instance', 'op', 'ticket', 'v']);
+  assert.equal(frame.v, 1);
+  assert.equal(frame.generation, 1);
+  assert.equal(frame.ticket, '');
+  assert.equal(typeof frame.instance, 'string');
+  assert(frame.instance.length > 0);
+}
+
+async function stopAndVerifyCleanup(x, checks) {
+  x.ui.stop();
+  await x.advance(6500);
+  assert.equal(x.state(), 'ServiceComplete');
+  if (checks !== undefined) assert.deepEqual(x.changes.at(-1), ['ServiceComplete', checks]);
+  assert.deepEqual([
+    x.stats.starts, x.stats.stops, x.stats.runs, x.stats.releases, x.stats.opens, x.stats.closes,
+    x.stats.observers, x.listeners.size, x.timers.size,
+  ], [1, 1, 1, 1, 1, 1, 0, 0, 0]);
 }
 
 test('same-bundle trial carries the prepared revision to the extension and verifies it only after stop', async () => {
@@ -398,4 +447,267 @@ test('non-lab build rejects service requests without opening an endpoint or star
   await x.start();
   assert.equal(x.state(), 'StartFailed');
   assert.deepEqual([x.stats.opens, x.stats.runs, x.stats.stops, x.timers.size], [0, 0, 1, 0]);
+});
+
+test('selection starts on primary in auto and alternates every five seconds', async () => {
+  const x = setup();
+  const modes = x.types.SelectionMode;
+  assert.equal(modes.Auto, 'auto');
+  assert.equal(modes.Primary, 'primary');
+  assert.equal(modes.Alternate, 'alternate');
+  await x.start();
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Auto, alternate: false, checking: false });
+  assert.equal(x.snapshot().checks, 1);
+  assert.deepEqual(x.engine.checks, [false]);
+  await x.advance(4000);
+  assert.deepEqual(x.engine.checks, [false]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Auto, alternate: false, checking: false });
+  await x.advance(2000);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Auto, alternate: true, checking: false });
+  assert.equal(x.snapshot().checks, 2);
+  await x.advance(5200);
+  assert.deepEqual(x.engine.checks, [false, true, false]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Auto, alternate: false, checking: false });
+  assert.equal(x.snapshot().checks, 3);
+  await stopAndVerifyCleanup(x, 3);
+});
+
+test('choosing a new manual mode validates even when it targets the last verified node', async () => {
+  const gate = Promise.withResolvers();
+  const x = setup({
+    async verify(alternate, count) {
+      if (count === 1) await gate.promise;
+    },
+  });
+  const modes = x.types.SelectionMode;
+  await x.start();
+  x.ui.choose(modes.Primary);
+  await x.advance(2200);
+  assert.deepEqual(x.engine.checks, [false, false]);
+  assert.equal(x.engine.active, 1);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Primary, alternate: false, checking: true });
+  const frames = x.frames.filter(frame => frame.op === 'UsePrimary');
+  assert(frames.length >= 1);
+  for (const frame of frames) assertSelectionFrame(frame);
+  gate.resolve();
+  await x.advance(2200);
+  assert.equal(x.engine.active, 0);
+  assert.deepEqual(x.engine.checks, [false, false]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Primary, alternate: false, checking: false });
+  assert.equal(x.snapshot().checks, 2);
+  await stopAndVerifyCleanup(x, 2);
+});
+
+test('manual selection validates immediately, dedupes repeats, and rechecks the chosen node every five seconds', async () => {
+  const gate = Promise.withResolvers();
+  const x = setup({
+    async verify(alternate, count) {
+      if (count === 1) await gate.promise;
+    },
+  });
+  const modes = x.types.SelectionMode;
+  await x.start();
+  x.ui.choose(modes.Alternate);
+  await x.advance(2200);
+  const alternateFrames = x.frames.filter(frame => frame.op === 'UseAlternate');
+  assert(alternateFrames.length >= 1);
+  for (const frame of alternateFrames) assertSelectionFrame(frame);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.equal(x.engine.active, 1);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: false, checking: true });
+  x.ui.choose(modes.Alternate); x.ui.choose(modes.Alternate);
+  await x.advance(300);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.equal(x.engine.active, 1);
+  gate.resolve();
+  await x.advance(2200);
+  assert.equal(x.engine.active, 0);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: true, checking: false });
+  assert.equal(x.snapshot().checks, 2);
+  x.ui.choose(modes.Alternate); x.ui.choose(modes.Alternate);
+  await x.advance(300);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  await x.advance(5200);
+  assert.deepEqual(x.engine.checks, [false, true, true]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: true, checking: false });
+  assert.equal(x.snapshot().checks, 3);
+  x.ui.choose(modes.Primary);
+  await x.advance(2200);
+  const primaryFrames = x.frames.filter(frame => frame.op === 'UsePrimary');
+  assert(primaryFrames.length >= 1);
+  for (const frame of primaryFrames) assertSelectionFrame(frame);
+  assert.deepEqual(x.engine.checks, [false, true, true, false]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Primary, alternate: false, checking: false });
+  assert.equal(x.snapshot().checks, 4);
+  x.ui.choose(modes.Primary);
+  await x.advance(300);
+  assert.deepEqual(x.engine.checks, [false, true, true, false]);
+  await x.advance(5200);
+  assert.deepEqual(x.engine.checks, [false, true, true, false, false]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Primary, alternate: false, checking: false });
+  assert.equal(x.snapshot().checks, 5);
+  await stopAndVerifyCleanup(x, 5);
+});
+
+test('returning to auto waits five seconds before rotating from the last verified node', async () => {
+  const gate = Promise.withResolvers();
+  const x = setup({
+    async verify(alternate, count) {
+      if (count === 1) await gate.promise;
+    },
+  });
+  const modes = x.types.SelectionMode;
+  await x.start();
+  x.ui.choose(modes.Alternate);
+  await x.advance(2200);
+  gate.resolve();
+  await x.advance(1200);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: true, checking: false });
+  await x.advance(1500);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  x.ui.choose(modes.Auto);
+  await x.advance(1000);
+  const autoFrames = x.frames.filter(frame => frame.op === 'UseAuto');
+  assert(autoFrames.length >= 1);
+  for (const frame of autoFrames) assertSelectionFrame(frame);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Auto, alternate: true, checking: false });
+  await x.advance(3000);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  await x.advance(2600);
+  assert.deepEqual(x.engine.checks, [false, true, false]);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Auto, alternate: false, checking: false });
+  assert.equal(x.snapshot().checks, 3);
+  await stopAndVerifyCleanup(x, 3);
+});
+
+test('choose requires an observed ServiceRun and reattaching adopts the current selection snapshot', async () => {
+  const x = setup();
+  const modes = x.types.SelectionMode;
+  x.ui.choose(modes.Alternate);
+  await x.advance(200);
+  assert.equal(x.frames.some(frame => frame.op.startsWith('Use')), false);
+  await x.start();
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Auto, alternate: false, checking: false });
+  x.ui.choose(modes.Alternate);
+  await x.advance(2200);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: true, checking: false });
+  assert.deepEqual(x.engine.checks, [false, true]);
+  x.ui.hide();
+  const frameCount = x.frames.length;
+  x.ui.choose(modes.Primary);
+  await x.advance(5200);
+  assert.equal(x.frames.length, frameCount);
+  assert.deepEqual(x.engine.checks, [false, true, true]);
+  x.page();
+  await x.advance(1400);
+  assert.equal(x.state(), 'ServiceRun');
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: true, checking: false });
+  assert.equal(x.snapshot().checks, 3);
+  const resumed = x.ops().slice(frameCount);
+  assert.equal(resumed.some(op => op.startsWith('Use')), false);
+  assert(resumed.includes('GetSnapshot') || resumed.includes('Attach'));
+  await stopAndVerifyCleanup(x);
+});
+
+test('more than twenty rapid choices collapse to the final intent without concurrent verification', async () => {
+  const gate = Promise.withResolvers();
+  const x = setup({
+    async verify(alternate, count) {
+      if (count === 1) await gate.promise;
+    },
+  });
+  const modes = x.types.SelectionMode;
+  await x.start();
+  x.ui.choose(modes.Alternate);
+  await x.advance(2200);
+  assert.equal(x.engine.active, 1);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  for (let i = 0; i < 23; i++) {
+    x.ui.choose([modes.Primary, modes.Alternate, modes.Auto][i % 3]);
+  }
+  x.ui.choose(modes.Primary);
+  await x.advance(2500);
+  assert.equal(x.engine.active, 1);
+  assert.equal(x.engine.peak, 1);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  gate.resolve();
+  await x.advance(2500);
+  assert.equal(x.engine.active, 0);
+  assert.equal(x.engine.peak, 1);
+  assert(x.engine.checks.length <= 3);
+  assert.equal(x.engine.checks.at(-1), false);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Primary, alternate: false, checking: false });
+  for (const frame of x.frames.filter(frame => frame.op.startsWith('Use'))) assertSelectionFrame(frame);
+  await stopAndVerifyCleanup(x);
+});
+
+test('stop wins over an in-flight selection and queued choices, then releases everything', async () => {
+  const gate = Promise.withResolvers();
+  const x = setup({
+    async verify(alternate, count) {
+      if (count === 1) await gate.promise;
+    },
+  });
+  const modes = x.types.SelectionMode;
+  await x.start();
+  x.ui.choose(modes.Alternate);
+  await x.advance(2200);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: false, checking: true });
+  for (let i = 0; i < 20; i++) x.ui.choose(i % 2 ? modes.Primary : modes.Alternate);
+  x.ui.choose(modes.Primary);
+  x.ui.stop();
+  await x.advance(1500);
+  assert.equal(x.state(), 'ServiceDrain');
+  const stopAt = x.ops().lastIndexOf('Stop');
+  assert(stopAt >= 0);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.equal(x.engine.active, 1);
+  x.ui.choose(modes.Alternate);
+  gate.resolve();
+  await x.advance(6500);
+  assert.equal(x.state(), 'ServiceComplete');
+  assert.deepEqual(x.changes.at(-1), ['ServiceComplete', 1]);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.equal(x.ops().slice(stopAt + 1).some(op => op.startsWith('Use')), false);
+  assert.deepEqual([
+    x.stats.starts, x.stats.stops, x.stats.runs, x.stats.releases, x.stats.opens, x.stats.closes,
+    x.stats.observers, x.listeners.size, x.timers.size,
+  ], [1, 1, 1, 1, 1, 1, 0, 0, 0]);
+});
+
+test('a lost selection receipt is not replayed and reattaching reads the live snapshot before cleanup', async () => {
+  const gate = Promise.withResolvers();
+  const x = setup({
+    reply: frame => frame.op === 'UseAlternate' ? '' : undefined,
+    async verify(alternate, count) {
+      if (count === 1) await gate.promise;
+    },
+  });
+  const modes = x.types.SelectionMode;
+  await x.start();
+  x.ui.choose(modes.Alternate);
+  await x.advance(2600);
+  const alternateFrames = x.frames.filter(frame => frame.op === 'UseAlternate');
+  assert.equal(alternateFrames.length, 1);
+  assertSelectionFrame(alternateFrames[0]);
+  const useAt = x.ops().indexOf('UseAlternate');
+  assert(x.ops().slice(useAt + 1).includes('Attach'));
+  assert.equal(x.engine.active, 1);
+  assert.deepEqual(x.engine.checks, [false, true]);
+  assert.equal(x.state(), 'ServiceRun');
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: false, checking: true });
+  await x.advance(1500);
+  assert.equal(x.frames.filter(frame => frame.op === 'UseAlternate').length, 1);
+  assert.equal(x.state(), 'ServiceRun');
+  gate.resolve();
+  await x.advance(2200);
+  assert.equal(x.engine.active, 0);
+  assert.deepEqual(selection(x.snapshot()), { mode: modes.Alternate, alternate: true, checking: false });
+  assert.equal(x.snapshot().checks, 2);
+  await stopAndVerifyCleanup(x, 2);
+  assert.equal(x.frames.filter(frame => frame.op === 'UseAlternate').length, 1);
 });

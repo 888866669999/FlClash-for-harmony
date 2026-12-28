@@ -1,6 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe, ProbeKind, ProbeState } from '../diagnostic/CoreProbe';
+import { SelectionMode, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { brand, Destination, Workspace } from './Workspace';
 
 function probeInfo(): Resource {
@@ -19,6 +20,7 @@ export struct ProbeView {
   @Event review: () => void = () => {};
   @Local state: ProbeState = ProbeState.Idle;
   @Local checks: number = 0;
+  @Local selection?: TunnelSnapshot;
   private revealPending: boolean = false;
   private readonly revealStatus = (): void => {
     this.cancelReveal();
@@ -35,10 +37,13 @@ export struct ProbeView {
       this.scroller.scrollBy(0, top - 8);
     }
   };
-  private readonly changed = (state: ProbeState, checks: number): void => {
+  private readonly changed = (state: ProbeState, checks: number, snapshot?: TunnelSnapshot): void => {
     if (state !== this.state && state !== ProbeState.Idle && !this.revealPending) {
       this.revealPending = true;
       this.getUIContext().getUIObserver().on('didLayout', this.revealStatus);
+    }
+    if (snapshot?.seq !== this.selection?.seq || snapshot?.instance !== this.selection?.instance) {
+      this.selection = snapshot;
     }
     this.checks = checks;
     this.state = state;
@@ -185,6 +190,49 @@ export struct ProbeView {
   }
 
   @LocalBuilder
+  option(mode: SelectionMode, label: Resource) {
+    Button({ type: ButtonType.Capsule }) {
+      Text(label)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.selection?.mode === mode ? $r('app.color.on_accent') : $r('app.color.accent'))
+        .textAlign(TextAlign.Center)
+        .padding({ top: 10, bottom: 10, left: 4, right: 4 })
+    }
+    .id('proxy-' + mode)
+    .buttonStyle(this.selection?.mode === mode ? ButtonStyleMode.EMPHASIZED : ButtonStyleMode.NORMAL)
+    .backgroundColor(this.selection?.mode === mode ? $r('app.color.accent') : undefined)
+    .accessibilityText(label)
+    .accessibilitySelected(this.selection?.mode === mode)
+    .constraintSize({ minHeight: 48 })
+    .layoutWeight(1)
+    .onClick(() => coreProbe.choose(mode))
+  }
+
+  @LocalBuilder
+  selector() {
+    Column({ space: 10 }) {
+      Text($r('app.string.selector_title'))
+        .fontSize(18)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.primary_text'))
+      Row({ space: 8 }) {
+        this.option(SelectionMode.Auto, $r('app.string.selector_auto'))
+        this.option(SelectionMode.Primary, $r('app.string.selector_primary'))
+        this.option(SelectionMode.Alternate, $r('app.string.selector_alternate'))
+      }
+      .width('100%')
+      Text(this.selection?.checking ? $r('app.string.selector_checking') :
+        (this.selection?.alternate ? $r('app.string.selector_verified_b') : $r('app.string.selector_verified_a')))
+        .id('proxy-result')
+        .fontSize(14)
+        .fontColor($r('app.color.secondary_text'))
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+  }
+
+  @LocalBuilder
   controls() {
     if (this.busy) {
       Button(this.state === ProbeState.ServiceRun || this.state === ProbeState.ServiceLost ?
@@ -195,6 +243,9 @@ export struct ProbeView {
         .fontColor($r('app.color.accent'))
         .enabled(this.state !== ProbeState.Stopping && this.state !== ProbeState.ServiceDrain)
         .onClick(() => coreProbe.cancel())
+      if (bridge.serviceLab && this.state === ProbeState.ServiceRun && this.selection) {
+        this.selector()
+      }
     } else {
       Button(this.state === ProbeState.Passed ? $r('app.string.probe_repeat') : $r('app.string.probe_start'))
         .width('100%')

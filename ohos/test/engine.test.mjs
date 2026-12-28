@@ -206,7 +206,7 @@ function setup({
   loadConfig(modules['./Configuration'] = {}, key => modules[key]);
   loadCheck(check, key => modules[key]);
   return {
-    requests, files, sessions, stages, packets,
+    requests, files, sessions, stages, packets, EngineCheck: check.EngineCheck,
     get proxyCalls() { return prepareProxyCalls; },
     get checkProxyCalls() { return checkProxyCalls; },
     get proxyOutcomes() { return proxyOutcomes; },
@@ -218,6 +218,17 @@ function setup({
       assert(files.every(item => item.closed));
     },
   };
+}
+
+function trackRouteWaits(x, system, onOriginal) {
+  const waits = [];
+  const waitForRoute = x.tunnel.waitForRoute.bind(x.tunnel);
+  x.tunnel.waitForRoute = async (client, route) => {
+    waits.push({ route, destroyed: system.destroyCalls });
+    if (route === 'original' && onOriginal) return onOriginal();
+    await waitForRoute(client, route);
+  };
+  return waits;
 }
 
 test('one session loads only the reject profile, checks a local packet and stops both services', async () => {
@@ -576,6 +587,21 @@ test('system proxy accepts a stable pre-existing drop count, not drops during tr
   x.closed();
 });
 
+test('ordinary system check rejects when the original route is not confirmed', async () => {
+  const system = simulatedVpn();
+  const x = setup({ system });
+  const waits = trackRouteWaits(x, system, () => { throw new Error('Unexpected route'); });
+  await assert.rejects(x.run(), /Core check failed/);
+  assert.deepEqual(waits, [
+    { route: 'tunnel', destroyed: 0 },
+    { route: 'original', destroyed: 1 },
+  ]);
+  assert.equal(system.destroyCalls, 1);
+  assert(!x.stages.includes('extension.vpn_restored'));
+  assert(!x.tunnel.owned);
+  x.closed();
+});
+
 const statsErrors = [
   ['first missing tun', 'first', r => { delete r.result.tun; }],
   ['first negative rxPackets', 'first', r => { r.result.tun.rxPackets = -1; }],
@@ -635,19 +661,27 @@ for (const [label, snapshot, change] of statsErrors) {
       Array(x.statsCalls).fill('core.stats'), stopBoth,
     ));
     assert.equal(system.destroyCalls, 1);
+    assert(x.stages.includes('extension.vpn_restored'));
     assert(!x.tunnel.owned);
     x.closed();
   });
 }
 
-test('system proxy protect failure rejects the callback and cleans up', async () => {
+test('system proxy protect failure still verifies the original route and cleans up', async () => {
   const system = simulatedVpn({ protectProxy: async () => { throw new Error('denied'); } });
   const x = setup({ system });
+  const waits = trackRouteWaits(x, system);
   await assert.rejects(x.run());
   assert.deepEqual(x.proxyOutcomes, [false]);
   assert.deepEqual(system.protectCalls, [25, 36]);
   assert.deepEqual(x.requests, through('tun.start').concat(['core.stats'], stopBoth));
+  assert.deepEqual(waits, [
+    { route: 'tunnel', destroyed: 0 },
+    { route: 'original', destroyed: 1 },
+  ]);
   assert(x.stages.includes('extension.vpn_protected'));
+  assert(x.stages.includes('extension.vpn_restored'));
+  assert.equal(x.stages.at(-1), 'proxy');
   assert(!x.stages.includes('extension.proxy_protected'));
   assert(!x.stages.includes('extension.proxy_verified'));
   assert(!x.stages.includes('extension.vpn_verified'));
@@ -726,12 +760,13 @@ for (const stage of ['generateVpnId', 'create', 'protect', 'destroy']) {
   });
 }
 
-test('cancel while awaiting proxy protect replies false and cleans up', async () => {
+test('cancel while awaiting proxy protect still verifies the original route and cleans up', async () => {
   const started = Promise.withResolvers(), gate = Promise.withResolvers();
   const system = simulatedVpn({
     protectProxy: async () => { started.resolve(); await gate.promise; },
   });
   const x = setup({ system });
+  const waits = trackRouteWaits(x, system);
   const result = x.run();
   await started.promise;
   x.cancel();
@@ -741,7 +776,13 @@ test('cancel while awaiting proxy protect replies false and cleans up', async ()
   assert.deepEqual(x.proxyOutcomes, [false]);
   assert.deepEqual(system.protectCalls, [25, 36]);
   assert.deepEqual(x.requests, through('tun.start').concat(['core.stats'], stopBoth));
+  assert.deepEqual(waits, [
+    { route: 'tunnel', destroyed: 0 },
+    { route: 'original', destroyed: 1 },
+  ]);
   assert(x.stages.includes('extension.vpn_protected'));
+  assert(x.stages.includes('extension.vpn_restored'));
+  assert.equal(x.stages.at(-1), 'proxy');
   assert(!x.stages.includes('extension.proxy_protected'));
   assert(!x.stages.includes('extension.proxy_verified'));
   assert(!x.stages.includes('extension.vpn_verified'));
@@ -783,7 +824,7 @@ for (const snapshot of [1, 2]) {
   });
 }
 
-test('failed VPN destruction stays owned and retries after rejection or synchronous throw', async () => {
+test('failed VPN destruction checks the route, stays owned and retries after rejection or synchronous throw', async () => {
   const system = simulatedVpn();
   const destroy = system.destroy;
   let attempts = 0;
@@ -794,8 +835,15 @@ test('failed VPN destruction stays owned and retries after rejection or synchron
     return destroy.apply(this, args);
   };
   const x = setup({ system });
+  const waits = trackRouteWaits(x, { get destroyCalls() { return attempts; } }, () => {
+    throw new Error('still routed');
+  });
   await assert.rejects(x.run());
   assert.equal(attempts, 1);
+  assert.deepEqual(waits, [
+    { route: 'tunnel', destroyed: 0 },
+    { route: 'original', destroyed: 1 },
+  ]);
   assert(x.tunnel.owned);
   assert(system.connected);
   assert(!x.stages.includes('extension.vpn_restored'));
@@ -812,3 +860,53 @@ test('failed VPN destruction stays owned and retries after rejection or synchron
   assert.equal(system.destroyCalls, 1);
   x.closed();
 });
+
+test('unconfirmed VPN destruction cannot be cleared by an original route', async () => {
+  const system = simulatedVpn();
+  system.destroy = async function (...args) {
+    assert.deepEqual(args, ['owned']);
+    assert(this.connected);
+    this.events.push('destroy');
+    ++this.destroyCalls;
+    throw new Error('service unavailable');
+  };
+  const x = setup({ system });
+  const waits = trackRouteWaits(x, system, () => {});
+  await assert.rejects(x.run(), /Core check failed/);
+  assert.deepEqual(waits, [
+    { route: 'tunnel', destroyed: 0 },
+    { route: 'original', destroyed: 1 },
+  ]);
+  assert(x.tunnel.owned);
+  assert(system.connected);
+  x.closed();
+});
+
+for (const [label, destroyFails, routeFails] of [
+  ['route verification', false, true],
+  ['VPN destruction', true, false],
+  ['both', true, true],
+]) {
+  test(`lease cleanup marks uncertain and rejects on ${label} failure`, async () => {
+    const x = setup();
+    let uncertain = 0;
+    const routes = [];
+    const system = {
+      owned: true,
+      async destroy() {
+        if (destroyFails) throw new Error('service unavailable');
+        this.owned = false;
+      },
+      async waitForRoute(_, route) {
+        routes.push(route);
+        if (routeFails) throw new Error('Unexpected route');
+      },
+    };
+    const lease = { uncertain() { ++uncertain; } };
+    const engine = new x.EngineCheck(() => true, lease);
+    await assert.rejects(engine.remove({}, system), /VPN removal unconfirmed/);
+    assert.deepEqual(routes, ['original']);
+    assert.equal(uncertain, 1);
+    assert.equal(system.owned, destroyFails);
+  });
+}

@@ -128,3 +128,271 @@ test('stop notifies every resource once, including after a throwing handler and 
   await x.advance(6000);
   assert.deepEqual([x.snapshot().phase, x.timers.size], ['cleanupUnknown', 0]);
 });
+
+test('selection modes start auto/A and choose accepts only a live running generation', async () => {
+  const checks = [];
+  const ready = Promise.withResolvers(), attach = Promise.withResolvers();
+  let runs = 0, x;
+  x = setup(async lease => {
+    runs++;
+    await ready.promise;
+    lease.attaching();
+    await attach.promise;
+    await lease.hold(async alternate => { checks.push(alternate); });
+  });
+  const { types, service, snapshot, advance, timers } = x;
+  assert.deepEqual([types.SelectionMode.Auto, types.SelectionMode.Primary, types.SelectionMode.Alternate],
+    ['auto', 'primary', 'alternate']);
+  const idle = snapshot();
+  for (const mode of ['auto', 'primary', 'alternate', 'bogus']) assert.equal(service.choose(mode), false);
+  assert.deepEqual(snapshot(), idle);
+  service.start();
+  assert.equal(snapshot().phase, 'preparing');
+  const preparing = snapshot();
+  for (const mode of ['auto', 'primary', 'alternate', 'bogus']) assert.equal(service.choose(mode), false);
+  assert.deepEqual(snapshot(), preparing);
+  ready.resolve();
+  await advance(0);
+  assert.equal(snapshot().phase, 'attaching');
+  const attaching = snapshot();
+  for (const mode of ['auto', 'primary', 'alternate', 'bogus']) assert.equal(service.choose(mode), false);
+  assert.deepEqual(snapshot(), attaching);
+  attach.resolve();
+  await advance(0);
+  const first = snapshot();
+  assert.deepEqual([first.phase, first.generation, first.checks, first.mode, first.alternate, first.checking,
+    first.revision, first.errorCode], ['running', 1, 1, 'auto', false, false, 'local-v3', 'none']);
+  assert.equal(runs, 1);
+  assert.equal(service.choose('bogus'), false);
+  assert.deepEqual(snapshot(), first);
+  assert.equal(service.choose(types.SelectionMode.Auto), true);
+  assert.deepEqual(snapshot(), first);
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  const selected = snapshot();
+  assert.deepEqual([selected.mode, selected.alternate, selected.checking, selected.checks, selected.generation],
+    ['primary', false, true, 1, 1]);
+  assert(selected.seq > first.seq);
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  assert.deepEqual(snapshot(), selected);
+  await advance(0);
+  const verified = snapshot();
+  assert.deepEqual([verified.mode, verified.alternate, verified.checking, verified.checks], ['primary', false, false, 2]);
+  assert.deepEqual(checks, [false]);
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  assert.deepEqual(snapshot(), verified);
+  service.stop();
+  const stopping = snapshot();
+  assert.deepEqual([stopping.phase, stopping.checking], ['stopping', false]);
+  for (const mode of ['auto', 'primary', 'alternate', 'bogus']) assert.equal(service.choose(mode), false);
+  assert.deepEqual(snapshot(), stopping);
+  await advance(0);
+  assert.equal(snapshot().phase, 'idle');
+  const stopped = snapshot();
+  for (const mode of ['auto', 'primary', 'alternate', 'bogus']) assert.equal(service.choose(mode), false);
+  assert.deepEqual(snapshot(), stopped);
+  assert.equal(timers.size, 0);
+  const unknown = setup(async lease => {
+    lease.onStop(() => { throw new Error('uncertain'); });
+    await hold(lease);
+  });
+  unknown.service.start();
+  unknown.service.stop();
+  const uncertain = unknown.snapshot();
+  assert.equal(uncertain.phase, 'cleanupUnknown');
+  for (const mode of ['auto', 'primary', 'alternate', 'bogus']) assert.equal(unknown.service.choose(mode), false);
+  assert.deepEqual(unknown.snapshot(), uncertain);
+});
+
+test('manual selection verifies immediately and rechecks the same node while auto waits before alternating', async () => {
+  const checks = [];
+  let x;
+  x = setup(async lease => {
+    lease.attaching();
+    await lease.hold(async alternate => { checks.push({ alternate, time: x.now() }); });
+  });
+  const { types, service, snapshot, advance } = x;
+  service.start();
+  const initial = snapshot();
+  assert.deepEqual([initial.phase, initial.mode, initial.alternate, initial.checks, initial.checking],
+    ['running', 'auto', false, 1, false]);
+  await advance(5000);
+  assert.deepEqual(checks, [{ alternate: true, time: 5000 }]);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checks, snapshot().checking],
+    ['auto', true, 2, false]);
+  assert.equal(service.choose(types.SelectionMode.Alternate), true);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['alternate', true, true, 2]);
+  assert.equal(service.choose(types.SelectionMode.Alternate), true);
+  await advance(0);
+  assert.deepEqual(checks.at(-1), { alternate: true, time: 5000 });
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checks, snapshot().checking],
+    ['alternate', true, 3, false]);
+  await advance(4999);
+  assert.equal(checks.length, 2);
+  await advance(1);
+  assert.equal(checks.length, 3);
+  assert.deepEqual(checks.at(-1), { alternate: true, time: 10000 });
+  assert.deepEqual([snapshot().alternate, snapshot().checks], [true, 4]);
+  assert.equal(service.choose(types.SelectionMode.Auto), true);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['auto', true, false, 4]);
+  await advance(4999);
+  assert.equal(checks.length, 3);
+  await advance(1);
+  assert.equal(checks.length, 4);
+  assert.deepEqual(checks.at(-1), { alternate: false, time: 15000 });
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checks, snapshot().checking],
+    ['auto', false, 5, false]);
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['primary', false, true, 5]);
+  await advance(0);
+  assert.deepEqual(checks.at(-1), { alternate: false, time: 15000 });
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checks, snapshot().checking],
+    ['primary', false, 6, false]);
+  await advance(5000);
+  assert.deepEqual(checks.at(-1), { alternate: false, time: 20000 });
+  assert.deepEqual([snapshot().alternate, snapshot().checks], [false, 7]);
+  const stablePrimary = snapshot();
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  assert.deepEqual(snapshot(), stablePrimary);
+  await advance(4999);
+  assert.equal(checks.length, 6);
+  await advance(1);
+  assert.equal(checks.length, 7);
+  assert.deepEqual(checks.at(-1), { alternate: false, time: 25000 });
+  assert.equal(snapshot().checks, 8);
+  assert.equal(service.choose(types.SelectionMode.Auto), true);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['auto', false, false, 8]);
+  await advance(4999);
+  assert.equal(checks.length, 7);
+  await advance(1);
+  assert.equal(checks.length, 8);
+  assert.deepEqual(checks.at(-1), { alternate: true, time: 30000 });
+  assert.deepEqual([snapshot().alternate, snapshot().checks], [true, 9]);
+});
+
+function gatedSelection() {
+  const calls = [], gates = new Map();
+  let active = 0, peak = 0, x;
+  x = setup(async lease => {
+    lease.attaching();
+    await lease.hold(async alternate => {
+      const index = calls.length;
+      calls.push({ alternate, time: x.now() });
+      peak = Math.max(peak, ++active);
+      try {
+        const gate = gates.get(index);
+        if (gate) await gate.promise;
+      } finally { --active; }
+    });
+  });
+  return { x, calls, gates, concurrency: () => [peak, active] };
+}
+
+test('selection changes during verification converge to the latest intent without overlap', async () => {
+  const { x, calls, gates, concurrency } = gatedSelection();
+  const { types, service, snapshot, advance } = x;
+  service.start();
+  const first = Promise.withResolvers();
+  gates.set(0, first);
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  await advance(0);
+  assert.deepEqual(calls, [{ alternate: false, time: 0 }]);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['primary', false, true, 1]);
+  for (const mode of [types.SelectionMode.Alternate, types.SelectionMode.Auto, types.SelectionMode.Primary,
+    types.SelectionMode.Alternate]) assert.equal(service.choose(mode), true);
+  assert.equal(calls.length, 1);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['alternate', false, true, 1]);
+  const second = Promise.withResolvers();
+  gates.set(1, second);
+  first.resolve();
+  await advance(0);
+  assert.deepEqual(calls.map(item => item.alternate), [false, true]);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['alternate', false, true, 2]);
+  assert.deepEqual(concurrency(), [1, 1]);
+  second.resolve();
+  await advance(0);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['alternate', true, false, 3]);
+  assert.deepEqual(concurrency(), [1, 0]);
+  const third = Promise.withResolvers();
+  gates.set(2, third);
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  await advance(0);
+  assert.deepEqual(calls.map(item => item.alternate), [false, true, false]);
+  assert.equal(service.choose(types.SelectionMode.Alternate), true);
+  assert.equal(service.choose(types.SelectionMode.Primary), true);
+  third.resolve();
+  await advance(0);
+  assert.deepEqual(calls.map(item => item.alternate), [false, true, false]);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['primary', false, false, 4]);
+  assert.deepEqual([...concurrency(), calls.length], [1, 0, 3]);
+  const fourth = Promise.withResolvers();
+  gates.set(3, fourth);
+  assert.equal(service.choose(types.SelectionMode.Alternate), true);
+  await advance(0);
+  assert.deepEqual(calls.at(-1), { alternate: true, time: 0 });
+  assert.equal(service.choose(types.SelectionMode.Auto), true);
+  assert.deepEqual([snapshot().mode, snapshot().checking, snapshot().checks], ['auto', true, 4]);
+  fourth.resolve();
+  await advance(0);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['auto', true, false, 5]);
+  assert.equal(calls.length, 4);
+  await advance(4999);
+  assert.equal(calls.length, 4);
+  await advance(1);
+  assert.deepEqual([calls.length, calls.at(-1)], [5, { alternate: false, time: 5000 }]);
+  assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+    ['auto', false, false, 6]);
+  assert.deepEqual([...concurrency(), calls.length], [1, 0, 5]);
+});
+
+test('selection work never overlaps or extends the running deadline, and stop or timeout discards late verification', async () => {
+  for (const kind of ['stop', 'timeout']) {
+    const { x, calls, gates, concurrency } = gatedSelection();
+    const { types, service, snapshot, advance, timers } = x;
+    service.start();
+    await advance(5000);
+    assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checks], ['auto', true, 2]);
+    const late = Promise.withResolvers();
+    gates.set(1, late);
+    assert.equal(service.choose(types.SelectionMode.Primary), true);
+    await advance(0);
+    assert.deepEqual([snapshot().mode, snapshot().alternate, snapshot().checking, snapshot().checks],
+      ['primary', true, true, 2]);
+    assert.deepEqual(calls.map(item => item.alternate), [true, false]);
+    if (kind === 'stop') {
+      await advance(1000);
+      service.stop();
+    } else {
+      await advance(54999);
+      assert.equal(service.choose(types.SelectionMode.Alternate), true);
+      assert.equal(snapshot().phase, 'running');
+      await advance(1);
+      assert.equal(x.now(), 60000);
+    }
+    assert.equal(snapshot().phase, 'stopping');
+    assert.deepEqual([snapshot().checking, snapshot().alternate, snapshot().checks, snapshot().errorCode],
+      [false, true, 2, 'none']);
+    const interrupted = snapshot();
+    for (const mode of ['auto', 'primary', 'alternate']) assert.equal(service.choose(mode), false);
+    assert.deepEqual(snapshot(), interrupted);
+    late.resolve();
+    await advance(0);
+    const settled = snapshot();
+    assert.equal(settled.phase, 'idle');
+    assert.deepEqual([settled.alternate, settled.checks, settled.checking, settled.errorCode],
+      [true, 2, false, 'none']);
+    for (const mode of ['auto', 'primary', 'alternate']) assert.equal(service.choose(mode), false);
+    assert.deepEqual(snapshot(), settled);
+    assert.deepEqual(calls.map(item => item.alternate), [true, false]);
+    assert.deepEqual([...concurrency(), timers.size], [1, 0, 0]);
+  }
+});

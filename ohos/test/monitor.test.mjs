@@ -631,11 +631,11 @@ async function subscribe(h) {
   await proxies;
 }
 
-function probe(h, calls) {
+function probe(h, calls, target = false) {
   return outcome(h.client.verifyProxy(async selected => {
     calls.push(selected);
     return 45001;
-  }));
+  }, target));
 }
 
 async function ready(h) {
@@ -652,7 +652,7 @@ async function ready(h) {
 
 async function beginSelect(h) {
   const calls = await ready(h);
-  const pending = probe(h, calls);
+  const pending = probe(h, calls, true);
   await flush();
   assert.deepEqual(h.sent.at(-1), {
     jsonrpc: '2.0', id: 6, method: 'proxy.select', params: { group: 'GLOBAL', proxy: alternate },
@@ -1043,4 +1043,24 @@ test('selector proofs reject wrong leaf chains for primary and alternate selecti
   assert.deepEqual(alternateRun.failures, ['failed']);
   assert.equal(alternateRun.sent.filter(frame => frame.method === '$/credit').length, credits);
   cancelled(alternateRun);
+});
+
+test('rechecking the same leaf requires fresh proof without a redundant proxy.select', async () => {
+  for (const target of [false, true]) {
+    const h = setup();
+    const calls = target ? await confirmAlternate(h) : await ready(h);
+    const start = calls.length;
+    for (let i = 1; i <= 3; i++) {
+      const proof = probe(h, calls, target);
+      await flush();
+      assert.equal(calls.at(-1), target);
+      const seq = start + i;
+      h.event({ sub: 12, seq, data: [connectionDelta(target ? alternate : primary, seq)] });
+      assert.deepEqual(await proof, { ok: true, value: target });
+    }
+    assert.equal(calls.length, start + 3);
+    assert.equal(h.sent.filter(frame => frame.method === 'proxy.select').length, Number(target));
+    h.client.close();
+    cancelled(h);
+  }
 });
