@@ -1,5 +1,6 @@
+use crate::inventory::{Page, Target};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use granit_parser::{ErrorKind, Event, Parser, ScalarStyle, StrInput};
 
@@ -32,17 +33,19 @@ enum Role {
     Groups,
     Rules,
     Node,
+    Group,
     Other,
 }
 
-struct Inspector<'a> {
+struct Inspector<'a, 'p> {
+    page: Option<&'p mut Page<'a>>,
     parser: Parser<'a, StrInput<'a>>,
     events: usize,
-    names: HashSet<Cow<'a, str>>,
+    names: HashMap<Cow<'a, str>, Option<Target>>,
     counts: Counts,
 }
 
-impl<'a> Inspector<'a> {
+impl<'a> Inspector<'a, '_> {
     fn next(&mut self) -> Result<Event<'a>, Problem> {
         self.events += 1;
         if self.events > MAX_EVENTS {
@@ -77,7 +80,7 @@ impl<'a> Inspector<'a> {
             (Event::MappingStart(..) | Event::SequenceStart(..), _) if depth > MAX_DEPTH => {
                 Err(Problem::Limit)
             }
-            (Event::MappingStart(..), Role::Root | Role::Node | Role::Other) => {
+            (Event::MappingStart(..), Role::Root | Role::Node | Role::Group | Role::Other) => {
                 self.mapping(role, depth)
             }
             (
@@ -92,6 +95,8 @@ impl<'a> Inspector<'a> {
     fn mapping(&mut self, role: Role, depth: usize) -> Result<(), Problem> {
         let mut keys = HashSet::new();
         let mut name = None;
+        let mut kind = None;
+        let mut members = Some(0);
         loop {
             let key = match self.next()? {
                 Event::MappingEnd => break,
@@ -109,23 +114,69 @@ impl<'a> Inspector<'a> {
                 (Role::Root, "proxies") => self.value(event, Role::Proxies, depth + 1)?,
                 (Role::Root, "proxy-groups") => self.value(event, Role::Groups, depth + 1)?,
                 (Role::Root, "rules") => self.value(event, Role::Rules, depth + 1)?,
-                (Role::Node, "name") => name = Some(required(event)?),
-                (Role::Node, "type") => {
-                    required(event)?;
+                (Role::Node | Role::Group, "name") => name = Some(required(event)?),
+                (Role::Node | Role::Group, "type") => kind = Some(required(event)?),
+                (Role::Group, "proxies")
+                    if self
+                        .page
+                        .as_ref()
+                        .is_some_and(|page| page.counts_members(self.counts.groups + 1)) =>
+                {
+                    members = self.members(event, depth + 1)?;
                 }
                 _ => self.value(event, Role::Other, depth + 1)?,
             }
             keys.insert(key);
         }
-        if matches!(role, Role::Node) {
-            if !keys.contains("type") {
-                return Err(Problem::Syntax);
-            }
-            if !self.names.insert(name.ok_or(Problem::Syntax)?) {
+        if matches!(role, Role::Node | Role::Group) {
+            let kind = kind.ok_or(Problem::Syntax)?;
+            let group = matches!(role, Role::Group);
+            let count = if group {
+                &mut self.counts.groups
+            } else {
+                &mut self.counts.proxies
+            };
+            let target = self
+                .page
+                .as_mut()
+                .and_then(|page| page.row(group, *count, &kind, members));
+            if self
+                .names
+                .insert(name.ok_or(Problem::Syntax)?, target)
+                .is_some()
+            {
                 return Err(Problem::Duplicate);
             }
+            *count += 1;
         }
         Ok(())
+    }
+
+    fn members(&mut self, event: Event<'a>, depth: usize) -> Result<Option<u32>, Problem> {
+        if !matches!(event, Event::SequenceStart(..)) || depth > MAX_DEPTH {
+            self.value(event, Role::Other, depth)?;
+            return Ok(None);
+        }
+        let mut count = Some(0);
+        loop {
+            match self.next()? {
+                Event::SequenceEnd => return Ok(count),
+                scalar @ Event::Scalar(..) => {
+                    if let (Some(index), Ok(name)) = (count, required(scalar)) {
+                        if let Some(page) = &mut self.page {
+                            page.member(index, name);
+                        }
+                        count = Some(index + 1);
+                    } else {
+                        count = None;
+                    }
+                }
+                item => {
+                    self.value(item, Role::Other, depth + 1)?;
+                    count = None;
+                }
+            }
+        }
     }
 
     fn sequence(&mut self, role: Role, depth: usize) -> Result<(), Problem> {
@@ -135,14 +186,8 @@ impl<'a> Inspector<'a> {
                 return Ok(());
             }
             match role {
-                Role::Proxies | Role::Groups => {
-                    self.value(event, Role::Node, depth + 1)?;
-                    if matches!(role, Role::Proxies) {
-                        self.counts.proxies += 1;
-                    } else {
-                        self.counts.groups += 1;
-                    }
-                }
+                Role::Proxies => self.value(event, Role::Node, depth + 1)?,
+                Role::Groups => self.value(event, Role::Group, depth + 1)?,
                 Role::Rules => {
                     required(event)?;
                     self.counts.rules += 1;
@@ -171,6 +216,13 @@ pub(crate) fn inspect(bytes: &[u8]) -> Result<Counts, Problem> {
 }
 
 pub(crate) fn checked(bytes: &[u8]) -> Result<(&str, Counts), Problem> {
+    project(bytes, None)
+}
+
+pub(crate) fn project<'a>(
+    bytes: &'a [u8],
+    page: Option<&mut Page<'a>>,
+) -> Result<(&'a str, Counts), Problem> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(Problem::Size);
     }
@@ -185,9 +237,10 @@ pub(crate) fn checked(bytes: &[u8]) -> Result<(&str, Counts), Problem> {
         block_nesting_limit: MAX_DEPTH,
     };
     let mut reader = Inspector {
+        page,
         parser: Parser::new_from_str_with_options(text, options),
         events: 0,
-        names: HashSet::new(),
+        names: HashMap::new(),
         counts: Counts::default(),
     };
     if !matches!(reader.next()?, Event::StreamStart)
@@ -202,6 +255,9 @@ pub(crate) fn checked(bytes: &[u8]) -> Result<(&str, Counts), Problem> {
     }
     if !matches!(reader.next()?, Event::StreamEnd) {
         return Err(Problem::Unsupported);
+    }
+    if let Some(page) = reader.page {
+        page.finish(reader.counts.proxies, reader.counts.groups, &reader.names);
     }
     Ok((text, reader.counts))
 }

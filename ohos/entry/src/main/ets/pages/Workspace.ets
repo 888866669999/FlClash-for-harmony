@@ -1,6 +1,7 @@
 @ComponentV2
 export struct Workspace {
   @Require @Param scroller: Scroller;
+  @Param topAligned: boolean = false;
   @Local short: boolean = false;
   @BuilderParam summary: () => void;
   @BuilderParam controls: () => void;
@@ -27,7 +28,7 @@ export struct Workspace {
             .width('100%')
           }
         }
-        .alignItems(ItemAlign.Center)
+        .alignItems(this.topAligned ? ItemAlign.Start : ItemAlign.Center)
         .width('100%')
       }
       .width('100%')
@@ -36,6 +37,7 @@ export struct Workspace {
     }
     .width('100%')
     .height('100%')
+    .align(this.topAligned ? Alignment.Top : Alignment.Center)
     .scrollBar(BarState.Auto)
     .onSizeChange((_previous: SizeOptions, size: SizeOptions) => {
       const short = Number(size.height) < 360;

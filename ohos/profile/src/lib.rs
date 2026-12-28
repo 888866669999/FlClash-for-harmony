@@ -1,5 +1,6 @@
 mod candidate;
 mod inspect;
+mod inventory;
 #[cfg(any(test, feature = "apply-lab"))]
 mod journal;
 mod store;
@@ -91,7 +92,11 @@ pub unsafe extern "C" fn flclash_profile(
             length,
             output,
             capacity,
-            |root, op, rev, bytes| response(store::transact(root, op, rev, bytes)),
+            |root, op, rev, bytes| match op {
+                "nodes" | "groups" | "members" => store::inventory(root, op, rev, bytes)
+                    .unwrap_or_else(|error| response(Err(error))),
+                _ => response(store::transact(root, op, rev, bytes)),
+            },
         )
     }
 }

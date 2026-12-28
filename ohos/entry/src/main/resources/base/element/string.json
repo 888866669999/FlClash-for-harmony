@@ -213,6 +213,78 @@
       "value": "Open Local profiles to import a YAML file with inline proxies. This build supports offline checks only. It won’t connect using your profile."
     },
     {
+      "name": "inventory_title",
+      "value": "Proxies and groups"
+    },
+    {
+      "name": "inventory_hint",
+      "value": "Listed in file order. Names are hidden. A listed type does not mean the proxy can connect."
+    },
+    {
+      "name": "inventory_groups_hint",
+      "value": "Open a group to see members listed in the file. Providers are not expanded. A dash means the list could not be counted."
+    },
+    {
+      "name": "inventory_detail_hint",
+      "value": "Numbers refer to proxies and groups in this profile. Nested groups and providers are not expanded."
+    },
+    {
+      "name": "inventory_detail",
+      "value": "Group #%1$s · Static members"
+    },
+    {
+      "name": "inventory_node_id",
+      "value": "Proxy #%1$s"
+    },
+    {
+      "name": "inventory_group_id",
+      "value": "Group #%1$s"
+    },
+    {
+      "name": "inventory_builtin",
+      "value": "Built-in"
+    },
+    {
+      "name": "inventory_missing",
+      "value": "Unresolved"
+    },
+    {
+      "name": "inventory_single",
+      "value": "%1$s of %2$s"
+    },
+    {
+      "name": "inventory_empty",
+      "value": "This profile has no groups."
+    },
+    {
+      "name": "inventory_nodes",
+      "value": "Proxies · %1$s"
+    },
+    {
+      "name": "inventory_groups",
+      "value": "Groups · %1$s"
+    },
+    {
+      "name": "inventory_other",
+      "value": "Other"
+    },
+    {
+      "name": "inventory_members",
+      "value": "Entries: %1$s"
+    },
+    {
+      "name": "inventory_range",
+      "value": "%1$s–%2$s of %3$s"
+    },
+    {
+      "name": "inventory_prev",
+      "value": "Previous"
+    },
+    {
+      "name": "inventory_next",
+      "value": "Next"
+    },
+    {
       "name": "profile_title",
       "value": "Local profiles"
     },

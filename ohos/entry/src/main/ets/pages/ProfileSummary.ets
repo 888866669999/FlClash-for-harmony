@@ -63,6 +63,12 @@ struct Metric {
   }
 }
 
+export function profileLabel(draft: Draft, id: number): Resource {
+  const name = profileName(draft, id);
+  return name ? $r('app.string.profile_named', id.toString(), name) :
+    $r('app.string.profile_number', id.toString());
+}
+
 @ComponentV2
 export struct ProfileSummary {
   @Require @Param library: ProfileLibrary;
@@ -70,15 +76,9 @@ export struct ProfileSummary {
   @Param interactive: boolean = true;
   @Event onSwitch: () => void = () => {};
 
-  private label(id: number): Resource {
-    const name = profileName(this.draft, id);
-    return name ? $r('app.string.profile_named', id.toString(), name) :
-      $r('app.string.profile_number', id.toString());
-  }
-
   private options(): SelectOption[] {
     return this.draft.ids.map((id: number): SelectOption => {
-      return { value: this.label(id) };
+      return { value: profileLabel(this.draft, id) };
     });
   }
 
@@ -95,7 +95,7 @@ export struct ProfileSummary {
       if (this.draft.ids.length > 1 && !this.library.pending) {
         Select(this.options())
           .selected(this.draft.ids.indexOf(this.draft.selected))
-          .value(this.label(this.draft.selected))
+          .value(profileLabel(this.draft, this.draft.selected))
           .optionWidth(OptionWidthMode.FIT_TRIGGER)
           .width('100%')
           .constraintSize({ minHeight: 48 })
@@ -104,7 +104,7 @@ export struct ProfileSummary {
           .enabled(this.interactive)
           .onSelect(this.switchFrom(this.draft))
       } else {
-        Text(this.label(this.draft.selected))
+        Text(profileLabel(this.draft, this.draft.selected))
           .width('100%')
           .constraintSize({ minHeight: this.draft.ids.length > 1 ? 48 : 0 })
           .maxLines(3)

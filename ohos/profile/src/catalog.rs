@@ -171,9 +171,13 @@ impl Catalog {
         Ok(store)
     }
 
+    pub(super) fn selected_id(&self) -> u32 {
+        self.entries[self.selected].id
+    }
+
     pub(super) fn selection(&self) -> Selection {
         Selection {
-            selected: self.entries[self.selected].id,
+            selected: self.selected_id(),
             profiles: self
                 .entries
                 .iter()

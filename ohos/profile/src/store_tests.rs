@@ -10,6 +10,9 @@ use std::thread;
 #[path = "collection_tests.rs"]
 mod collection;
 
+#[path = "inventory_tests.rs"]
+mod inventory_tests;
+
 pub(super) const A: &[u8] = b"proxies: [{name: n1, type: ss}, {name: n2, type: ss}]\nproxy-groups: [{name: g, type: select}]\nrules: [a, b]\n";
 pub(super) const B: &[u8] = b"proxies: [{name: other, type: ss}]\n";
 

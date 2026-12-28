@@ -303,6 +303,28 @@ pub(super) fn current(dir: &Path, expected: u32) -> Result<Zeroizing<Vec<u8>>, F
     Ok(shelf.store.current)
 }
 
+pub(super) fn inventory(
+    dir: &Path,
+    operation: &str,
+    expected: u32,
+    input: &[u8],
+) -> Result<String, Failure> {
+    let (shelf, _) = load(dir)?;
+    shelf.store.expect(expected)?;
+    if shelf.store.current.is_empty() {
+        return Err(Failure::Stale);
+    }
+    let selected = shelf.catalog.as_ref().map_or(1, Catalog::selected_id);
+    let (id, mut page) =
+        crate::inventory::Page::request(operation, input).ok_or(Failure::Storage)?;
+    if id != selected {
+        return Err(Failure::Stale);
+    }
+    crate::inspect::project(&shelf.store.current, Some(&mut page)).map_err(|_| Failure::Corrupt)?;
+    shelf.store.previous_counts()?;
+    page.response(expected, selected).ok_or(Failure::Storage)
+}
+
 pub(super) fn transact(
     dir: &Path,
     op: &str,

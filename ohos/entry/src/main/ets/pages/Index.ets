@@ -3,11 +3,14 @@ import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { coreProbe } from '../diagnostic/CoreProbe';
+import { InventorySection, pageSize } from '../profile/ProxyInventory';
 import { compareStatement, hasConsent, Match, saveConsent } from './Consent';
 import { Dashboard } from './Dashboard';
 import { ProfileLibrary } from './ProfileLibrary';
 import { ProfilePrompt, ProfileView } from './ProfileView';
 import { ProbeView } from './ProbeView';
+import { ProxyBrowser } from './ProxyBrowser';
+import { ProxyView } from './ProxyView';
 import { scrollByKey } from './ScrollKeys';
 import { terms } from './Terms';
 
@@ -18,6 +21,7 @@ enum Page {
   Dashboard,
   Probe,
   Profiles,
+  Inventory,
   Review,
   Error
 }
@@ -32,7 +36,9 @@ struct Index {
   private readonly dashboardScroller: Scroller = new Scroller();
   private readonly library: ProfileLibrary = new ProfileLibrary(this.context.filesDir);
   private readonly probeScroller: Scroller = new Scroller();
+  private readonly inventoryScroller: Scroller = new Scroller();
   private readonly profileScroller: Scroller = new Scroller();
+  @Local browser: ProxyBrowser = new ProxyBrowser();
   @Local page: Page = Page.Loading;
   @Local input: string = '';
   @Local matching: Match = Match.Partial;
@@ -110,7 +116,17 @@ struct Index {
         return true;
       }
     }
-    if (this.page === Page.Review || this.page === Page.Profiles || this.page === Page.Probe) {
+    if (this.page === Page.Inventory) {
+      if (this.browser.detail && this.library.draft) {
+        const offset = Math.floor((this.browser.detail.id - 1) / pageSize) * pageSize;
+        this.inventoryScroller.scrollEdge(Edge.Top);
+        this.browser.show(this.library, InventorySection.Groups, offset);
+        return true;
+      }
+      this.browser.close();
+    }
+    if (this.page === Page.Review || this.page === Page.Profiles ||
+      this.page === Page.Inventory || this.page === Page.Probe) {
       this.page = home;
       return true;
     }
@@ -217,8 +233,19 @@ struct Index {
           scroller: this.dashboardScroller,
           library: this.library,
           profiles: () => { this.page = Page.Profiles; },
+          inventory: () => {
+            this.browser = new ProxyBrowser();
+            this.page = Page.Inventory;
+          },
           probe: () => { this.page = Page.Probe; },
           review: () => { this.page = Page.Review; }
+        })
+      } else if (this.page === Page.Inventory) {
+        ProxyView({
+          scroller: this.inventoryScroller,
+          browser: this.browser,
+          library: this.library,
+          back: () => { this.onBackPress(); }
         })
       } else if (this.page === Page.Probe) {
         ProbeView({
@@ -266,6 +293,8 @@ struct Index {
           return scrollByKey(this.dashboardScroller, event);
         case Page.Probe:
           return scrollByKey(this.probeScroller, event);
+        case Page.Inventory:
+          return scrollByKey(this.inventoryScroller, event);
         case Page.Profiles:
           return scrollByKey(this.profileScroller, event);
         case Page.Terms:

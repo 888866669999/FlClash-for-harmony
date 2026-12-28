@@ -146,6 +146,15 @@ impl Store {
             .ok_or(Failure::Stale)
     }
 
+    fn previous_counts(&self) -> Result<Option<Counts>, Failure> {
+        if self.previous.is_empty() {
+            return Ok(None);
+        }
+        inspect(&self.previous)
+            .map(Some)
+            .map_err(|_| Failure::Corrupt)
+    }
+
     fn update(&mut self, operation: &str, expected: u32, input: &[u8]) -> Result<Summary, Failure> {
         if operation != "read" {
             self.expect(expected)?;
@@ -158,11 +167,7 @@ impl Store {
         } else {
             checked(&self.current).map_err(|_| Failure::Corrupt)?
         };
-        let previous = if self.previous.is_empty() {
-            None
-        } else {
-            Some(inspect(&self.previous).map_err(|_| Failure::Corrupt)?)
-        };
+        let previous = self.previous_counts()?;
         let changed = match operation {
             "read" => false,
             "preview" => {
@@ -274,6 +279,16 @@ fn lock_profiles(root: &Path) -> Result<(std::path::PathBuf, File), Failure> {
     let (directory, lock) = open_directory(root, "profiles")?;
     lock.lock()?;
     Ok((directory, lock))
+}
+
+pub(crate) fn inventory(
+    root: &Path,
+    operation: &str,
+    expected: u32,
+    input: &[u8],
+) -> Result<String, Failure> {
+    let (directory, _lock) = lock_profiles(root)?;
+    vault::inventory(&directory, operation, expected, input)
 }
 
 pub(crate) fn transact(

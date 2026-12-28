@@ -213,6 +213,78 @@
       "value": "在「本地配置」中导入含内联节点的 YAML 文件。本版仅支持离线检查，不会使用你的配置连接 VPN。"
     },
     {
+      "name": "inventory_title",
+      "value": "节点与策略组"
+    },
+    {
+      "name": "inventory_hint",
+      "value": "按文件顺序编号，已隐藏名称。显示类型不代表节点可用。"
+    },
+    {
+      "name": "inventory_groups_hint",
+      "value": "点按策略组查看文件中列出的成员。不展开提供者，“—”表示无法统计。"
+    },
+    {
+      "name": "inventory_detail_hint",
+      "value": "按文件顺序显示成员，不展开嵌套组和提供者。编号对应当前配置中的节点和策略组。"
+    },
+    {
+      "name": "inventory_detail",
+      "value": "策略组 #%1$s · 静态成员"
+    },
+    {
+      "name": "inventory_node_id",
+      "value": "节点 #%1$s"
+    },
+    {
+      "name": "inventory_group_id",
+      "value": "策略组 #%1$s"
+    },
+    {
+      "name": "inventory_builtin",
+      "value": "内置"
+    },
+    {
+      "name": "inventory_missing",
+      "value": "未解析"
+    },
+    {
+      "name": "inventory_single",
+      "value": "%1$s / %2$s"
+    },
+    {
+      "name": "inventory_empty",
+      "value": "当前配置没有策略组。"
+    },
+    {
+      "name": "inventory_nodes",
+      "value": "节点 · %1$s"
+    },
+    {
+      "name": "inventory_groups",
+      "value": "策略组 · %1$s"
+    },
+    {
+      "name": "inventory_other",
+      "value": "其他类型"
+    },
+    {
+      "name": "inventory_members",
+      "value": "条目 %1$s"
+    },
+    {
+      "name": "inventory_range",
+      "value": "%1$s–%2$s / %3$s"
+    },
+    {
+      "name": "inventory_prev",
+      "value": "上一页"
+    },
+    {
+      "name": "inventory_next",
+      "value": "下一页"
+    },
+    {
       "name": "profile_title",
       "value": "本地配置"
     },

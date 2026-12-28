@@ -10,6 +10,7 @@ export struct Dashboard {
   @Require @Param scroller: Scroller;
   @Require @Param library: ProfileLibrary;
   @Event profiles: () => void = () => {};
+  @Event inventory: () => void = () => {};
   @Event probe: () => void = () => {};
   @Event review: () => void = () => {};
 
@@ -65,6 +66,10 @@ export struct Dashboard {
         }
       })
     Column() {
+      if (this.library.draft?.proxies) {
+        Destination({ label: $r('app.string.inventory_title'), symbol: $r('sys.symbol.list_bullet'),
+          open: this.inventory })
+      }
       if (!bridge.emulatorBuild) {
         Destination({ label: $r('app.string.probe_title'), symbol: $r('sys.symbol.waveform_path_circle'),
           open: this.probe })

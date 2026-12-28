@@ -9,7 +9,7 @@ export class ProfileLibrary {
   @Trace draft?: Draft;
   @Trace error: string = '';
   @Trace pending: boolean = false;
-  private readonly directory: string;
+  readonly directory: string;
 
   constructor(directory: string) {
     this.directory = directory;

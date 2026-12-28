@@ -165,6 +165,8 @@ git submodule status --recursive
 14. 对照[上游首页](../../lib/views/dashboard/dashboard.dart)和[配置选择](../../lib/views/dashboard/widgets/profiles.dart)核对空库、多份、切换和名称的含义。重跑[共享库测试](../test/profile-library.test.mjs)及[三端组合](../README.md#r4-原生首页与配置切换)：双页应显示同一修订，旧菜单、重复选择、目录变化和旧回执不能串项，恢复及删除后摘要随已提交状态更新。上游切换引发的加载或重启必须等鸿蒙具备用户配置交付、保护和失败回滚后再接，不能用本地选中代替运行成功。
 15. 对照[代理动作](../../lib/providers/actions/proxies.dart)和[协议](../../concord/schema/api.json)核对 `delay.test` 单次请求的参数、毫秒单位、超时、按请求取消及结果字段。跟踪 [URL 测试](../../concord/crates/group/src/urltest.rs)、[HTTP 请求](../../concord/crates/download/src/http.rs)和[代理握手](../../concord/crates/proxy/src/http.rs)的 HEAD 次数、请求头、状态码匹配与延迟返回语义。重跑[时延组合](../README.md#r4-本机时延与组合回归)，分别确认原生应答、核心回执和快照一致，旧结果不得覆盖新节点；批量 `delay.run` 的去重、并发与取消需单独验收。
 
+16. 对照[代理页](../../lib/views/proxies/proxies.dart)和[组标签](../../lib/views/proxies/group_tabs.dart)区分运行中快照与[草稿清单](../README.md#r4-离线节点与策略组)。更新 Concord 后核对[节点类型](../../concord/crates/config/src/proxy/parse.rs)、[组类型](../../concord/crates/config/src/group.rs)、[内置项](../../concord/crates/config/src/builtin.rs)和[配置解析](../../concord/crates/config/src/profile.rs)。重跑[文件投影](../profile/src/inventory_tests.rs)、[桥协议与类型对照](../test/proxy-inventory.test.mjs)和[迟到回执](../test/proxy-browser.test.mjs)。新增类型先核对语义再同步白名单，不透传原文；重复项、前向引用、`GLOBAL`、提供者及换稿后的编号需要分别验收，不把文件顺序当作 `proxy.select` 的目标。
+
 ### E. 逐层验证，不能把命令清单写成已通过
 
 1. **根工程**：按[仓库指令](../../.agents/commands.md)和[测试范围](../../.agents/skills/test-scope/SKILL.md)先 `flutter pub get`、`flutter analyze --no-fatal-infos`。检查依赖锁变化是否预期。只改文档无需触发整套原生构建；更新 gitlink 不能只跑文档检查。
