@@ -1,0 +1,505 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:fl_clash/core/api/core_api.dart';
+import 'package:fl_clash/core/api/core_client.dart';
+import 'package:fl_clash/core/api/dto.dart';
+import 'package:fl_clash/core/api/errors.dart';
+import 'package:fl_clash/core/api/frame_channel.dart';
+import 'package:fl_clash/core/api/rpc_core_api.dart';
+import 'package:fl_clash/core/ohos_observation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+final class _NoPlatform extends Fake implements BinaryMessenger {}
+
+const _engine = {'state': 'running', 'faults': <Object>[]};
+const _requests = <String, JsonMap?>{
+  'engine.state': {'credit': 0},
+  'config.general': null,
+  'core.stats': {'view': 'detail'},
+  'traffic.watch': {
+    'intervalMs': 250,
+    'onlyProxy': false,
+    'credit': 0,
+    'maxBatchMs': 0,
+  },
+  'proxy.watch': {'credit': 0},
+  'connection.watch': {'credit': 0},
+};
+
+JsonMap _sample(int index) => {
+  'up': index,
+  'down': 2 * index,
+  'totalUp': 100 + index,
+  'totalDown': 200 + 2 * index,
+};
+
+String _response(int id, JsonMap result) =>
+    jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result});
+
+String _notification(String method, JsonMap params) =>
+    jsonEncode({'jsonrpc': '2.0', 'method': method, 'params': params});
+
+String _credit(int sub, int n) =>
+    _notification(r'$/credit', {'sub': sub, 'n': n});
+String _cancel(int id) => _notification(r'$/cancel', {'id': id});
+
+Matcher _failsWith(String code) =>
+    throwsA(isA<CoreMethodException>().having((e) => e.code, 'code', code));
+
+final class _OwnerHost {
+  final _reads = <int, Completer<String?>>{};
+  final held = <Completer<void>>[];
+  final writes = <String>[];
+  bool holdWrites = false;
+  int observes = 0;
+  int lastId = 0;
+
+  Completer<String?> get read => _reads[observes]!;
+
+  Future<Object?> handle(MethodCall call) async {
+    switch (call.method) {
+      case 'observe' when call.arguments == null:
+        observes++;
+        return 'attached';
+      case 'readFrame' when call.arguments == null:
+        if (_reads[observes]?.isCompleted == false) {
+          throw PlatformException(code: 'concurrent_read');
+        }
+        _reads[observes] = Completer<String?>();
+        return read.future;
+      case 'writeFrame':
+        final args = call.arguments as Map;
+        if (args.length != 1) throw PlatformException(code: 'write');
+        writes.add(args['frame'] as String);
+        if (holdWrites) {
+          final write = Completer<void>();
+          held.add(write);
+          await write.future;
+        }
+        return null;
+      default:
+        throw MissingPluginException(call.method);
+    }
+  }
+
+  // CoreObservation checks the serialized envelope, including key order.
+  Future<Map<String, int>> requests(Map<String, JsonMap?> expected) async {
+    await pumpEventQueue(times: 1);
+    expect(writes, hasLength(expected.length));
+    final ids = <String, int>{};
+    for (final raw in writes) {
+      final request = jsonDecode(raw) as JsonMap;
+      final method = request['method'] as String;
+      final id = request['id'] as int;
+      expect(id, greaterThan(lastId));
+      lastId = id;
+      ids[method] = id;
+      expect(
+        raw,
+        jsonEncode({
+          'jsonrpc': '2.0',
+          'id': id,
+          'method': method,
+          'params': ?expected[method],
+        }),
+      );
+    }
+    expect(ids.keys, unorderedEquals(expected.keys));
+    writes.clear();
+    return ids;
+  }
+
+  Future<void> deliver(String frame) async {
+    read.complete(frame);
+    await pumpEventQueue(times: 1);
+  }
+
+  Future<void> reply(int id, JsonMap result) => deliver(_response(id, result));
+
+  Future<void> open(int id, int sub, JsonMap snapshot) =>
+      reply(id, {'sub': sub, 'snapshot': snapshot});
+
+  void finish() {
+    for (final read in _reads.values) {
+      if (!read.isCompleted) read.complete(null);
+    }
+    for (final write in held) {
+      if (!write.isCompleted) write.complete();
+    }
+  }
+}
+
+void main() {
+  late _OwnerHost host;
+  late HarmonyObservationChannel channel;
+  late CoreClient client;
+  late RpcCoreApi api;
+  late List<ChannelEvent> events;
+
+  setUp(() {
+    final messenger = TestDefaultBinaryMessenger(_NoPlatform());
+    final platform = MethodChannel(
+      'org.flclash.harmony/ownerLab',
+      const StandardMethodCodec(),
+      messenger,
+    );
+    host = _OwnerHost();
+    messenger.setMockMethodCallHandler(platform, host.handle);
+    addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+    channel = HarmonyObservationChannel(platform);
+    client = CoreClient(channel);
+    api = RpcCoreApi(client);
+    events = [];
+    final listener = channel.events.listen(events.add);
+    addTearDown(listener.cancel);
+    addTearDown(() async {
+      await client.close();
+      await channel.close();
+      host.finish();
+      await messenger.platformMessagesFinished;
+      expect(messenger.pendingMessageCount, 0);
+    });
+  });
+
+  Future<int> attach() async {
+    await channel.attach();
+    final generation = channel.generation!;
+    final ready = (client.ready(), client.ready()).wait;
+    final ids = await host.requests({
+      'core.hello': {
+        'protocol': {'min': 1, 'max': 1},
+        'client': {'name': 'flclash', 'version': ''},
+      },
+    });
+    expect(client.readyGeneration, isNull);
+    expect(client.pendingCount, 1);
+    final build = 'fixture-${host.observes}';
+    await host.reply(ids['core.hello']!, {
+      'protocol': 1,
+      'server': {'implementation': 'concord', 'version': '1', 'build': build},
+      'platform': {
+        'os': 'ohos',
+        'privileged': false,
+        'capabilities': ['tun.inherited', 'host.protect'],
+      },
+      'limits': {'maxMessage': 65536, 'maxBatchBytes': 50000},
+      'methods': _requests.keys.toList(),
+      'features': {'mitm': false, 'ech': false},
+      'engine': _engine,
+    });
+    final (hello, shared) = await ready;
+    expect(shared, same(hello));
+    expect(client.session, same(hello));
+    expect((hello.os, hello.protocol, hello.privileged), ('ohos', 1, false));
+    expect(hello.platformCapabilities, ['tun.inherited', 'host.protect']);
+    expect(hello.engine.state, EngineState.running);
+    expect(hello.engine.faults, isEmpty);
+    expect(hello.build, build);
+    expect(hello.methods, _requests.keys);
+    expect(client.readyGeneration, generation);
+    expect((events.last as ChannelConnected).generation, generation);
+    return generation;
+  }
+
+  test(
+    'six outstanding owner reads decode out of order and refill traffic',
+    () async {
+      final generation = await attach();
+      final result = (
+        api.watchEngineStatus().first,
+        api.general(),
+        api.stats(view: StatsView.detail),
+        api.watchTraffic(intervalMs: 250).take(6).toList(),
+        api.watchProxies().first,
+        api.watchConnections().first,
+      ).wait;
+      final ids = await host.requests(_requests);
+      expect(client.pendingCount, 6);
+      expect(client.watchCount, 4);
+      await host.open(ids['connection.watch']!, 37, {
+        'connections': [
+          {
+            'id': 91,
+            'start': 42,
+            'network': 'tcp',
+            'sourceIp': '192.0.2.1',
+            'sourcePort': 12345,
+            'destinationPort': 443,
+            'host': 'example.test',
+            'inboundType': 'tun',
+            'chains': ['REJECT'],
+            'rule': 'MATCH',
+            'upload': 12,
+            'download': 34,
+          },
+        ],
+      });
+      await host.reply(ids['core.stats']!, {
+        'rss': 4096,
+        'tun': {'rxPackets': 17},
+      });
+      await host.open(ids['proxy.watch']!, 36, {
+        'order': ['本地'],
+        'groups': [
+          {
+            'name': '本地',
+            'type': 'select',
+            'now': 'REJECT',
+            'all': ['REJECT'],
+            'testUrl': '',
+            'hidden': false,
+            'icon': '',
+            'emptyFallback': '',
+          },
+        ],
+        'nodes': [
+          {'name': 'REJECT', 'type': 'reject'},
+        ],
+      });
+      await host.open(ids['engine.state']!, 32, _engine);
+      const sub = 35;
+      await host.open(ids['traffic.watch']!, sub, _sample(0));
+      await host.reply(ids['config.general']!, {
+        'seq': 9,
+        'mode': 'rule',
+        'logLevel': 'info',
+        'allowLan': false,
+        'ipv6': false,
+        'mixedPort': 0,
+        'tcpConcurrent': false,
+        'findProcessMode': 'off',
+        'selections': {'本地': 'REJECT'},
+        'fellBack': false,
+      });
+      expect(host.writes, [
+        _credit(37, 4),
+        _cancel(ids['connection.watch']!),
+        _credit(36, 4),
+        _cancel(ids['proxy.watch']!),
+        _credit(32, 4),
+        _cancel(ids['engine.state']!),
+        _credit(sub, 4),
+      ]);
+      host.writes.clear();
+      expect(client.watchCount, 1);
+      for (var seq = 1; seq <= 5; seq++) {
+        await host.deliver(
+          _notification(r'$/event', {
+            'sub': sub,
+            'seq': seq,
+            'data': [_sample(seq)],
+          }),
+        );
+        expect(host.writes, [
+          if (seq.isEven) _credit(sub, 2),
+          if (seq == 5) _cancel(ids['traffic.watch']!),
+        ]);
+        host.writes.clear();
+      }
+      final (engine, config, stats, traffic, proxies, connections) =
+          await result;
+      expect(engine, client.session!.engine);
+      expect(config.seq, 9);
+      expect(config.selections, {'本地': 'REJECT'});
+      expect(config.general.mode, 'rule');
+      expect(config.general.mixedPort, 0);
+      expect(config.general.allowLan, isFalse);
+      expect(config.fellBack, isFalse);
+      expect((stats.rss, stats.tun?.rxPackets), (4096, 17));
+      expect(traffic.map((t) => (t.up, t.down, t.totalUp, t.totalDown)), [
+        for (var i = 0; i <= 5; i++) (i, 2 * i, 100 + i, 200 + 2 * i),
+      ]);
+      final groups = (proxies as ProxiesReset).groups;
+      expect(groups.order, ['本地']);
+      expect(groups.groups.single.now, groups.nodes.single.name);
+      expect(groups.nodes.single.type, 'reject');
+      final peer =
+          (connections as ConnectionsReset).snapshot.connections.single;
+      expect((peer.id, peer.host, peer.download), (91, 'example.test', 34));
+      expect(client.readyGeneration, generation);
+      expect(host.observes, 1);
+      expect((client.pendingCount, client.watchCount), (0, 0));
+    },
+  );
+
+  test(
+    'invalid stats reach the upstream decoder without ending the session',
+    () async {
+      final generation = await attach();
+      final failed = expectLater(api.stats(), _failsWith('invalid_response'));
+      final ids = await host.requests({'core.stats': null});
+      await host.reply(ids['core.stats']!, {'rss': -1});
+      await failed;
+      expect(client.readyGeneration, generation);
+      expect(client.pendingCount, 0);
+    },
+  );
+
+  test(
+    'the exact 64 KiB UTF-8 boundary survives off-isolate decoding',
+    () async {
+      final generation = await attach();
+      final stats = api.stats();
+      final ids = await host.requests({'core.stats': null});
+      String frame(String padding) => _response(ids['core.stats']!, {
+        'rss': 8192,
+        'tun': {'rxPackets': 27},
+        'extra': '界$padding',
+      });
+      final padding = 65536 - utf8.encode(frame('')).length;
+      await host.deliver(frame('x' * padding));
+      expect((await stats).tun?.rxPackets, 27);
+      expect(client.readyGeneration, generation);
+      expect(client.pendingCount, 0);
+    },
+  );
+
+  for (final rejectRead in [false, true]) {
+    test(
+      'reattach ignores late write failure and old read (error: $rejectRead)',
+      () async {
+        final old = await attach();
+        final previousRead = host.read;
+        host.holdWrites = true;
+        final ended = expectLater(
+          api.stats(),
+          _failsWith('transport_disconnected'),
+        );
+        await host.requests({'core.stats': null});
+        final previousWrite = host.held.single;
+        channel.disconnect();
+        await ended;
+        expect(client.session, isNull);
+        final disconnected = events.whereType<ChannelDisconnected>().single;
+        expect(disconnected.generation, old);
+        expect(disconnected.error, isNull);
+        host.holdWrites = false;
+        final current = await attach();
+        expect(current, greaterThan(old));
+        expect(host.observes, 2);
+        expect(channel.sendTo(utf8.encode(_cancel(1)), old), isFalse);
+        final stats = api.stats();
+        final id = (await host.requests({'core.stats': null}))['core.stats']!;
+        if (rejectRead) {
+          previousRead.completeError(PlatformException(code: 'read'));
+        } else {
+          previousRead.complete(_response(id, {'rss': 123}));
+        }
+        previousWrite.completeError(PlatformException(code: 'write'));
+        await pumpEventQueue(times: 1);
+        expect(client.pendingCount, 1);
+        expect(channel.generation, current);
+        expect(client.readyGeneration, current);
+        expect(events.whereType<ChannelDisconnected>(), hasLength(1));
+        await host.reply(id, {
+          'rss': 456,
+          'tun': {'rxPackets': 18},
+        });
+        expect((await stats).tun?.rxPackets, 18);
+        expect(host.writes, isEmpty);
+        expect(client.pendingCount, 0);
+      },
+    );
+  }
+
+  test(
+    'a late write acknowledgement cannot free a new session queue slot',
+    () async {
+      await attach();
+      host.holdWrites = true;
+      final ended = expectLater(
+        api.stats(),
+        _failsWith('transport_disconnected'),
+      );
+      await host.requests({'core.stats': null});
+      final oldWrite = host.held.single;
+      channel.disconnect();
+      await ended;
+      host.holdWrites = false;
+      final current = await attach();
+      host.holdWrites = true;
+      final pending = [
+        for (var i = 0; i < 32; i++)
+          expectLater(api.stats(), _failsWith('transport_disconnected')),
+      ];
+      await pumpEventQueue(times: 1);
+      expect(host.writes, hasLength(32));
+      oldWrite.complete();
+      await pumpEventQueue(times: 1);
+      final id = (jsonDecode(host.writes.first) as JsonMap)['id'] as int;
+      expect(
+        () => channel.sendTo(utf8.encode(_cancel(id)), current),
+        throwsStateError,
+      );
+      expect(host.writes, hasLength(32));
+      expect(client.readyGeneration, current);
+      channel.disconnect();
+      await Future.wait(pending);
+      expect(client.pendingCount, 0);
+    },
+  );
+
+  for (final failure in ['EOF', 'read', 'write', 'oversize']) {
+    test(
+      'unexpected $failure retires both a live watch and a pending RPC',
+      () async {
+        final generation = await attach();
+        final watch = expectLater(
+          api.watchTraffic(intervalMs: 250).toList(),
+          _failsWith('transport_disconnected'),
+        );
+        final ids = await host.requests({
+          'traffic.watch': _requests['traffic.watch'],
+        });
+        await host.open(ids['traffic.watch']!, 35, _sample(0));
+        expect(host.writes, [_credit(35, 4)]);
+        host.writes.clear();
+        host.holdWrites = true;
+        final rpc = expectLater(
+          api.stats(),
+          _failsWith('transport_disconnected'),
+        );
+        final id = (await host.requests({'core.stats': null}))['core.stats']!;
+        expect((client.pendingCount, client.watchCount), (1, 1));
+        final read = host.read;
+        final write = host.held.single;
+        switch (failure) {
+          case 'read':
+            read.completeError(PlatformException(code: 'read'));
+          case 'write':
+            write.completeError(PlatformException(code: 'write'));
+          case 'EOF':
+            read.complete('');
+          case 'oversize':
+            read.complete(_response(id, {'rss': 1, 'extra': '界' * 22000}));
+        }
+        await pumpEventQueue(times: 1);
+        expect(channel.generation, isNull);
+        await (rpc, watch).wait;
+        expect(client.session, isNull);
+        expect(client.readyGeneration, isNull);
+        expect((client.pendingCount, client.watchCount), (0, 0));
+        if (!write.isCompleted) {
+          write.completeError(PlatformException(code: 'write'));
+        }
+        if (!read.isCompleted) {
+          read.completeError(PlatformException(code: 'read'));
+        }
+        await pumpEventQueue(times: 1);
+        final lost = events.whereType<ChannelDisconnected>().single;
+        expect(lost.generation, generation);
+        expect(
+          lost.error,
+          isA<CoreMethodException>().having(
+            (e) => e.code,
+            'code',
+            'transport_disconnected',
+          ),
+        );
+        expect(host.writes, isEmpty);
+      },
+    );
+  }
+}

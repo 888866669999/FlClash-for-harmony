@@ -7,8 +7,8 @@ import { OwnerLauncher } from './OwnerLauncher';
 import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { OwnerLink } from './OwnerLink';
 
-const resultStage = /^(PASS|(start|recover|running|disconnect|attach|checks|stop|cleanup)\.ok|FAIL\.close)$/;
-const failedStage = /^FAIL\.(start|recover|running|disconnect|attach|checks|stop|cleanup|close)\.(StateError|TimeoutException|PlatformException|Error)\.[0-9]{1,5}(\.[0-9]{1,5})?$/;
+const resultStage = /^(PASS|(start|recover|running|observe|disconnect|attach|resume|checks|stop|cleanup)\.ok|FAIL\.close)$/;
+const failedStage = /^FAIL\.(start|recover|running|observe|disconnect|attach|resume|checks|stop|cleanup|close)\.(StateError|TimeoutException|PlatformException|Error)\.[0-9]{1,5}(\.[0-9]{1,5})?$/;
 const START_TIMEOUT_MS = 10000;
 const RETRY_MS = 100;
 
@@ -137,6 +137,30 @@ class OwnerSession implements MethodCallHandler {
       this.allowExit = false;
       hilog.info(0, 'OwnerLab', 'client.exiting');
       new process.ProcessManager().exit(0);
+      return;
+    }
+    if (call.method === 'observe') {
+      this.run(result, 'observe', async () => {
+        await this.requireLink().observe();
+        return 'attached';
+      });
+      return;
+    }
+    if (call.method === 'readFrame') {
+      this.run(result, 'read', async () => this.requireLink().receive());
+      return;
+    }
+    if (call.method === 'writeFrame') {
+      try {
+        const frame: Object | null = call.argument('frame');
+        if (typeof frame !== 'string') {
+          throw new Error('Invalid frame');
+        }
+        this.requireLink().send(frame);
+        result.success(null);
+      } catch {
+        result.error('write', 'Owner lab write failed', null);
+      }
       return;
     }
     if (call.method === 'disconnect') {

@@ -26,7 +26,14 @@ export interface ServiceStream {
   close(): void;
 }
 
+export interface ObservationPort {
+  send(frame: string): boolean;
+  receive(): Promise<string>;
+  close(): void;
+}
+
 export interface LocalControl {
+  replyObservation(id: string): ObservationPort;
   markPending(): boolean;
   confirmCleanup(result: string): boolean;
   read(): string;

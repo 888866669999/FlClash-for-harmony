@@ -2,6 +2,7 @@ import { systemDateTime } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { verifyState } from '../extension/Configuration';
+import { CoreObservation } from '../extension/CoreObservation';
 import { CoreClient } from '../extension/CoreClient';
 import { EngineCheck } from '../extension/EngineCheck';
 import { LocalService } from '../extension/LocalService';
@@ -67,6 +68,6 @@ export function serve(params: string, exit: (ok: boolean) => void): void {
   }
   const service: LocalService = new LocalService(directory, parts[1], parts[2], () => {
     service.close().then(exit);
-  }, (lease: Lease) => new EngineCheck(lease.active, lease, hold).run(directory), false);
+  }, (lease: Lease) => new EngineCheck(lease.active, lease, hold).run(directory), false, new CoreObservation());
   hilog.info(0, 'OwnerLab', 'owner.ready');
 }

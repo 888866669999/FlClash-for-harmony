@@ -41,7 +41,9 @@ test('the packaged UI reaches only the narrow client; only child startup loads t
   assert.match(sources.get(base + 'CoreOwner.ets'), /await import\('\.\/LoopbackOwner'\)/);
   assert(![...sources.keys()].some(name => /VpnExtensionAbility|TunnelPeer|ProfileLinkEntry/.test(name)));
   const dart = readFileSync(new URL('./owner/main.dart.in', import.meta.url), 'utf8');
-  assert.doesNotMatch(dart, /dart:ffi|libconcord|HarmonyBackend|package:fl_clash/);
+  assert.doesNotMatch(dart, /dart:ffi|libconcord|HarmonyBackend|FfiFrameChannel/);
+  assert.match(dart, /RpcCoreApi[(]client[)]/);
+  assert.match(dart, /CoreClient[(]channel[)]/);
 });
 
 function setup(options = {}) {
@@ -118,6 +120,9 @@ function setup(options = {}) {
   for (const name of ['Configuration', 'EngineCheck', 'LocalService']) {
     modules['../extension/' + name] = x.load('extension/' + name);
   }
+  const observation = {};
+  compile(new URL('../flutter/vpn/CoreObservation.ets', import.meta.url))(observation, key => modules[key]);
+  modules['../extension/CoreObservation'] = observation;
   const lab = {};
   loadOwner(lab, key => { assert(key in modules, key); return modules[key]; });
   const params = [directory, instance, ticket].join('|');

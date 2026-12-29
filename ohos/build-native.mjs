@@ -16,7 +16,7 @@ const aot = process.env.FLCLASH_OHOS_AOT === '1';
 if (aot && (lab || arch !== 'aarch64' || process.env.FLCLASH_CONCORD_ONLY !== '1' ||
     process.env.FLCLASH_FLUTTER_NATIVE !== '1')) throw new Error('AOT requires the ordinary ARM64 Developer app.');
 const labSources = lab ? ['ohos/native/service_stream.cpp', 'ohos/native/control_socket.cpp',
-  'ohos/native/control_bridge.cpp', 'ohos/native/service_socket_guard.cpp', 'ohos/native/service_probe.cpp',
+  'ohos/native/control_bridge.cpp', 'ohos/native/observation_port.cpp', 'ohos/native/service_socket_guard.cpp', 'ohos/native/service_probe.cpp',
   'ohos/native/network_socket.cpp', 'ohos/native/dns_address.cpp'] : [];
 const library = 'libconcord.so';
 const bridge = 'libflclash_bridge.so';
@@ -38,7 +38,7 @@ function checkElf(readelf, file, soname, dependencies, { exports = [], imports =
     if (!bytes.includes('exportProfile\0')) throw new Error('Missing profile export for ' + abi);
     for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream', 'profileTrial',
       'openSocketGuard', 'closeSocketGuard', 'socketGuardDrained', 'checkSocketBatch', 'prepareAlternateProxy',
-      'checkServiceProxy', 'checkServiceDelay', 'dnsAddress']) {
+      'checkServiceProxy', 'checkServiceDelay', 'dnsAddress', 'replyObservation']) {
       if (bytes.includes(method + '\0') !== lab) {
         throw new Error('Unexpected ServiceLab variant for ' + abi + ': ' + method);
       }
@@ -191,9 +191,9 @@ function build() {
       'ohos/native/session.cpp', 'ohos/native/packet_probe.cpp', 'ohos/native/tunnel_probe.cpp',
       'ohos/native/proxy_probe.cpp', 'ohos/native/socket_guard.cpp',
       'ohos/native/profile_bridge.cpp', 'ohos/native/profile_asset.cpp', profile, '-Wl,--exclude-libs,ALL', '-Wl,--gc-sections',
-      staged, '-lace_napi.z', '-lasset_ndk.z', '-lc++_static', '-lc++abi', '-o', linked],
+      staged, '-lace_napi.z', '-lasset_ndk.z', ...(lab ? ['-luv'] : []), '-lc++_static', '-lc++abi', '-o', linked],
     { cwd: root, env, stdio: 'inherit' });
-    checkElf(readelf, linked, bridge, [library, 'libace_napi.z.so', 'libasset_ndk.z.so'], {
+    checkElf(readelf, linked, bridge, [library, 'libace_napi.z.so', 'libasset_ndk.z.so', ...(lab ? ['libuv.so'] : [])], {
       imports: ['napi_module_register', 'concord_start', 'concord_open_callback', 'concord_send', 'concord_close',
         'concord_adopt_fd', 'concord_set_platform_host', 'napi_call_threadsafe_function',
         'OH_Asset_Add', 'OH_Asset_Query', 'OH_Asset_Update', 'OH_Asset_ParseAttr', 'OH_Asset_FreeResultSet'],

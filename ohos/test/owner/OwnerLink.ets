@@ -1,5 +1,5 @@
 import { util } from '@kit.ArkTS';
-import client from 'libflclash_client.so';
+import client, { ObservationPort } from 'libflclash_client.so';
 import { cleanupResult, Operation, request, response } from '../service/ControlProtocol';
 import { Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
 
@@ -24,6 +24,10 @@ export class OwnerLink {
   private current?: TunnelSnapshot;
   private stopped?: TunnelSnapshot;
   private closed: boolean = false;
+  private stopRequested: boolean = false;
+  private opening?: string;
+  private port?: ObservationPort;
+  private reading: boolean = false;
 
   constructor(directory: string, expected: string = '', ticket: string = '') {
     this.directory = directory;
@@ -40,9 +44,80 @@ export class OwnerLink {
 
   dispose(): void {
     this.closed = true;
+    this.stopRequested = true;
     this.ticket = '';
     this.current = undefined;
     this.stopped = undefined;
+    this.endObservation();
+  }
+
+  async observe(): Promise<void> {
+    const state = this.state();
+    if (this.stopRequested || this.opening || this.port || state.phase !== Phase.Running ||
+      state.generation !== 1 || state.checks < 1) {
+      throw new Error('Owner observation unavailable');
+    }
+    const id = util.generateRandomUUID(false);
+    const frame = request(id, Operation.Observe, state.instance, state.generation, '');
+    this.opening = id;
+    try {
+      const port = await client.requestObservation(this.directory, frame, id);
+      const current = this.current;
+      if (this.opening !== id || !current || current.phase !== Phase.Running ||
+        current.instance !== state.instance || current.generation !== state.generation) {
+        port.close();
+        throw new Error('Stale observation');
+      }
+      this.port = port;
+    } finally {
+      if (this.opening === id) {
+        this.opening = undefined;
+      }
+    }
+  }
+
+  send(frame: string): void {
+    const port = this.port;
+    if (!port || !frame || frame.length > 1024) {
+      throw new Error('Owner write unavailable');
+    }
+    try {
+      if (!port.send(frame)) {
+        throw new Error('Observation closed');
+      }
+    } catch {
+      this.endObservation();
+      throw new Error('Owner write failed');
+    }
+  }
+
+  async receive(): Promise<string> {
+    const port = this.port;
+    if (this.reading || !port) {
+      throw new Error('Owner read unavailable');
+    }
+    this.reading = true;
+    try {
+      const frame = await port.receive();
+      if (this.port !== port || !frame) {
+        throw new Error('Observation closed');
+      }
+      this.reading = false;
+      return frame;
+    } catch {
+      if (this.port === port) {
+        this.endObservation();
+      }
+      throw new Error('Owner read failed');
+    }
+  }
+
+  private endObservation(): void {
+    this.opening = undefined;
+    this.reading = false;
+    const port = this.port;
+    this.port = undefined;
+    port?.close();
   }
 
   private async exchange(op: Operation, ticket: string = '', baseline?: TunnelSnapshot): Promise<TunnelSnapshot | undefined> {
@@ -50,7 +125,7 @@ export class OwnerLink {
     const id = util.generateRandomUUID(false);
     const frame = request(id, op, previous?.instance ?? '', previous?.generation ?? 0, ticket);
     const raw: string = await client.exchangeControl(this.directory, frame);
-    if (this.closed || previous !== this.current) {
+    if (this.closed || previous !== this.current || (this.stopRequested && op !== Operation.Stop)) {
       throw new Error('Stale owner link');
     }
     if (raw === 'absent' || !raw) {
@@ -58,6 +133,9 @@ export class OwnerLink {
     }
     const next = response(raw, id, this.expected, previous ?? baseline);
     this.current = next;
+    if (next.phase !== Phase.Running) {
+      this.endObservation();
+    }
     return next;
   }
 
@@ -108,15 +186,20 @@ export class OwnerLink {
 
   async refresh(): Promise<TunnelSnapshot | undefined> {
     this.state();
+    if (this.stopRequested) {
+      throw new Error('Owner refresh unavailable');
+    }
     return this.exchange(Operation.Snapshot);
   }
 
   async stop(): Promise<TunnelSnapshot> {
     const previous = this.state();
-    if (previous.generation !== 1 || previous.phase === Phase.Idle ||
+    if (this.stopRequested || previous.generation !== 1 || previous.phase === Phase.Idle ||
       previous.phase === Phase.Stopping || previous.phase === Phase.Unknown) {
       throw new Error('Owner stop unavailable');
     }
+    this.stopRequested = true;
+    this.endObservation();
     const next = await this.exchange(Operation.Stop);
     if (!next || next.phase !== Phase.Stopping) {
       throw new Error('Owner stop unconfirmed');

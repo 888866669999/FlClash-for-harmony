@@ -531,6 +531,8 @@ function project(out, mode, device) {
   if (device) device.prepareDevice(read, (name, content) => write(join(out, name), content), adapt);
   if (mode === 'owner-lab' || mode === 'vpn-owner') {
     write(join(out, 'lib/owner_lab.dart'), read('ohos/test/owner/main.dart.in'));
+    write(join(out, 'lib/core/ohos_observation.dart'), read('ohos/flutter/ohos_observation.dart'));
+    write(join(out, 'build/observation_test.dart'), read('ohos/test/owner/observation_test.dart.in'));
     if (mode === 'vpn-owner') {
       const spec = adapt('pubspec.yaml', read('pubspec.yaml'));
       if (!/^dependencies:$/m.test(spec) || /^  material_ui:/m.test(spec)) throw new Error('Review VPN owner dependencies');
@@ -599,6 +601,10 @@ async function host(out, target, mode, device) {
   const owner = mode === 'owner-lab' || vpnOwner;
   if (vpnOwner !== existsSync(join(out, 'lib/vpn_owner.dart'))) throw new Error('Mismatched VPN owner projection');
   if (owner !== existsSync(join(out, 'lib/owner_lab.dart'))) throw new Error('Mismatched owner lab projection');
+  const observation = join(out, 'lib/core/ohos_observation.dart');
+  if (owner !== existsSync(observation) || (owner && readFileSync(observation, 'utf8') !== read('ohos/flutter/ohos_observation.dart'))) {
+    throw new Error('Mismatched observation channel');
+  }
   if (Boolean(device) !== existsSync(join(out, 'lib/core/system_check.dart'))) throw new Error('Mismatched device VPN projection');
   if (lab !== existsSync(join(out, 'lib/tunnel_lab.dart'))) throw new Error('Mismatched tunnel lab projection');
   verifyProjection(out, mode);

@@ -34,6 +34,7 @@ napi_value ClientOnly(napi_env env, napi_callback_info info) {
 napi_value Init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         {"exchangeControl", nullptr, ClientOnly<ExchangeControl>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"requestObservation", nullptr, ClientOnly<RequestObservation>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readControlResult", nullptr, ClientOnly<ReadControlResult>, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     return napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods) == napi_ok ?

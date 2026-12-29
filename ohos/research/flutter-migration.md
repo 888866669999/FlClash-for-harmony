@@ -110,6 +110,8 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 
 [FlutterPage](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterPage.ets) / [FlutterEntry](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterEntry.ets) 是宿主嵌入入口；[MethodChannel](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/plugin/common/MethodChannel.ets) 和 [EventChannel](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/plugin/common/EventChannel.ets) 解决 Flutter 与宿主的通信，**不解决** UI 与 VPN 扩展不同进程的问题。
 
+**当前实验边界**：[只读观察通道](../flutter/ohos_observation.dart)复用上游 CoreClient、RpcCoreApi 和 DTO，不自行解析业务回复。独立持核端通过原有控制连接交付一对匿名套接字的一端；[持核侧](../flutter/vpn/CoreObservation.ets)限定请求方法和参数。API 26 电脑模拟器已完成断开前后两代观察、同一个引擎、跨断开心跳和停止回执。控制命令仍由 TunnelCoordinator 仲裁。它没有解决大快照分帧、全量配置写入、持核进程被系统回收或真机 VPN 生命周期问题。
+
 切换普通版前先确认未授权和未连接时的本地配置操作不依赖运行中的 VPN。上游页面仍调用原来的 `CoreBackend` 和 `CoreClient`，在鸿蒙侧替换会话通道，不把扩展的控制快照冒充完整 RPC 响应。接回必须校验刚检查的实例、代次和序号，控制端不得重放启动。主动退出须等清理回执；系统强制回收时，先以受支持的系统能力确认旧 VPN 清理，不能仅凭进程消失清除未确认标记。满足以上条件后再移除普通版的本地 FFI 启动入口和同进程内存条件，禁止并行持有两份核心。
 
 建议 DTO 统一 `schemaVersion`、`instance`、`generation`、`seq`、`requestId`、`revision`，ID 使用稳定字符串。命令回执仅表示被接收，最终状态依快照。遇到旧代消息丢弃，缺口主动重取，未知枚举降级到“未知”而不是“已连接”。引擎销毁取消 UI 订阅，不停止隧道；返回导航由一层决定，避免两端同时 pop。状态推送不包含 FD、签名材料、原始订阅地址或核心 IPC 令牌。

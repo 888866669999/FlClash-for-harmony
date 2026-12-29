@@ -4,6 +4,7 @@ import { Fault, LOCAL_REVISION, Phase, SelectionMode, TunnelSnapshot, validDelay
 export enum Operation {
   Attach = 'Attach',
   Snapshot = 'GetSnapshot',
+  Observe = 'Observe',
   Start = 'Start',
   Stop = 'Stop',
   UseAuto = 'UseAuto',
@@ -111,7 +112,7 @@ export class ControlProtocol {
     this.ticket = ticket;
   }
 
-  handle(raw: string): string {
+  handle(raw: string, observe?: (id: string) => void): string {
     if (!raw || raw.length > 1024) {
       return 'invalid';
     }
@@ -146,6 +147,10 @@ export class ControlProtocol {
         if (!this.coordinator.choose(mode)) {
           return 'stale';
         }
+      } else if (data.op === Operation.Observe) {
+        if (!observe || state.generation !== 1 || state.phase !== Phase.Running || state.checks < 1) {
+          return 'stale';
+        }
       } else if (data.op === Operation.Snapshot) {
         this.coordinator.requestTraffic();
       } else {
@@ -155,6 +160,10 @@ export class ControlProtocol {
         this.seen.shift();
       }
       this.seen.push(data.id);
+      if (data.op === Operation.Observe && observe) {
+        observe(data.id);
+        return '';
+      }
       const reply: Response = { v: 1, id: data.id, state: this.coordinator.snapshot() };
       return JSON.stringify(reply);
     } catch {

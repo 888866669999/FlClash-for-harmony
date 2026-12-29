@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { compile } from './ets.mjs';
+import { sandbox } from './service-fixture.mjs';
+
+const load = compile(new URL('./owner/OwnerLink.ets', import.meta.url));
+
+function endpoint() {
+  const read = Promise.withResolvers();
+  return {
+    read, sent: [], closes: 0,
+    close() { ++this.closes; },
+    receive() { return read.promise; },
+    send(raw) { this.sent.push(raw); return true; },
+  };
+}
+
+async function running(t) {
+  const x = sandbox();
+  const instance = randomUUID();
+  const state = {
+    instance, generation: 1, seq: 3, phase: 'running', checks: 1, revision: x.types.LOCAL_REVISION,
+    scope: 'app-local', errorCode: 'none', delayMs: 5, mode: 'auto', alternate: false, checking: false,
+  };
+  const pending = [];
+  const native = {
+    async exchangeControl(dir, raw) {
+      const { id, op } = JSON.parse(raw);
+      if (op === 'Stop') Object.assign(state, { phase: 'stopping', seq: state.seq + 1, delayMs: 0 });
+      return JSON.stringify({ v: 1, id, state });
+    },
+    requestObservation(dir, raw, expected) {
+      assert.equal(dir, 'fixture');
+      assert.deepEqual(JSON.parse(raw), { v: 1, id: expected, op: 'Observe', instance, generation: 1, ticket: '' });
+      const next = Promise.withResolvers();
+      pending.push(next);
+      return next.promise;
+    },
+  };
+  const modules = {
+    '@kit.ArkTS': { util: { generateRandomUUID: () => randomUUID() } },
+    'libflclash_client.so': { default: native },
+    '../service/TunnelSnapshot': x.types,
+    '../service/ControlProtocol': x.load('service/ControlProtocol'),
+  };
+  const owner = {};
+  load(owner, key => modules[key]);
+  const link = new owner.OwnerLink('fixture', instance);
+  t.after(() => link.dispose());
+  await link.attach();
+  async function open() {
+    const port = endpoint();
+    const observing = link.observe();
+    pending.shift()?.resolve(port);
+    await observing;
+    return port;
+  }
+  return { link, state, native, pending, open };
+}
+
+test('pending observation survives a refresh of the same running owner', async t => {
+  const { link, state, pending } = await running(t);
+  const observing = link.observe();
+  await assert.rejects(link.observe());
+  await link.refresh();
+  state.checks++;
+  state.seq++;
+  await link.refresh();
+  const port = endpoint();
+  pending.shift().resolve(port);
+  await observing;
+  link.send('new');
+  assert.deepEqual(port.sent, ['new']);
+  assert.equal(port.closes, 0);
+});
+
+for (const failure of ['EOF', 'read rejection', 'write rejection', 'write exception']) {
+  test(failure + ' permits resubscribing without detaching the control link', async t => {
+    const { link, open } = await running(t);
+    const old = await open();
+    const first = link.receive();
+    await assert.rejects(link.receive());
+    if (failure === 'EOF') old.read.resolve('');
+    if (failure === 'read rejection') old.read.reject(new Error('read failed'));
+    const write = failure.startsWith('write');
+    if (write) {
+      old.send = () => {
+        if (failure === 'write exception') throw new Error('write failed');
+        return false;
+      };
+      assert.throws(() => link.send('frame'));
+    } else {
+      await assert.rejects(first);
+    }
+    assert.equal(old.closes, 1);
+    const port = await open();
+    const current = link.receive();
+    if (write) {
+      old.read.resolve('stale');
+      await assert.rejects(first);
+      await assert.rejects(link.receive());
+    }
+    port.read.resolve('new');
+    assert.equal(await current, 'new');
+    assert.equal(port.closes, 0);
+    assert.equal(link.state().phase, 'running');
+  });
+}
+
+test('stop fences new observations and reads through an unconfirmed reply', async t => {
+  const { link, native, pending, open } = await running(t);
+  const port = await open();
+  const response = Promise.withResolvers();
+  let calls = 0;
+  native.exchangeControl = () => { ++calls; return response.promise; };
+  const stopping = link.stop();
+  const opening = link.observe();
+  const count = pending.length;
+  pending.shift()?.resolve(endpoint());
+  response.resolve('');
+  const [stopped, observed] = await Promise.allSettled([stopping, opening]);
+  assert.equal(stopped.status, 'rejected');
+  assert.equal(count, 0);
+  assert.equal(observed.status, 'rejected');
+  assert.equal(port.closes, 1);
+  await assert.rejects(link.receive());
+  await assert.rejects(link.refresh());
+  await assert.rejects(link.observe());
+  await assert.rejects(link.stop());
+  assert.equal(calls, 1);
+});
+
+for (const end of ['dispose', 'stop', 'terminal snapshot']) {
+  test(end + ' discards a late descriptor exactly once', async t => {
+    const { link, state, pending } = await running(t);
+    const opening = link.observe();
+    const port = endpoint();
+    if (end === 'dispose') link.dispose();
+    if (end === 'stop') await link.stop();
+    if (end === 'terminal snapshot') {
+      Object.assign(state, { phase: 'stopping', seq: state.seq + 1, delayMs: 0 });
+      await link.refresh();
+    }
+    pending.shift().resolve(port);
+    await assert.rejects(opening);
+    link.dispose();
+    assert.equal(port.closes, 1);
+  });
+}
+
+test('a late snapshot cannot invalidate the stop receipt', async t => {
+  const { link, native, open } = await running(t);
+  const port = await open();
+  const exchange = native.exchangeControl;
+  const snapshot = Promise.withResolvers();
+  const stop = Promise.withResolvers();
+  native.exchangeControl = async (directory, raw) => {
+    const result = await exchange(directory, raw);
+    await (JSON.parse(raw).op === 'Stop' ? stop : snapshot).promise;
+    return result;
+  };
+  const refreshing = link.refresh();
+  const stopping = link.stop();
+  snapshot.resolve();
+  const refreshed = await Promise.allSettled([refreshing]);
+  stop.resolve();
+  assert.equal((await stopping).phase, 'stopping');
+  assert.equal(refreshed[0].status, 'rejected');
+  assert.equal(port.closes, 1);
+});

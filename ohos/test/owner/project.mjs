@@ -18,6 +18,7 @@ export function ownerHost(copy, write, dependencies, vpn = false) {
     copy('ohos/' + file, file);
   }
   write(dest + '/extension/ServiceNetwork.ets', "export { NetworkMonitor } from './" + network[0] + "';\n");
+  copy('ohos/flutter/vpn/CoreObservation.ets', dest + '/extension/CoreObservation.ets');
   const bridge = 'libflclash_bridge.so';
   copy('ohos/native/types/libflclash_bridge', 'native/' + bridge);
   dependencies[bridge] = 'file:../native/' + bridge;

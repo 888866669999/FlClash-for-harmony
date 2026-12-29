@@ -1,6 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:fl_clash/core/api/core_api.dart';
+import 'package:fl_clash/core/api/core_client.dart';
+import 'package:fl_clash/core/api/dto.dart';
+import 'package:fl_clash/core/api/rpc_core_api.dart';
+import 'package:fl_clash/core/ohos_observation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -81,10 +86,64 @@ Future<void> _safeReport(String stage) async {
   } catch (_) {}
 }
 
+Future<int> _observe(
+  HarmonyObservationChannel channel,
+  CoreClient client,
+) async {
+  await channel.attach();
+  final hello = await client.ready();
+  if (hello.os != 'ohos' ||
+      hello.protocol != 1 ||
+      hello.privileged ||
+      hello.engine.state != EngineState.running ||
+      hello.engine.faults.isNotEmpty ||
+      !hello.platformCapabilities.contains('tun.inherited') ||
+      !hello.platformCapabilities.contains('host.protect')) {
+    throw StateError('Unexpected remote owner');
+  }
+  final api = RpcCoreApi(client);
+  final (engine, config, stats, traffic, proxies, connections) = await (
+    api.watchEngineStatus().first,
+    api.general(),
+    api.stats(view: StatsView.detail),
+    api.watchTraffic(intervalMs: 250).take(6).toList(),
+    api.watchProxies().first,
+    api.watchConnections().first,
+  ).wait;
+  final packets = stats.tun?.rxPackets;
+  if (engine != hello.engine ||
+      config.fellBack ||
+      config.general.mode != 'rule' ||
+      config.general.allowLan ||
+      config.general.mixedPort != 0 ||
+      packets == null ||
+      packets < 1 ||
+      traffic.length != 6 ||
+      proxies is! ProxiesReset ||
+      proxies.groups.groups.any((group) => group.name.isEmpty) ||
+      proxies.groups.nodes.any((node) => node.name.isEmpty) ||
+      connections is! ConnectionsReset ||
+      client.readyGeneration != channel.generation ||
+      client.watchCount != 0 ||
+      client.pendingCount != 0) {
+    throw StateError('Invalid owner snapshot');
+  }
+  for (var i = 1; i < traffic.length; ++i) {
+    if (traffic[i].totalUp < traffic[i - 1].totalUp ||
+        traffic[i].totalDown < traffic[i - 1].totalDown) {
+      throw StateError('Owner traffic moved backwards');
+    }
+  }
+  return packets;
+}
+
 Future<bool> runOwnerCheck({
   bool recover = false,
   bool exitClient = false,
 }) async {
+  final channel = HarmonyObservationChannel(_channel);
+  final client = CoreClient(channel);
+  const observationLimit = Duration(seconds: 6);
   var stage = recover ? 'recover' : 'start';
   try {
     var state = recover ? await _status('recover') : await _status('start');
@@ -121,7 +180,12 @@ Future<bool> runOwnerCheck({
     }
     await _report('running.ok');
 
+    stage = 'observe';
+    final before = await _observe(channel, client).timeout(observationLimit);
+    await _report('observe.ok');
+
     stage = 'disconnect';
+    channel.disconnect();
     await _channel.invokeMethod<void>('disconnect');
     await _report('disconnect.ok');
     if (exitClient && !recover) {
@@ -141,6 +205,11 @@ Future<bool> runOwnerCheck({
     }
     final baselineChecks = attached.checks;
     await _report('attach.ok');
+
+    stage = 'resume';
+    final after = await _observe(channel, client).timeout(observationLimit);
+    if (after <= before) throw StateError('Owner counters did not advance');
+    await _report('resume.ok');
 
     stage = 'checks';
     state = attached;
@@ -166,6 +235,7 @@ Future<bool> runOwnerCheck({
     await _report('checks.ok');
 
     stage = 'stop';
+    channel.disconnect();
     final stopping = await _status('stop');
     if (stopping.generation != 1 ||
         (stopping.phase != 'stopping' && stopping.phase != 'idle')) {
@@ -199,6 +269,9 @@ Future<bool> runOwnerCheck({
     } catch (_) {}
     await _safeReport(failure);
     return false;
+  } finally {
+    await client.close();
+    await channel.close();
   }
 }
 

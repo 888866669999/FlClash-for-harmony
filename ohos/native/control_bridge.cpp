@@ -1,5 +1,10 @@
 #include "control_bridge.h"
 #include "control_socket.h"
+#include "observation_port.h"
+
+#include <sys/socket.h>
+#include <unistd.h>
+#include <utility>
 
 #include <cerrno>
 #include <memory>
@@ -62,6 +67,25 @@ napi_value Submit(napi_env env, napi_callback_info info) try {
     return Fail(env);
 }
 
+napi_value ReplyObservation(napi_env env, napi_callback_info info) try {
+    napi_value argument;
+    auto* socket = Receiver(env, info, &argument);
+    std::string id;
+    int pair[2];
+    if (!socket || !String(env, argument, id) ||
+        socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) != 0) return Fail(env);
+    const bool sent = socket->ReplyDescriptor(id, pair[1]);
+    close(pair[1]);
+    if (!sent) {
+        close(pair[0]);
+        return Fail(env);
+    }
+    auto port = ObservationPort(env, pair[0]);
+    return port ? port : Fail(env);
+} catch (...) {
+    return Fail(env);
+}
+
 napi_value MarkPending(napi_env env, napi_callback_info info) {
     auto* socket = Receiver(env, info);
     napi_value value;
@@ -83,7 +107,9 @@ void Finalize(napi_env, void* data, void*) {
 }
 
 struct Exchange {
-    std::string directory, request, response;
+    std::string directory, request, response, expected;
+    int fd = -1;
+    ~Exchange() { if (fd >= 0) close(fd); }
     napi_async_work task = nullptr;
     napi_deferred deferred = nullptr;
 };
@@ -91,7 +117,9 @@ struct Exchange {
 void Execute(napi_env, void* data) noexcept try {
     auto& work = *static_cast<Exchange*>(data);
     if (!Prepare(work.directory)) return;
-    if (work.request.empty()) {
+    if (!work.expected.empty()) {
+        work.fd = ControlSocket::RequestDescriptor(work.directory, work.request, work.expected);
+    } else if (work.request.empty()) {
         work.response = ControlSocket::ReadResult(work.directory);
     } else {
         work.response = ControlSocket::Absent(work.directory) ? "absent" :
@@ -107,7 +135,12 @@ void Complete(napi_env env, napi_status status, void* data) {
     if (work->task) napi_delete_async_work(env, work->task);
     napi_value result;
     if (status != napi_ok) work->response.clear();
-    if (napi_create_string_utf8(env, work->response.data(), work->response.size(), &result) == napi_ok) {
+    if (!work->expected.empty()) {
+        result = status == napi_ok && work->fd >= 0 ? ObservationPort(env, std::exchange(work->fd, -1)) : nullptr;
+    } else if (napi_create_string_utf8(env, work->response.data(), work->response.size(), &result) != napi_ok) {
+        result = nullptr;
+    }
+    if (result) {
         napi_resolve_deferred(env, work->deferred, result);
     } else {
         napi_get_undefined(env, &result);
@@ -123,6 +156,7 @@ napi_value ListenControl(napi_env env, napi_callback_info info) try {
     const napi_property_descriptor methods[] = {
         {"read", nullptr, Read, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"reply", nullptr, Submit<&ControlSocket::Reply>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"replyObservation", nullptr, ReplyObservation, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"markPending", nullptr, MarkPending, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"confirmCleanup", nullptr, Submit<&ControlSocket::ConfirmCleanup>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"close", nullptr, Close, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -141,11 +175,12 @@ napi_value ListenControl(napi_env env, napi_callback_info info) try {
 
 namespace {
 napi_value Schedule(napi_env env, napi_callback_info info, size_t expected) try {
-    size_t count = 2;
-    napi_value args[2], name, promise;
+    size_t count = 3;
+    napi_value args[3], name, promise;
     auto work = std::make_unique<Exchange>();
     if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != expected ||
-        !String(env, args[0], work->directory) || (count == 2 && !String(env, args[1], work->request)) ||
+        !String(env, args[0], work->directory) || (count >= 2 && !String(env, args[1], work->request)) ||
+        (count == 3 && !String(env, args[2], work->expected)) ||
         napi_create_string_utf8(env, "FlClash.control", NAPI_AUTO_LENGTH, &name) != napi_ok ||
         napi_create_promise(env, &work->deferred, &promise) != napi_ok) return Fail(env);
     if (napi_create_async_work(env, nullptr, name, Execute, Complete, work.get(), &work->task) != napi_ok ||
@@ -162,6 +197,10 @@ napi_value Schedule(napi_env env, napi_callback_info info, size_t expected) try 
 
 napi_value ExchangeControl(napi_env env, napi_callback_info info) {
     return Schedule(env, info, 2);
+}
+
+napi_value RequestObservation(napi_env env, napi_callback_info info) {
+    return Schedule(env, info, 3);
 }
 
 napi_value ReadControlResult(napi_env env, napi_callback_info info) {

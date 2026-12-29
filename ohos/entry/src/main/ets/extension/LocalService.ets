@@ -1,6 +1,6 @@
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import bridge, { LocalControl } from 'libflclash_bridge.so';
+import bridge, { LocalControl, ObservationPort } from 'libflclash_bridge.so';
 import { ControlProtocol } from '../service/ControlProtocol';
 import { Lease, TunnelCoordinator } from '../service/TunnelCoordinator';
 import { Phase } from '../service/TunnelSnapshot';
@@ -9,11 +9,17 @@ function now(): number {
   return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
 }
 
+export interface Observer {
+  attach(port: ObservationPort): void;
+  close(): void;
+}
+
 export class LocalService {
   private readonly coordinator: TunnelCoordinator;
   private readonly protocol: ControlProtocol;
   private readonly socket: LocalControl;
   private readonly done: () => void;
+  private readonly observe?: (id: string) => void;
   private timer: number = -1;
   private deadline: number = 0;
   private closing?: Promise<boolean>;
@@ -21,12 +27,18 @@ export class LocalService {
   private lastChecks: number = -1;
 
   constructor(directory: string, instance: string, ticket: string, done: () => void,
-    run: (lease: Lease) => Promise<void>, selectable: boolean = true) {
+    run: (lease: Lease) => Promise<void>, selectable: boolean = true, observer?: Observer) {
     this.done = done;
+    if (observer) {
+      this.observe = (id: string): void => observer.attach(this.socket.replyObservation(id));
+    }
     this.coordinator = new TunnelCoordinator(instance, (lease: Lease): Promise<void> => {
       if (!this.socket.markPending()) {
         lease.uncertain();
         return Promise.reject(new Error('Cannot mark service ownership'));
+      }
+      if (observer) {
+        lease.onStop(() => observer.close());
       }
       return run(lease);
     }, now, selectable);
@@ -47,7 +59,10 @@ export class LocalService {
       }
       const frame = this.socket.read();
       if (frame) {
-        this.socket.reply(this.protocol.handle(frame));
+        const reply = this.protocol.handle(frame, this.observe);
+        if (reply) {
+          this.socket.reply(reply);
+        }
       }
       const state = this.coordinator.snapshot();
       const changed = state.phase !== this.lastPhase;

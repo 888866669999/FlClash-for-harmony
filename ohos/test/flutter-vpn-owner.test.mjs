@@ -117,6 +117,7 @@ function host(flags = {}) {
   const { out } = load(extension, {
     '@kit.NetworkKit': { VpnExtensionAbility: class {}, vpnExtension },
     'libflclash_bridge.so': { default: { serviceLab: true, emulatorBuild: false, ...flags } },
+    './CoreObservation': { CoreObservation: class {} },
     './LocalService': { LocalService: class {
       constructor(dir, instance, ticket, finish, start) { services.push({ dir, instance, ticket, finish, start }); }
       close() { return gate.promise; }

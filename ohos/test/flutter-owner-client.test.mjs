@@ -335,9 +335,10 @@ test('EntryAbility shells out to the referenced child and keeps the client libra
   const methods = native.match(/const napi_property_descriptor methods\[\] = \{([\s\S]*?)\};/);
   assert.ok(methods);
   const exported = [...methods[1].matchAll(/\{"([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(exported, ['exchangeControl', 'readControlResult']);
+  assert.deepEqual(exported, ['exchangeControl', 'requestObservation', 'readControlResult']);
+  assert.match(native, /ClientOnly<RequestObservation>/);
   const declarations = [...types.matchAll(/^\s+(\w+)\(/gm)].map(match => match[1]);
-  assert.deepEqual(declarations, ['exchangeControl', 'readControlResult']);
+  assert.deepEqual(declarations, ['send', 'receive', 'close', 'requestObservation', 'exchangeControl', 'readControlResult']);
   assert.doesNotMatch(types, /listenControl|open\(|profile|request\(/);
 });
 

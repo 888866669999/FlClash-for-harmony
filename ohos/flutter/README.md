@@ -136,7 +136,7 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 
 ## 独立进程持有内核
 
-与上面的实验方向相反，`-OwnerLab` 让 Ark 子进程持有唯一的 Concord，Flutter 只负责控制。仅供 API 26 的 x86_64 电脑模拟器使用。不要与其他构建并行，也不要把这个测试入口当作普通包的主页。
+与上面的实验方向相反，`-OwnerLab` 让 Ark 子进程持有唯一的 Concord，Flutter 只负责控制与只读订阅。仅供 API 26 的 x86_64 电脑模拟器使用。不要与其他构建并行，也不要把这个测试入口当作普通包的主页。
 
 ```powershell
 ./ohos/flutter/build.ps1 -Abi x86_64 -OwnerLab
@@ -146,9 +146,13 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 & $hdc -t $target shell hilog -x -T CoreProbe
 ```
 
-- [客户端桥](../test/owner/client.cpp)只注册控制交换与读取回执两个方法。每次调用前检查本进程已加载 Flutter 和客户端库，且没有加载所有者桥或 Concord。入口只在子进程启动后动态加载[回环服务](../test/owner/LoopbackOwner.ets)。启动前必须明确得到端点不存在的答复；空响应、非空锁、其他实例均不可当作空闲。
-- [客户端](../test/owner/main.dart.in)在首包后销毁控制连接的状态，暂停 5.8 秒再重新发现同一实例，随后等待下一次检查。两段都必须有新的回包。每次检查比对 ICMP 回包、`icmpEcho` 和 `rxPackets` 各增一、无丢包或发送错误。延时是本机回环检查的实测耗时，向上取整到毫秒，不是代理节点延迟。
+- [客户端桥](../test/owner/client.cpp)仅注册控制交换、请求观察端点、读取清理回执三个方法。每次调用前检查本进程已加载 Flutter 和客户端库，且没有加载所有者桥或 Concord。入口只在子进程启动后动态加载[回环服务](../test/owner/LoopbackOwner.ets)。启动前必须明确得到端点不存在的答复；空响应、非空锁、其他实例均不可当作空闲。
+- [观察端点](../native/observation_port.cpp)通过应用私有控制连接传递匿名套接字，不开放额外的网络监听。只在运行中的同一实例、同一代且已完成首检时交接。每次重新监听都主动唤醒鸿蒙事件循环；读写失败只关闭当前观察会话。
+- [客户端](../test/owner/main.dart.in)以原版 CoreClient 和 RpcCoreApi 在首包后建立观察，断开并释放客户端连接，暂停 5.8 秒后重新发现同一实例。两次都要完成握手、引擎状态、配置、详细统计、代理组、连接和六次流量采样，接回时还要确认收包数增长。两段都必须有新的回包。每次检查比对 ICMP 回包、`icmpEcho` 和 `rxPackets` 各增一、无丢包或发送错误。延时是本机回环检查的实测耗时，向上取整到毫秒，不是代理节点延迟。
+- [转发范围](vpn/CoreObservation.ets)只允许约定的握手、只读查询、订阅及其流控与取消，不包含配置写入或启动停止命令。请求最多 1024 字节，单个返回帧最多 64 KiB。超限或格式不符按断连处理；不要用实验帧上限判断大配置是否已支持。
 - 按本轮两个不同的 PID 核对：子进程一次 `hello.verified`、至少三次 `owner.echo`，第二次在 `disconnect.ok` 和 `attach.ok` 之间。停止顺序为 `extension.tun_stopped`、`extension.stopped`、`owner.closed`。客户端只在校验本次停止回执并再次确认端点消失后报告 `cleanup.ok` 与 `PASS`。另查子进程已退出且界面进程仍在。禁止手动清除未确认的锁。
+
+API 26 电脑模拟器的三轮独立回环验证均依次报告 `start.ok → running.ok → observe.ok → disconnect.ok → attach.ok → resume.ok → checks.ok → stop.ok → cleanup.ok → PASS`。用 `-OwnerLab -KeepWork` 构建后，在对应投影目录执行 `flutter test --no-pub build/observation_test.dart`（使用 CPF）可单独复查乱序、补充额度、迟到读写和断流。
 
 该包不注册 VPN 扩展或配置链接，不导入个人配置。只有本机数据报端点与固定拒绝规则，正常持有上限为 60 秒。这里断开的是客户端对象，不是杀死界面进程；启动方退出会终止 Ark 子进程。真机扩展持核见[单独的验收流程](#arm64-扩展持核验收)，切网和后台寿命仍需单独验证。
 

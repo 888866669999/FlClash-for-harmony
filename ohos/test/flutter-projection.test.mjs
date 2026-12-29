@@ -462,6 +462,17 @@ test('the tunnel lab requires an isolated x64 projection and a matching host', t
   writeFileSync(join(lib, 'owner_lab.dart'), 'owner');
   rejects(['host', 'x64'], /Mismatched owner lab projection/);
   rejects(['host', 'x64', 'tunnel-lab'], /Mismatched owner lab projection/);
+  rejects(['host', 'x64', 'owner-lab'], /Mismatched observation channel/);
+  const channel = 'ohos/flutter/ohos_observation.dart';
+  cpSync(join(root, channel), join(dir, channel));
+  mkdirSync(join(lib, 'core'));
+  const observation = join(lib, 'core/ohos_observation.dart');
+  writeFileSync(observation, 'changed');
+  rejects(['host', 'x64', 'owner-lab'], /Mismatched observation channel/);
+  writeFileSync(observation, source(channel));
   rejects(['host', 'x64', 'owner-lab'], /Mismatched tunnel lab projection/);
+  rmSync(join(lib, 'owner_lab.dart'));
+  rejects(['host', 'x64', 'tunnel-lab'], /Mismatched observation channel/);
+  rejects(['host', 'x64'], /Mismatched observation channel/);
   assert.equal(existsSync(join(dir, 'build/ohos-flutter/x64/ohos')), false);
 });

@@ -3,6 +3,7 @@ import { VpnExtensionAbility, vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge from 'libflclash_bridge.so';
 import { Lease } from '../service/TunnelCoordinator';
+import { CoreObservation } from './CoreObservation';
 import { EngineCheck } from './EngineCheck';
 import { LocalService } from './LocalService';
 import { SystemTunnel } from './SystemTunnel';
@@ -32,7 +33,7 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
       this.service = new LocalService(context.filesDir, instance, ticket, () => this.stop(), (lease: Lease) => {
         const tunnel = new SystemTunnel(context, lease.active);
         return new EngineCheck(lease.active, lease).run(context.filesDir, tunnel);
-      });
+      }, true, new CoreObservation());
       hilog.info(0, 'OwnerLab', 'vpn.ready');
     } catch {
       hilog.warn(0, 'OwnerLab', 'vpn.unavailable');

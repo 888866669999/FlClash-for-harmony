@@ -259,7 +259,8 @@ try {
         $bridge = $libraries[-1]
         $sources = if ($isolated) {
             Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libflclash_bridge.so" -Destination $libs
-            @("$repo/ohos/native/control_bridge.cpp", "$repo/ohos/test/owner/client.cpp")
+            @("$repo/ohos/native/control_bridge.cpp", "$repo/ohos/native/observation_port.cpp",
+              "$repo/ohos/test/owner/client.cpp", '-luv')
         } elseif ($VpnCheck) {
             @("$repo/ohos/native/network_socket.cpp", "$repo/ohos/native/tunnel_probe.cpp",
               "$repo/ohos/flutter/vpn/endpoint.cpp", "$repo/ohos/test/vpn/client.cpp")
@@ -284,11 +285,14 @@ try {
             $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$libs/$bridge"))
             if (!($dynamic -match '\bnapi_module_register\b') -or !($dynamic -match '\bdl_iterate_phdr\b') -or
                 !$bytes.Contains('exchangeControl') -or
-                !$bytes.Contains('readControlResult') -or $bytes -match 'markPending|confirmCleanup|listenControl|concord_') {
+                !$bytes.Contains('readControlResult') -or !$bytes.Contains('requestObservation') -or
+                $bytes -match 'markPending|confirmCleanup|listenControl|replyObservation|concord_') {
                 throw 'Unexpected owner client interface.'
             }
         }
-        if ($dynamic -match '\bconcord_[A-Za-z0-9_]+' -or (($needed | Sort-Object) -join ',') -cne 'libace_napi.z.so,libc.so') {
+        $dependencies = 'libace_napi.z.so,libc.so'
+        if ($isolated) { $dependencies += ',libuv.so' }
+        if ($dynamic -match '\bconcord_[A-Za-z0-9_]+' -or (($needed | Sort-Object) -join ',') -cne $dependencies) {
             throw 'The isolated tunnel peer must not load a second core.'
         }
     }
