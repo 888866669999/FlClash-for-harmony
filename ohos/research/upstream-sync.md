@@ -123,6 +123,15 @@ if ($LASTEXITCODE) { throw 'resolve integration conflicts separately' }
 
 `current` 只代表两个指定的上游 SHA 相同。`review` 表示要人工审阅，**不是允许合入**。`changed` 是禁用重命名检测的净路径差异，移动按旧/新路径分别计算；不会显示中间先改后撤的文件。`checks` 提醒检查核心、配置、生命周期、资源、UI、构建、测试，可重叠；对 `unmapped` 逐条决定去向。两者都不能代替逐提交审核和下文门禁。[隔离测试](../test/sync-check.test.mjs)用临时 Git 仓库验证正反例、UTF-8 路径及成功/失败后引用、索引和工作区不变。
 
+共享客户端按路径追加检查。同一次更新含多条路径时取并集；表中每一项都能[独立触发](../test/sync-check.test.mjs)。
+
+| 上游改动 | `checks` | 鸿蒙复测 |
+| --- | --- | --- |
+| `lib/pages/editor.dart` 和 `editor_*.dart` | `profiles`、`ui` | 打开、查找、校验、保存和放弃更改 |
+| `plugins/code_forge/`、native 的 `editor` Dart 接口、Rust API 和 `src/editor/` | `profiles`、`ui`、`build` | [编辑器](../flutter/README.md#配置编辑器)的触控与桌面切换、折叠、撤销、双 ABI 构建 |
+| `lib/common/system_fonts.dart` | `ui` | 加载成功和失败时的原版主题页 |
+| native 的 `fonts` Dart 接口、Rust API 和 `src/fonts/` | `ui`、`build` | [系统字体](../flutter/README.md#系统字体)预览、搜索、持久化和五个 NDK 导入 |
+
 浅克隆先按需补历史，必要时重新做完整集成克隆，直到两个祖先检查都通过。不能为了通过而跳过 merge-base 或用无共同历史方式合并。`merge-tree` 不切换工作树，但会写 Git 对象，只在集成克隆运行。候选等于 `$base` 时无需合并，可直接做历史回放测试。发现上游重写、标签所指变化、同名目录或无法解释的 gitlink，都转人工决策。
 
 ### C. 候选分支、固定 gitlink 和冲突处理

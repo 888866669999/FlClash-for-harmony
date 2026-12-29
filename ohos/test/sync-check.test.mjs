@@ -222,6 +222,34 @@ test('shared Flutter code can change profile, lifecycle and UI behavior', () => 
   });
 });
 
+const editorChecks = ['profiles', 'ui', 'build'];
+const fontChecks = ['ui', 'build'];
+for (const [index, [path, checks]] of [
+  ['lib/pages/editor.dart', ['profiles', 'ui']],
+  ['lib/pages/editor_find_panel.dart', ['profiles', 'ui']],
+  ['plugins/code_forge/lib/code_forge/code_area/renderer.dart', editorChecks],
+  ['plugins/native/lib/editor.dart', editorChecks],
+  ['plugins/native/lib/src/rust/api/editor.dart', editorChecks],
+  ['plugins/native/rust/src/api/editor.rs', editorChecks],
+  ['plugins/native/rust/src/editor/folds.rs', editorChecks],
+  ['lib/common/system_fonts.dart', ['ui']],
+  ['plugins/native/lib/src/rust/api/fonts.dart', fontChecks],
+  ['plugins/native/rust/src/api/fonts.rs', fontChecks],
+  ['plugins/native/rust/src/fonts/mod.rs', fontChecks],
+  ['plugins/native/rust/src/api/editorial.rs', ['build']],
+  ['plugins/native/rust/src/fonts_backup/mod.rs', ['build']],
+].entries()) {
+  test(`a single upstream change selects the right checks: ${path}`, () => {
+    const candidate = candidateCommit(repo, fx.base, `path-${index}`, env => {
+      setFile(repo, path, 'candidate\n', env);
+    });
+    expectResult(succeed(repo, [fx.base, candidate]), {
+      base: fx.base, candidate, local: fx.local, status: 'review', changed: [path],
+      checks, unmapped: [], pins: expectedPins(),
+    });
+  });
+}
+
 test('rejects ohos, .gitmodules, unexpected gitlinks, and invalid expected pins', () => {
   const before = snapshot(repo);
   denied(repo, [fx.base, fx.ohos, fx.local]);

@@ -1,15 +1,20 @@
 import { execFileSync } from 'node:child_process';
 
 const links = ['concord', 'plugins/prism_ui'];
+const editorPlugin = /^plugins\/(code_forge\/|native\/(lib\/(src\/rust\/api\/)?editor\.dart$|rust\/src\/(editor\/|api\/editor\.rs$)))/;
 const rules = [
   ['core', /^(concord$|lib\/(core\/|manager\/core_manager\.dart$|models\/(generated\/)?core[.]))/],
   ['profiles', /^(concord$|lib\/(database\/|models\/|providers\/|views\/profiles\/|features\/(editor|form)\/))/],
   ['profiles', /^lib\/(common\/(cidr|javascript|recipe|path|preferences(_store)?|proxy(_index)?|yaml(_writer)?)|manager\/core_manager|enum\/enum|state)\.dart$/],
+  ['profiles', /^lib\/pages\/editor(_\w+)?\.dart$/],
+  ['profiles', editorPlugin],
   ['lifecycle', /^(concord$|android\/|lib\/(core\/|manager\/|providers\/|(application|bootstrap|main|state)\.dart$))/],
   ['lifecycle', /^lib\/common\/(mitm_network|network|system(_dns)?|task(_mesh|_pool)?)\.dart$/],
   ['resources', /^(pubspec\.yaml$|arb\/|assets\/|lib\/(common\/constant\.dart$|l10n\/))/],
   ['ui', /^(plugins\/prism_ui$|lib\/(views|widgets|providers|features|pages|ui)\/)/],
-  ['ui', /^lib\/(common\/(dialog|keyboard|layout|picker|tray|window)|enum\/enum|state)\.dart$/],
+  ['ui', /^lib\/(common\/(dialog|keyboard|layout|picker|system_fonts|tray|window)|enum\/enum|state)\.dart$/],
+  ['ui', editorPlugin],
+  ['ui', /^plugins\/native\/(lib\/src\/rust\/api\/fonts\.dart$|rust\/src\/(fonts\/|api\/fonts\.rs$))/],
   ['build', /^(concord$|plugins\/|pubspec\.(yaml|lock)$|\.github\/|tool\/|setup\.dart$|\.fvmrc$)/],
   ['tests', /^test\//],
 ];
