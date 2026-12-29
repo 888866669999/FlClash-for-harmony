@@ -1,12 +1,9 @@
 import { systemDateTime } from '@kit.BasicServicesKit';
-import { vpnExtension } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import bridge, { LocalControl } from 'libflclash_bridge.so';
 import { ControlProtocol } from '../service/ControlProtocol';
 import { Lease, TunnelCoordinator } from '../service/TunnelCoordinator';
 import { Phase } from '../service/TunnelSnapshot';
-import { EngineCheck } from './EngineCheck';
-import { SystemTunnel } from './SystemTunnel';
 
 function now(): number {
   return systemDateTime.getUptime(systemDateTime.TimeType.STARTUP);
@@ -23,19 +20,19 @@ export class LocalService {
   private lastPhase?: Phase;
   private lastChecks: number = -1;
 
-  constructor(context: vpnExtension.VpnExtensionContext, instance: string, ticket: string, done: () => void) {
+  constructor(directory: string, instance: string, ticket: string, done: () => void,
+    run: (lease: Lease) => Promise<void>, selectable: boolean = true) {
     this.done = done;
     this.coordinator = new TunnelCoordinator(instance, (lease: Lease): Promise<void> => {
       if (!this.socket.markPending()) {
         lease.uncertain();
         return Promise.reject(new Error('Cannot mark service ownership'));
       }
-      const tunnel = new SystemTunnel(context, lease.active);
-      return new EngineCheck(lease.active, lease).run(context.filesDir, tunnel);
-    }, now);
+      return run(lease);
+    }, now, selectable);
     this.protocol = new ControlProtocol(this.coordinator, ticket);
     this.deadline = now() + 10000;
-    this.socket = bridge.listenControl(context.filesDir);
+    this.socket = bridge.listenControl(directory);
     this.timer = setTimeout(() => this.poll(), 50);
   }
 
@@ -73,20 +70,25 @@ export class LocalService {
     this.timer = setTimeout(() => this.poll(), 50);
   }
 
-  close(): void {
+  close(): boolean {
     if (!this.closed) {
       this.closed = true;
       clearTimeout(this.timer);
       this.coordinator.stop();
       try {
         const state = this.coordinator.snapshot();
-        if (this.coordinator.settled && state.phase === Phase.Idle && state.generation === 1 &&
-          !this.socket.confirmCleanup(JSON.stringify(state))) {
-          hilog.warn(0, 'CoreProbe', 'service.lock_pending');
+        if (!this.coordinator.settled || state.phase !== Phase.Idle || state.generation !== 1) {
+          return false;
         }
+        if (!this.socket.confirmCleanup(JSON.stringify(state))) {
+          hilog.warn(0, 'CoreProbe', 'service.lock_pending');
+          return false;
+        }
+        return true;
       } finally {
         this.socket.close();
       }
     }
+    return false;
   }
 }

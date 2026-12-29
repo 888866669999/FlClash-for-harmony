@@ -64,15 +64,19 @@ async function prepare(home: string, yaml: string): Promise<Profile> {
   }
 }
 
+type LoopbackCheck = (client: CoreClient, lease: Lease) => Promise<void>;
+
 export class EngineCheck {
   private readonly active: () => boolean;
   private stage: string = 'open';
 
   private readonly lease?: Lease;
+  private readonly loopback?: LoopbackCheck;
 
-  constructor(active: () => boolean, lease?: Lease) {
+  constructor(active: () => boolean, lease?: Lease, loopback?: LoopbackCheck) {
     this.active = active;
     this.lease = lease;
+    this.loopback = loopback;
   }
 
   private enter(stage: string): void {
@@ -84,10 +88,11 @@ export class EngineCheck {
 
   private async configure(client: CoreClient, home: string, system: boolean): Promise<void> {
     this.enter('profile');
-    const yaml = this.lease ? PROFILE + labRoutes(client.prepareProxy(), client.prepareProxy(true)) :
+    const service = this.lease && system;
+    const yaml = service ? PROFILE + labRoutes(client.prepareProxy(), client.prepareProxy(true)) :
       diagnosticProfile(system ? client.prepareProxy() : undefined);
     const profile = await prepare(home, yaml);
-    const target = this.lease ? 'GLOBAL' : (system ? 'LOCAL-CHECK' : '');
+    const target = service ? 'GLOBAL' : (system ? 'LOCAL-CHECK' : '');
     this.enter('init');
     await initialize(client, home);
     await applyChecked(client, profile, (stage: string) => this.enter(stage), target);
@@ -150,6 +155,10 @@ export class EngineCheck {
         }
         this.enter('proxy');
         await system.checkTraffic(client);
+      } else if (this.loopback && this.lease) {
+        const pending: Promise<void> = this.loopback(client, this.lease);
+        await pending;
+        return;
       } else {
         await client.checkLoopback();
       }
@@ -274,7 +283,8 @@ export class EngineCheck {
   }
 
   async run(cacheDir: string, system?: SystemTunnel): Promise<void> {
-    if (!cacheDir || !this.active() || (this.lease && !system)) {
+    if (!cacheDir || !this.active() || (this.lease && !system && !this.loopback) ||
+      (this.loopback && (!this.lease || system))) {
       throw new Error('Diagnostic unavailable');
     }
     claimEngine();

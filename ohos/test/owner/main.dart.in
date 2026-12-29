@@ -1,0 +1,190 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+const _channel = MethodChannel('org.flclash.harmony/ownerLab');
+const _runningTimeout = Duration(seconds: 20);
+const _checkTimeout = Duration(seconds: 9);
+const _pollDelay = Duration(milliseconds: 500);
+
+final class _OwnerStatus {
+  const _OwnerStatus({
+    required this.phase,
+    required this.generation,
+    required this.seq,
+    required this.checks,
+    required this.sameInstance,
+    required this.endpointAbsent,
+  });
+
+  factory _OwnerStatus.parse(Object? raw) {
+    if (raw is! String) {
+      throw StateError('Missing owner status');
+    }
+    final Object? decoded = jsonDecode(raw);
+    if (decoded is! Map<String, Object?>) {
+      throw StateError('Invalid owner status');
+    }
+    final Object? phase = decoded['phase'];
+    final Object? generation = decoded['generation'];
+    final Object? seq = decoded['seq'];
+    final Object? checks = decoded['checks'];
+    final Object? sameInstance = decoded['sameInstance'];
+    final Object? endpointAbsent = decoded['endpointAbsent'];
+    if (phase is! String ||
+        generation is! int ||
+        seq is! int ||
+        checks is! int ||
+        sameInstance is! bool ||
+        endpointAbsent is! bool) {
+      throw StateError('Invalid owner status');
+    }
+    return _OwnerStatus(
+      phase: phase,
+      generation: generation,
+      seq: seq,
+      checks: checks,
+      sameInstance: sameInstance,
+      endpointAbsent: endpointAbsent,
+    );
+  }
+
+  final String phase;
+  final int generation;
+  final int seq;
+  final int checks;
+  final bool sameInstance;
+  final bool endpointAbsent;
+}
+
+Future<_OwnerStatus> _status(String method) async {
+  final String? raw = await _channel.invokeMethod<String>(method);
+  return _OwnerStatus.parse(raw);
+}
+
+Future<void> _report(String stage) =>
+    _channel.invokeMethod<void>('report', {'stage': stage});
+
+Future<void> _safeReport(String stage) async {
+  try {
+    await _report(stage);
+  } catch (_) {}
+}
+
+Future<void> _run() async {
+  var stage = 'start';
+  try {
+    var state = await _status('start');
+    await _report('start.ok');
+    stage = 'running';
+    final runningDeadline = DateTime.now().add(_runningTimeout);
+    while (state.phase != 'running' ||
+        state.generation != 1 ||
+        state.checks < 1) {
+      if (state.phase == 'cleanupUnknown' ||
+          state.phase == 'idle' ||
+          state.generation != 1) {
+        throw StateError('Owner did not run');
+      }
+      if (!DateTime.now().isBefore(runningDeadline)) {
+        throw TimeoutException('Owner start timeout');
+      }
+      await Future<void>.delayed(_pollDelay);
+      final next = await _status('snapshot');
+      if (!next.sameInstance ||
+          next.generation != 1 ||
+          next.checks < state.checks ||
+          next.seq < state.seq) {
+        throw StateError('Owner changed while starting');
+      }
+      state = next;
+    }
+    await _report('running.ok');
+
+    stage = 'disconnect';
+    await _channel.invokeMethod<void>('disconnect');
+    await _report('disconnect.ok');
+    await Future<void>.delayed(const Duration(milliseconds: 5800));
+
+    stage = 'attach';
+    final attached = await _status('attach');
+    if (!attached.sameInstance ||
+        attached.generation != 1 ||
+        attached.phase != 'running' ||
+        attached.seq <= state.seq ||
+        attached.checks <= state.checks) {
+      throw StateError('Owner reattach unconfirmed');
+    }
+    final baselineChecks = attached.checks;
+    await _report('attach.ok');
+
+    stage = 'checks';
+    state = attached;
+    final checkDeadline = DateTime.now().add(_checkTimeout);
+    while (state.checks <= baselineChecks) {
+      if (!DateTime.now().isBefore(checkDeadline)) {
+        throw TimeoutException('Owner check timeout');
+      }
+      await Future<void>.delayed(_pollDelay);
+      final next = await _status('snapshot');
+      if (!next.sameInstance ||
+          next.generation != 1 ||
+          next.phase != 'running' ||
+          next.checks < state.checks ||
+          next.seq < state.seq) {
+        throw StateError('Owner changed after reattach');
+      }
+      state = next;
+    }
+    if (state.checks <= baselineChecks) {
+      throw StateError('Owner checks unchanged');
+    }
+    await _report('checks.ok');
+
+    stage = 'stop';
+    final stopping = await _status('stop');
+    if (stopping.generation != 1 ||
+        (stopping.phase != 'stopping' && stopping.phase != 'idle')) {
+      throw StateError('Owner stop unconfirmed');
+    }
+    await _report('stop.ok');
+
+    stage = 'cleanup';
+    final cleaned = await _status('cleanup');
+    if (cleaned.generation != 1 ||
+        cleaned.phase != 'idle' ||
+        !cleaned.endpointAbsent) {
+      throw StateError('Owner cleanup unconfirmed');
+    }
+    await _report('cleanup.ok');
+    await _report('PASS');
+  } catch (error, stack) {
+    final line = RegExp(
+      r'owner_lab\.dart:(\d+)',
+    ).allMatches(stack.toString()).take(2).map((match) => match[1]).join('.');
+    final kind = switch (error) {
+      StateError() => 'StateError',
+      TimeoutException() => 'TimeoutException',
+      PlatformException() => 'PlatformException',
+      _ => 'Error',
+    };
+    final failure = 'FAIL.$stage.$kind.${line.isEmpty ? '0' : line}';
+    try {
+      await _channel.invokeMethod<void>('disconnect');
+    } catch (_) {}
+    await _safeReport(failure);
+  }
+}
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(
+    const Directionality(
+      textDirection: TextDirection.ltr,
+      child: Center(child: Text('OwnerLab')),
+    ),
+  );
+  unawaited(_run());
+}

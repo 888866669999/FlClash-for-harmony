@@ -152,6 +152,7 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   const projectedTest = join(output, 'x64/test/common/link_test.dart');
   writeFileSync(projectedTest, 'scratch');
   const keep = ['x64/test/common/unrelated.dart', 'x64/FlClash-Flutter-x86_64-unsigned.hap', 'x64/FlClash-TunnelLab-x86_64-unsigned.hap',
+    'x64/FlClash-OwnerLab-x86_64-unsigned.hap',
     'sqlite.zip', 'x64/notes.txt', 'arm64/build/cache'];
   for (const name of keep) writeFileSync(join(output, name), 'safe');
   const clean = abi => spawnSync(process.execPath, [script, 'clean', abi], { encoding: 'utf8' });
@@ -180,6 +181,9 @@ test('the tunnel lab requires an isolated x64 projection and a matching host', t
   mkdirSync(device, { recursive: true });
   writeFileSync(join(device, 'system_check.dart'), 'device');
   rejects(['host', 'arm64'], /Mismatched device VPN projection/);
+  rejects(['project', 'arm64', 'owner-lab'], /Expected x64/);
+  rejects(['project', 'x64', 'owner-lab', 'tunnel-lab'], /only one projection mode/);
+  rejects(['host', 'x64', 'owner-lab'], /Mismatched owner lab projection/);
   rejects(['project', 'arm64', 'tunnel-lab'], /Expected x64/);
   rejects(['project', 'x64', 'tunnel'], /Expected x64/);
   rejects(['host', 'x64', 'tunnel-lab'], /Mismatched tunnel lab projection/);
@@ -187,5 +191,9 @@ test('the tunnel lab requires an isolated x64 projection and a matching host', t
   mkdirSync(lib, { recursive: true });
   writeFileSync(join(lib, 'tunnel_lab.dart'), 'lab');
   rejects(['host', 'x64'], /Mismatched tunnel lab projection/);
+  writeFileSync(join(lib, 'owner_lab.dart'), 'owner');
+  rejects(['host', 'x64'], /Mismatched owner lab projection/);
+  rejects(['host', 'x64', 'tunnel-lab'], /Mismatched owner lab projection/);
+  rejects(['host', 'x64', 'owner-lab'], /Mismatched tunnel lab projection/);
   assert.equal(existsSync(join(dir, 'build/ohos-flutter/x64/ohos')), false);
 });

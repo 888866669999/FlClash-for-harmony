@@ -248,7 +248,7 @@ function clean(out) {
   }
 }
 
-function project(out, lab, device) {
+function project(out, mode, device) {
   checkInputs();
   clean(out);
   function copy(path) {
@@ -264,7 +264,7 @@ function project(out, lab, device) {
       if (existsSync(join(root, path))) copy(path);
     }
   }
-  const profileLinks = !lab && !device;
+  const profileLinks = !mode;
   for (const path of Object.keys(edits)) write(join(out, path), adapt(path, read(path), { profileLinks }));
   write(join(out, 'plugins/prism_ui/lib/ohos_input.dart'), read('ohos/flutter/ohos_input.dart'));
   write(join(out, 'lib/common/ohos_input.dart'), "export 'package:prism_ui/ohos_input.dart';\n");
@@ -272,7 +272,8 @@ function project(out, lab, device) {
     write(join(out, `lib/common/${name}.dart`), read(`ohos/flutter/${name}.dart`));
   }
   if (device) device.prepareDevice(read, (name, content) => write(join(out, name), content), adapt);
-  if (lab) write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
+  if (mode === 'owner-lab') write(join(out, 'lib/owner_lab.dart'), read('ohos/test/owner/main.dart.in'));
+  if (mode === 'tunnel-lab') write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
   if (profileLinks) copy('test/common/link_test.dart');
   for (const name of ['test_app', 'test_profiles']) {
@@ -301,7 +302,10 @@ export function profileLinkSkill() {
   };
 }
 
-function host(out, target, lab, device) {
+async function host(out, target, mode, device) {
+  const lab = mode === 'tunnel-lab';
+  const owner = mode === 'owner-lab';
+  if (owner !== existsSync(join(out, 'lib/owner_lab.dart'))) throw new Error('Mismatched owner lab projection');
   if (Boolean(device) !== existsSync(join(out, 'lib/core/system_check.dart'))) throw new Error('Mismatched device VPN projection');
   if (lab !== existsSync(join(out, 'lib/tunnel_lab.dart'))) throw new Error('Mismatched tunnel lab projection');
   checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'));
@@ -324,6 +328,9 @@ function host(out, target, lab, device) {
   const dependencies = { '@ohos/flutter_ohos': 'file:../flutter.har' };
   if (device) {
     device.deviceHost(copy, (name, content) => write(join(dir, name), content), dependencies);
+  } else if (owner) {
+    const { ownerHost } = await import('../test/owner/project.mjs');
+    ownerHost(copy, (name, content) => write(join(dir, name), content), dependencies);
   } else if (lab) {
     for (const name of ['EntryAbility', 'TunnelPeer']) {
       copy(`ohos/test/tunnel/${name}.ets`, `${main}/ets/entryability/${name}.ets`);
@@ -342,15 +349,19 @@ function host(out, target, lab, device) {
   copy('android/app/src/main/ic_launcher-playstore.png', 'AppScope/resources/base/media/app_icon.png');
   copy('assets/images/icon.png', `${main}/resources/base/media/glyph.png`);
   const bundle = JSON.parse(read('ohos/AppScope/app.json5'));
-  bundle.app.bundleName = device ? 'org.flclash.harmony.vpncheck' : lab ? 'org.flclash.harmony.tunnellab' : 'org.flclash.harmony.flutterlab';
+  const [id, label] = {
+    'vpn-check': ['vpncheck', 'VPN Check'], 'owner-lab': ['ownerlab', 'Owner Lab'],
+    'tunnel-lab': ['tunnellab', 'Tunnel Lab'], '': ['flutterlab', 'Flutter Dev'],
+  }[mode];
+  bundle.app.bundleName = 'org.flclash.harmony.' + id;
   const module = JSON.parse(read(`ohos/${main}/module.json5`));
   if (!device) delete module.module.extensionAbilities;
-  if (lab) module.module.deviceTypes = ['2in1'];
-  if (!device && !lab) module.module.abilities[0].skills.push(profileLinkSkill());
+  if (lab || owner) module.module.deviceTypes = ['2in1'];
+  if (!mode) module.module.abilities[0].skills.push(profileLinkSkill());
   write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
   write(join(dir, `${main}/module.json5`), JSON.stringify(module));
   write(join(dir, 'AppScope/resources/base/element/string.json'),
-    JSON.stringify({ string: [{ name: 'app_name', value: device ? 'FlClash VPN Check' : lab ? 'FlClash Tunnel Lab' : 'FlClash Flutter Dev' }] }));
+    JSON.stringify({ string: [{ name: 'app_name', value: 'FlClash ' + label }] }));
   write(join(dir, 'entry/hvigorfile.ts'), `import { hapTasks } from '@ohos/hvigor-ohos-plugin';
 export default { system: hapTasks, plugins: [] };
 `);
@@ -360,18 +371,20 @@ export default { system: hapTasks, plugins: [] };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const [, , step, target, mode] = process.argv;
-  const lab = mode === 'tunnel-lab';
+  const [, , step, target, mode = ''] = process.argv;
+  if (process.argv.length > 5) throw new Error('Select only one projection mode');
   if (mode === 'vpn-check' && target !== 'arm64') throw new Error('Expected arm64 for the VPN device check');
   const device = mode === 'vpn-check' ? await import('../test/vpn/project.mjs') : undefined;
-  if ((mode && !lab && !device) || (lab && target !== 'x64')) throw new Error('Expected x64 for the isolated tunnel lab');
+  if (mode && !device && (!['owner-lab', 'tunnel-lab'].includes(mode) || target !== 'x64')) {
+    throw new Error('Expected x64 for the isolated simulator labs');
+  }
   if (!['x64', 'arm64'].includes(target)) throw new Error('Expected x64 or arm64');
   let out = realpathSync(root);
   for (const name of ['build', 'ohos-flutter', target]) {
     out = checkPath(join(out, name));
   }
-  if (step === 'project') project(out, lab, device);
-  else if (step === 'host') host(out, target, lab, device);
+  if (step === 'project') project(out, mode, device);
+  else if (step === 'host') await host(out, target, mode, device);
   else if (step === 'clean') clean(out);
   else throw new Error('Expected project, host or clean');
 }

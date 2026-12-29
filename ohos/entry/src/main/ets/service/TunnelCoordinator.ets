@@ -20,6 +20,7 @@ export class TunnelCoordinator {
   private readonly instance: string;
   private readonly run: (lease: Lease) => Promise<void>;
   private readonly now: () => number;
+  private readonly selectable: boolean;
   private generation: number = 0;
   private seq: number = 0;
   private phase: Phase = Phase.Idle;
@@ -40,10 +41,12 @@ export class TunnelCoordinator {
   private cancellations: Array<() => void> = [];
   private deadline: number = 0;
 
-  constructor(instance: string, run: (lease: Lease) => Promise<void>, now: () => number) {
+  constructor(instance: string, run: (lease: Lease) => Promise<void>, now: () => number,
+    selectable: boolean = true) {
     this.instance = instance;
     this.run = run;
     this.now = now;
+    this.selectable = selectable;
   }
 
   get settled(): boolean {
@@ -110,7 +113,7 @@ export class TunnelCoordinator {
   }
 
   choose(mode: SelectionMode): boolean {
-    if (this.phase !== Phase.Running || !this.live(this.generation) ||
+    if (!this.selectable || this.phase !== Phase.Running || !this.live(this.generation) ||
       (mode !== SelectionMode.Auto && mode !== SelectionMode.Primary && mode !== SelectionMode.Alternate)) {
       return false;
     }
@@ -289,7 +292,8 @@ export class TunnelCoordinator {
         return;
       }
       this.immediate = false;
-      const target = this.mode === SelectionMode.Auto ? !this.alternate : this.mode === SelectionMode.Alternate;
+      const target = this.selectable && (this.mode === SelectionMode.Auto ? !this.alternate :
+        this.mode === SelectionMode.Alternate);
       this.target = target;
       this.seq++;
       const pending: Promise<number> = check(target);

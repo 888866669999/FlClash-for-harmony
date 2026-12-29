@@ -6,6 +6,7 @@ import { EXTENSION, ProbeChannel, Signal } from '../diagnostic/ProbeChannel';
 import { protectedProfileRoot } from '../profile/ProfileArea';
 import bridge from 'libflclash_bridge.so';
 import { ApplyTransaction } from './ApplyTransaction';
+import { Lease } from '../service/TunnelCoordinator';
 import { LocalService } from './LocalService';
 import { EngineCheck } from './EngineCheck';
 import { SystemTunnel } from './SystemTunnel';
@@ -102,7 +103,11 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
       if (!bridge.serviceLab) {
         throw new Error('Service lab disabled');
       }
-      this.service = new LocalService(this.context, challenge, request, () => this.stop());
+      const context = this.context;
+      this.service = new LocalService(context.filesDir, challenge, request, () => this.stop(), (lease: Lease) => {
+        const tunnel = new SystemTunnel(context, lease.active);
+        return new EngineCheck(lease.active, lease).run(context.filesDir, tunnel);
+      });
       clearTimeout(this.watchdog);
     } catch {
       channel.send(Signal.ServiceUnavailable, challenge).catch(() => this.stop());

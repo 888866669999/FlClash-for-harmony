@@ -4,6 +4,7 @@ param(
     [string]$Flutter = $env:CPF_FLUTTER_ROOT,
     [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'x86_64',
     [switch]$Offline,
+    [switch]$OwnerLab,
     [switch]$TunnelLab,
     [switch]$VpnCheck,
     [switch]$KeepWork
@@ -25,6 +26,18 @@ $permissions = 'ohos.permission.INTERNET'
 $libraries = @('libflutter.so', 'libconcord.so', 'libflclash_sqlite3.so')
 $entry = 'lib/main.dart'
 $artifactName = "FlClash-Flutter-$Abi-unsigned.hap"
+if ([int]$OwnerLab.IsPresent + [int]$VpnCheck.IsPresent + [int]$TunnelLab.IsPresent -gt 1) {
+    throw 'Select only one test package.'
+}
+if ($OwnerLab) {
+    if ($target -ne 'x64') { throw 'Use the x86_64 simulator alone for the owner lab.' }
+    $mode += 'owner-lab'
+    $bundle = 'org.flclash.harmony.ownerlab'
+    $devices = '2in1'
+    $libraries += @('libflclash_bridge.so', 'libflclash_client.so')
+    $entry = 'lib/owner_lab.dart'
+    $artifactName = 'FlClash-OwnerLab-x86_64-unsigned.hap'
+}
 if ($TunnelLab) {
     if ($target -ne 'x64') { throw 'The tunnel lab requires the x86_64 simulator.' }
     $mode += 'tunnel-lab'
@@ -35,7 +48,7 @@ if ($TunnelLab) {
     $artifactName = 'FlClash-TunnelLab-x86_64-unsigned.hap'
 }
 if ($VpnCheck) {
-    if ($TunnelLab -or $target -ne 'arm64') { throw 'Use the ARM64 device build alone for VPN checks.' }
+    if ($target -ne 'arm64') { throw 'Use the ARM64 device build alone for VPN checks.' }
     $mode += 'vpn-check'
     $bundle = 'org.flclash.harmony.vpncheck'
     $libraries += 'libflclash_vpn.so'
@@ -103,7 +116,7 @@ function Test-FlutterHap($path) {
             throw 'Unexpected launcher skill.'
         }
         $links = @($ability.skills | Where-Object { $_.actions -ccontains 'ohos.want.action.viewData' })
-        if ($TunnelLab -or $VpnCheck) {
+        if ($mode.Count) {
             if ($ability.skills.Count -ne 1 -or $links.Count) { throw 'Unexpected test app link handler.' }
         } elseif ($ability.exported -ne $true -or $ability.skills.Count -ne 2 -or $links.Count -ne 1 -or
             $links[0].uris.Count -ne 3 -or
@@ -131,8 +144,18 @@ function Test-FlutterHap($path) {
                 $header = [IO.BinaryReader]::new($stream).ReadBytes(20)
                 $machine = if ($target -eq 'x64') { 62 } else { 183 }
                 if ([BitConverter]::ToUInt32($header, 0) -ne 0x464c457f -or $header[4] -ne 2 -or
+                    [BitConverter]::ToUInt16($header, 16) -ne 3 -or
                     [BitConverter]::ToUInt16($header, 18) -ne $machine) { throw "Wrong ELF: $name" }
             } finally { $stream.Dispose() }
+            if ($OwnerLab -and $name -ne 'libflutter.so') {
+                $stream = $entry.Open()
+                try {
+                    $packed = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+                    if ($packed -cne (Get-FileHash -LiteralPath "$libs/$name" -Algorithm SHA256).Hash) {
+                        throw "Replaced native library: $name"
+                    }
+                } finally { $stream.Dispose() }
+            }
         }
     } finally { $zip.Dispose() }
 }
@@ -154,8 +177,8 @@ try {
     $env:OHOS_SDK_NATIVE = "$cli/sdk/default/openharmony/native"
     $env:PATH = "$cpf/bin;$cli/bin;$cli/tool/node;$cli/tool/jre/bin;$cli/sdk/default/openharmony/toolchains;" + $env:PATH
     $env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
-    $env:FLCLASH_SERVICE_LAB = '0'
-    $env:FLCLASH_CONCORD_ONLY = '1'
+    $env:FLCLASH_SERVICE_LAB = if ($OwnerLab) { '1' } else { '0' }
+    $env:FLCLASH_CONCORD_ONLY = if ($OwnerLab) { '0' } else { '1' }
     $pubArgs = @()
     if ($Offline) { $pubArgs += '--offline'; $env:CARGO_NET_OFFLINE = 'true' }
     & $node "$PSScriptRoot/project.mjs" project $target @mode
@@ -176,28 +199,40 @@ try {
     $libs = "$work/ohos/entry/libs/$Abi"
     [void][IO.Directory]::CreateDirectory($libs)
     Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libconcord.so" -Destination $libs
-    if ($TunnelLab -or $VpnCheck) {
-        $bridge = if ($VpnCheck) { 'libflclash_vpn.so' } else { 'libflclash_peer.so' }
-        $sources = if ($VpnCheck) {
+    if ($mode.Count) {
+        $bridge = $libraries[-1]
+        $sources = if ($OwnerLab) {
+            Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libflclash_bridge.so" -Destination $libs
+            @("$repo/ohos/native/control_bridge.cpp", "$repo/ohos/test/owner/client.cpp")
+        } elseif ($VpnCheck) {
             @("$repo/ohos/native/network_socket.cpp", "$repo/ohos/native/tunnel_probe.cpp",
               "$repo/ohos/flutter/vpn/endpoint.cpp", "$repo/ohos/test/vpn/client.cpp")
         } else {
             @("$repo/ohos/native/packet_probe.cpp", "$repo/ohos/test/tunnel/peer.cpp",
               "$repo/ohos/test/tunnel/loopback_host.cpp", "$repo/ohos/test/tunnel/descriptors.cpp")
         }
+        if (!$OwnerLab) { $sources += "$repo/ohos/native/proxy_probe.cpp" }
         $ndk = $env:OHOS_SDK_NATIVE
         & "$ndk/llvm/bin/clang.exe" "--target=$arch-linux-ohos" "--sysroot=$ndk/sysroot" -D__MUSL__ -DFLCLASH_SERVICE_LAB=1 `
             -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wextra -Werror -fPIC -O2 -shared `
             '-Wl,-z,defs' '-Wl,-z,max-page-size=16384' "-Wl,-soname,$bridge" '-Wl,--strip-all' "-I$repo/ohos/native" `
-            "$repo/ohos/native/control_socket.cpp" "$repo/ohos/native/proxy_probe.cpp" @sources `
+            -ffunction-sections -fdata-sections '-Wl,--gc-sections' "$repo/ohos/native/control_socket.cpp" @sources `
             '-lace_napi.z' -lc++_static -lc++abi -o "$libs/$bridge"
         if ($LASTEXITCODE) { throw 'Tunnel peer build failed.' }
-        $dynamic = & "$ndk/llvm/bin/llvm-readelf.exe" -d "$libs/$bridge"
+        $dynamic = & "$ndk/llvm/bin/llvm-readelf.exe" -d -W --dyn-syms "$libs/$bridge"
         if ($LASTEXITCODE) { throw 'Cannot inspect tunnel peer.' }
         $needed = foreach ($line in $dynamic) {
             if ($line -match '\(NEEDED\).*?\[([^\]]+)\]') { $Matches[1] }
         }
-        if ((($needed | Sort-Object) -join ',') -cne 'libace_napi.z.so,libc.so') {
+        if ($OwnerLab) {
+            $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$libs/$bridge"))
+            if (!($dynamic -match '\bnapi_module_register\b') -or !($dynamic -match '\bdl_iterate_phdr\b') -or
+                !$bytes.Contains('exchangeControl') -or
+                !$bytes.Contains('readControlResult') -or $bytes -match 'markPending|confirmCleanup|listenControl|concord_') {
+                throw 'Unexpected owner client interface.'
+            }
+        }
+        if ($dynamic -match '\bconcord_[A-Za-z0-9_]+' -or (($needed | Sort-Object) -join ',') -cne 'libace_napi.z.so,libc.so') {
             throw 'The isolated tunnel peer must not load a second core.'
         }
     }

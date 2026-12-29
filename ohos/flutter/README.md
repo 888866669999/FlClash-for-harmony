@@ -88,6 +88,24 @@ $hdc = "$env:HARMONY_CLI_HOME/sdk/default/openharmony/toolchains/hdc.exe"
 
 API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新构建后 1 批），共 50 轮完整收发和 5 次中途取消，每批都核对子进程退出。每批还在应用私有目录先做 [8 组描述符检查](../test/tunnel/descriptors.cpp)，覆盖单个有效描述符、缺失、额外、截断、过期回执及文本协议误带描述符。通过对端 EOF 确认没有遗留的副本。
 
+## 独立进程持有内核
+
+与上面的实验方向相反，`-OwnerLab` 让 Ark 子进程持有唯一的 Concord，Flutter 只负责控制。仅供 API 26 的 x86_64 电脑模拟器使用。不要与其他构建并行，也不要把这个测试入口当作普通包的主页。
+
+```powershell
+./ohos/flutter/build.ps1 -Abi x86_64 -OwnerLab
+& $hdc -t $target install -r build/ohos-flutter/x64/FlClash-OwnerLab-x86_64-unsigned.hap
+& $hdc -t $target shell aa start -b org.flclash.harmony.ownerlab -a EntryAbility
+& $hdc -t $target shell hilog -x -T OwnerLab
+& $hdc -t $target shell hilog -x -T CoreProbe
+```
+
+- [客户端桥](../test/owner/client.cpp)只注册控制交换与读取回执两个方法。每次调用前检查本进程已加载 Flutter 和客户端库，且没有加载所有者桥或 Concord。入口只在子进程启动后动态加载[回环服务](../test/owner/LoopbackOwner.ets)。启动前必须明确得到端点不存在的答复；空响应、非空锁、其他实例均不可当作空闲。
+- [客户端](../test/owner/main.dart.in)在首包后销毁控制连接的状态，暂停 5.8 秒再重新发现同一实例，随后等待下一次检查。两段都必须有新的回包。每次检查比对 ICMP 回包、`icmpEcho` 和 `rxPackets` 各增一、无丢包或发送错误。延时是本机回环检查的实测耗时，向上取整到毫秒，不是代理节点延迟。
+- 按本轮两个不同的 PID 核对：子进程一次 `hello.verified`、至少三次 `owner.echo`，第二次在 `disconnect.ok` 和 `attach.ok` 之间。停止顺序为 `extension.tun_stopped`、`extension.stopped`、`owner.closed`。客户端只在校验本次停止回执并再次确认端点消失后报告 `cleanup.ok` 与 `PASS`。另查子进程已退出且界面进程仍在。禁止手动清除未确认的锁。
+
+该包不注册 VPN 扩展或配置链接，不导入个人配置。只有本机数据报端点与固定拒绝规则，正常持有上限为 60 秒。这里断开的是客户端对象，不是杀死界面进程；启动方退出会终止 Ark 子进程。真机扩展持核、系统授权、保护套接字、切网和后台寿命需单独验证。
+
 ## ARM64 系统隧道验收
 
 使用单独的调试应用 `org.flclash.harmony.vpncheck`，不是普通版，也不是模拟器的 TunnelLab。沿用上面的环境变量，**与 ARM64 普通版串行构建**。产物在 `build/ohos-flutter/arm64/FlClash-VpnCheck-arm64-v8a-unsigned.hap`：
