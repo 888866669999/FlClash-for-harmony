@@ -4,6 +4,7 @@ param(
     [string]$Flutter = $env:CPF_FLUTTER_ROOT,
     [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'x86_64',
     [switch]$Offline,
+    [switch]$Aot,
     [switch]$OwnerLab,
     [switch]$VpnOwnerCheck,
     [switch]$TunnelLab,
@@ -33,6 +34,19 @@ $entry = 'lib/main.dart'
 $artifactName = "FlClash-Flutter-$Abi-unsigned.hap"
 $isolated = $OwnerLab -or $VpnOwnerCheck
 $hasExtension = $VpnOwnerCheck -or $VpnCheck
+$buildMode = 'debug'
+$engine = "ohos-$target"
+$assemble = 'debug_ohos_application'
+if ($Aot) {
+    if ($target -ne 'arm64' -or $isolated -or $TunnelLab -or $VpnCheck) {
+        throw 'AOT requires the ordinary ARM64 Developer app.'
+    }
+    $buildMode = 'release'
+    $engine = 'ohos-arm64-release'
+    $assemble = 'ohos_aot_bundle_release_ohos-arm64'
+    $libraries += 'libapp.so'
+    $artifactName = "FlClash-Flutter-AOT-$Abi-unsigned.hap"
+}
 if ([int]$VpnOwnerCheck.IsPresent + [int]$OwnerLab.IsPresent + [int]$VpnCheck.IsPresent + [int]$TunnelLab.IsPresent -gt 1) {
     throw 'Select only one test package.'
 }
@@ -117,7 +131,7 @@ function Test-FlutterHap($path) {
         $module = $manifest.module
         $api = (Read-Entry $zip 'pack.info').summary.modules[0].apiVersion
         $ability = $module.abilities[0]
-        if ($manifest.app.bundleName -cne $bundle -or $manifest.app.debug -ne $true -or
+        if ($manifest.app.bundleName -cne $bundle -or $manifest.app.debug -ne (!$Aot) -or
             $manifest.app.versionName -cne $app.versionName -or $manifest.app.versionCode -ne $app.versionCode -or
             $manifest.app.compileSdkVersion -ne $sdk.version -or $api.compatible -ne 26 -or $api.target -ne 26 -or
             $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -ne [int]$hasExtension -or
@@ -150,8 +164,13 @@ function Test-FlutterHap($path) {
         }
         $assets = 'resources/rawfile/flutter_assets'
         $native = (Read-Entry $zip "$assets/NativeAssetsManifest.json").'native-assets'."ohos_$target"
+        if ($Aot) {
+            foreach ($snapshot in 'kernel_blob.bin', 'vm_snapshot_data', 'isolate_snapshot_data') {
+                if ($zip.GetEntry("$assets/$snapshot")) { throw "JIT asset in AOT app: $snapshot" }
+            }
+        } elseif (!$zip.GetEntry("$assets/kernel_blob.bin").Length) { throw 'Missing Flutter kernel.' }
         if (($native.'package:sqlite3/src/ffi/libsqlite3.g.dart' -join ',') -cne 'system,libflclash_sqlite3.so' -or
-            !$zip.GetEntry("$assets/kernel_blob.bin").Length -or !$zip.GetEntry('ets/modules.abc').Length -or
+            !$zip.GetEntry('ets/modules.abc').Length -or
             @($zip.Entries | Where-Object { $_.Name -like '*.so' }).Count -ne $libraries.Count) { throw 'Invalid Flutter assets.' }
         foreach ($name in $libraries) {
             $entry = $zip.GetEntry("libs/$Abi/$name")
@@ -164,11 +183,14 @@ function Test-FlutterHap($path) {
                     [BitConverter]::ToUInt16($header, 16) -ne 3 -or
                     [BitConverter]::ToUInt16($header, 18) -ne $machine) { throw "Wrong ELF: $name" }
             } finally { $stream.Dispose() }
-            if (($isolated -or !$mode.Count) -and $name -ne 'libflutter.so') {
+            if ($Aot -or (($isolated -or !$mode.Count) -and $name -ne 'libflutter.so')) {
                 $stream = $entry.Open()
                 try {
                     $packed = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
-                    if ($packed -cne (Get-FileHash -LiteralPath "$libs/$name" -Algorithm SHA256).Hash) {
+                    $expected = if ($name -eq 'libflutter.so') {
+                        'EF0A97619EF4057E2D63F038E8BFEDBC651D7EABA7F0431AF3C4B350BD53E2AA'
+                    } else { (Get-FileHash -LiteralPath "$libs/$name" -Algorithm SHA256).Hash }
+                    if ($packed -cne $expected) {
                         throw "Replaced native library: $name"
                     }
                 } finally { $stream.Dispose() }
@@ -180,7 +202,7 @@ function Test-FlutterHap($path) {
 $previous = @{}
 foreach ($name in 'PATH', 'JAVA_HOME', 'DEVECO_TOOL_HOME', 'DEVECO_SDK_HOME', 'DEVECO_NODE_HOME', 'DEVECO_HVIGOR_HOME',
         'DEVECO_OHPM_HOME', 'OHOS_SDK_NATIVE', 'FLCLASH_SERVICE_LAB', 'FLCLASH_CONCORD_ONLY', 'FLCLASH_FLUTTER_NATIVE',
-        'FLUTTER_GIT_URL', 'CARGO_NET_OFFLINE') {
+        'FLUTTER_GIT_URL', 'CARGO_NET_OFFLINE', 'FLCLASH_OHOS_AOT') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 $projected = $false
@@ -195,6 +217,7 @@ try {
     $env:OHOS_SDK_NATIVE = "$cli/sdk/default/openharmony/native"
     $env:PATH = "$cpf/bin;$cli/bin;$cli/tool/node;$cli/tool/jre/bin;$cli/sdk/default/openharmony/toolchains;" + $env:PATH
     $env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
+    $env:FLCLASH_OHOS_AOT = if ($Aot) { '1' } else { '0' }
     $env:FLCLASH_SERVICE_LAB = if ($isolated) { '1' } else { '0' }
     $env:FLCLASH_CONCORD_ONLY = if ($isolated) { '0' } else { '1' }
     $env:FLCLASH_FLUTTER_NATIVE = if ($mode.Count) { '0' } else { '1' }
@@ -212,14 +235,23 @@ try {
     if ($LASTEXITCODE) { throw 'Flutter projection verification failed.' }
     $defines = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('DEVELOPER=true'))
     & "$cpf/bin/flutter.bat" --no-version-check assemble "-dTargetPlatform=ohos-$target" "-dTargetFile=$entry" `
-        -dBuildMode=debug "-dDartDefines=$defines" --output=build/ohos debug_ohos_application
+        "-dBuildMode=$buildMode" "-dDartDefines=$defines" --output=build/ohos $assemble
     if ($LASTEXITCODE) { throw 'Flutter assembly failed.' }
     & $node "$PSScriptRoot/project.mjs" host $target @mode
     if ($LASTEXITCODE) { throw 'Host staging failed.' }
-    Copy-Item -LiteralPath "$cpf/bin/cache/artifacts/engine/ohos-$target/flutter.har" -Destination 'ohos/flutter.har'
+    Copy-Item -LiteralPath "$cpf/bin/cache/artifacts/engine/$engine/flutter.har" -Destination 'ohos/flutter.har'
     $libs = "$work/ohos/entry/libs/$Abi"
     [void][IO.Directory]::CreateDirectory($libs)
     Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libconcord.so" -Destination $libs
+    if ($Aot) {
+        $snapshot = "build/ohos/$Abi/app.so"
+        $symbols = & "$env:OHOS_SDK_NATIVE/llvm/bin/llvm-readelf.exe" --dyn-syms -W $snapshot
+        if ($LASTEXITCODE) { throw 'Cannot inspect Flutter AOT application.' }
+        foreach ($symbol in 'SnapshotData', 'SnapshotText', 'SnapshotBuildId') {
+            if (!($symbols -cmatch "\s[0-9]+\s+_kDart$symbol$")) { throw "Missing Dart snapshot: $symbol" }
+        }
+        Copy-Item -LiteralPath $snapshot -Destination "$libs/libapp.so"
+    }
     if (!$mode.Count) {
         Copy-Item -LiteralPath "$work/build/native/$arch-unknown-linux-ohos/release/libnative.so" -Destination $libs
     }
@@ -264,7 +296,7 @@ try {
     Set-Location -LiteralPath "$work/ohos"
     & "$cli/bin/ohpm.bat" install
     if ($LASTEXITCODE) { throw 'Local Flutter HAR installation failed.' }
-    & "$cli/bin/hvigorw.bat" --mode module -p module=entry@default -p product=default -p buildMode=debug assembleHap --no-daemon
+    & "$cli/bin/hvigorw.bat" --mode module -p module=entry@default -p product=default -p "buildMode=$buildMode" assembleHap --no-daemon
     if ($LASTEXITCODE) { throw 'HAP assembly failed.' }
     & $node "$cli/codelinter/index.js" "$cli/sdk" -e 'error,warn' -f json -o "$work/lint.json" entry/src/main/ets
     if ($LASTEXITCODE -or (Get-Content -LiteralPath "$work/lint.json" -Raw) -notmatch '^\s*\[\s*\]\s*$') { throw 'ArkTS lint failed.' }

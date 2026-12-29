@@ -22,6 +22,7 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 & $cpf --no-version-check precache --ohos
 ./ohos/flutter/build.ps1 -Abi x86_64
 ./ohos/flutter/build.ps1 -Abi arm64-v8a
+./ohos/flutter/build.ps1 -Abi arm64-v8a -Aot
 ```
 
 两个目标依次构建。`-Tools` 和 `-Flutter` 可以代替环境变量。首次构建需要下载 Cargo、Pub、引擎和 [SQLite 3.54.0](https://www.sqlite.org/2026/sqlite-amalgamation-3540000.zip) 等依赖。SQLite 按 SHA-256 校验，再由 NDK 编译。`-Offline` 要求已有 SQLite 源码压缩包，并启用 Cargo 和 Pub 离线解析；不等于禁止所有工具联网。
@@ -30,8 +31,11 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 | --- | --- |
 | x86_64 模拟器 | `build/ohos-flutter/x64/FlClash-Flutter-x86_64-unsigned.hap` |
 | ARM64，安装前须另签名 | `build/ohos-flutter/arm64/FlClash-Flutter-arm64-v8a-unsigned.hap` |
+| ARM64 AOT，未签名 | `build/ohos-flutter/arm64/FlClash-Flutter-AOT-arm64-v8a-unsigned.hap` |
 
-[脚本](build.ps1)调用 `flutter assemble`（`lib/main.dart`、`DEVELOPER=true`、Debug），安装同架构的本地 HAR，执行 Hvigor、ArkTS 检查和解包验收。只有包名、版本、权限、设备、窗口、资源、原生资产和四份 ELF（Flutter、Concord、SQLite、`libnative.so`）均通过才替换同架构旧 HAP。除引擎外还逐库比对打包前后的 SHA-256。版本名与构建号须在根 `pubspec.yaml`、`AppScope/app.json5` 和最终 HAP 中一致。默认清理本次构建副本，保留成品和校验过的 SQLite 压缩包。该目录仅作构建用途，不放手写文件。
+[脚本](build.ps1)默认调用 `flutter assemble`（`lib/main.dart`、`DEVELOPER=true`、Debug），安装同架构的本地 HAR，执行 Hvigor、ArkTS 检查和解包验收。只有包名、版本、权限、设备、窗口、资源、原生资产和四份 ELF（Flutter、Concord、SQLite、`libnative.so`）均通过才替换同架构旧 HAP。除引擎外还逐库比对打包前后的 SHA-256。版本名与构建号须在根 `pubspec.yaml`、`AppScope/app.json5` 和最终 HAP 中一致。默认清理本次构建副本，保留成品和校验过的 SQLite 压缩包。该目录仅作构建用途，不放手写文件。
+
+`-Aot` 仅适用于普通 ARM64 Developer 包。使用相同上游入口和 `DEVELOPER=true`，CPF 编译 `ohos_aot_bundle_release_ohos-arm64`，Concord 采用仓库原有 Cargo release 配置，Hvigor 使用 release 模式和匹配的 HAR。核验清单 `debug=false`、五个 ELF、固定引擎 SHA-256 及 `libapp.so` 的 Dart 数据、代码与构建标识，拒绝混入 JIT 快照。不会覆盖 Debug 产物；两者包名相同，不能作为不同身份并装。通过编译和解包不表示已验收真机运行、商店签名或 VPN。
 
 ## 设备与输入
 
@@ -126,7 +130,7 @@ $hdc = "$env:HARMONY_CLI_HOME/sdk/default/openharmony/toolchains/hdc.exe"
 按本次进程看 `cancel.ok`、`round.1.ok` 至 `round.10.ok` 和 `PASS`，另核对子进程 `peer.closed` 后已退出，不能把上次的日志当成通过。`FAIL` 只带阶段、固定错误类别与可选定位信息，不输出原始异常。普通包仍由 `lib/main.dart` 启动，不含实验子进程和 `libflclash_peer.so`。
 
 - [实验入口](../test/tunnel/main.dart.in)通过实际 `HarmonyBackend`、`CoreClient` 与 `libconcord.so` 执行。先在接收句柄后取消一次，再做十轮完整收发，以停止六次、重启三次、关闭一次收尾。每轮核对 ICMP 回包和统计增量，并让回环代理核对同一套接字的源端口和 HTTP 204。过期、重复、重装同一标识和移除后的请求均应失败。
-- [实验对端](../test/tunnel/peer.cpp)只提供本机数据报端点和回环绑定，不加载第二个核心。它验证了双向传递描述符，**不是**系统 TUN 或 `VpnConnection.protect()`。不要将 `ChildProcess` 当成手机服务方案。真机授权、撤权、后台与切网、真实出站以及 Release/AOT 和帧时仍需单独验证。
+- [实验对端](../test/tunnel/peer.cpp)只提供本机数据报端点和回环绑定，不加载第二个核心。它验证了双向传递描述符，**不是**系统 TUN 或 `VpnConnection.protect()`。不要将 `ChildProcess` 当成手机服务方案。真机授权、撤权、后台与切网、真实出站以及 AOT 真机启动和帧时仍需单独验证。
 
 API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新构建后 1 批），共 50 轮完整收发和 5 次中途取消，每批都核对子进程退出。每批还在应用私有目录先做 [8 组描述符检查](../test/tunnel/descriptors.cpp)，覆盖单个有效描述符、缺失、额外、截断、过期回执及文本协议误带描述符。通过对端 EOF 确认没有遗留的副本。
 

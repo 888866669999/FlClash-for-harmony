@@ -20,10 +20,12 @@
 | [FlClash 根约束](../../pubspec.yaml)、[锁文件](../../pubspec.lock)、[CI](../../.github/workflows/build.yaml) | 项目语言 `>=3.10.0 <4.0.0`，Flutter `>=3.50.0`；锁文件实际 Dart `>=3.14.0 <4.0.0`；上游 CI Flutter `3.50.3` | 语言版本够不等于 lock 可解析，更不等于完整 AOT 可过。 |
 | [`3.44.9+ohos-1.0.0`](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/fda3a43c32421c5cba9bcd5488b82903575e448d) | Dart 3.12.2 基线 | 不满足当前 Flutter 与锁定 Dart 基线。可借鉴示例，不降整个项目。 |
 | [`3.47.9+ohos-1.0.0-beta`](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/0a858529a99121a450dc6f8b221c57f84f300bb8) | Dart 3.13.7 基线 | 同上。 |
-| [`3.50.0+ohos-0.0.1-pre`](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9) | Dart 3.14.0 基线，预发布标签 | 当前开发包固定此提交。双 ABI Debug 构建、解析锁校验与 x86_64 启动已通过，Release/AOT 未验。 |
+| [`3.50.0+ohos-0.0.1-pre`](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9) | Dart 3.14.0 基线，预发布标签 | 当前开发包固定此提交。双 ABI Debug 构建、解析锁校验、x86_64 启动和普通 ARM64 Developer Release/AOT 打包已通过。 |
 | [`oh-3.50.0-preview` 调研时分支头](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/9b4e3db89ed77afbfe625e074e78b70e4c6d928e) | `9b4e3db8`，不是上行标签 `6a06546f`，工具源码以下以分支头为准 | 本次核查未见与上游 CI `3.50.3` 等价的稳定 OHOS 标签；后续要按日期重新查，不把分支名写成不可变依赖。 |
 
 第三道关是实际代码。[上游版本门禁](../../test/tool/flutter_pin_test.dart)记录 Dart 3.14.0 编译 `SetupConfigApplier.apply` 时曾触发 `linearscan.cc` 的 AOT 断言，Dart 3.14.2 修复；其他失败还涉及 Android/桌面，不外推到 OHOS。**不能由版本号断言鸿蒙一定崩，也不能拿空项目 Debug 成功消除风险。** 单页若避开该代码，只能证明该单页；全量复用结论必须有可达的真实配置应用路径 Release/AOT 样本。
+
+当前 [ARM64 AOT 构建](../flutter/README.md#构建)使用 `lib/main.dart`，保留 `setup.dart` 的 `_applier.apply` 和原样的 `setup_apply.dart`。在上述 CPF 和 HarmonyOS API 26 组合上，完整入口编译及 HAP 核验通过，未复现该编译断言。该证据仅针对本次固定版本，重锁 Dart、插件或更新配置应用逻辑时须重跑；签名后还须在真机验证启动、配置应用、重开和交互帧时。
 
 ### 窗口恢复的渲染对照
 
@@ -122,7 +124,7 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 
 | 切面 | 已验证 | 剩余门槛 |
 | --- | --- | --- |
-| 构建 | 固定 CPF、引擎与 HAR，API 26 双 ABI Debug；清单、SQLite 原生资产、Concord 导出和 ELF 检查 | 完整配置路径 Release/AOT、依赖许可证与正式分发 |
+| 构建 | 固定 CPF、引擎与 HAR，API 26 双 ABI Debug；清单、SQLite 原生资产、Concord 导出和 ELF 检查 | ARM64 AOT 真机配置应用、依赖许可证与正式分发 |
 | 页面与交互 | 手机、平板、电脑模拟器；同一代理页缩放、切页、选中保持、文件往返；仪表盘缩放与回宽、共享卡片在两种平台参数下的几何对照 | [窄窗首轮变形复查](../flutter/README.md#设备与输入)、MatePad 上共享客户端、自由多窗动态切换、键鼠与输入法、无障碍、真机玻璃和掉帧 |
 | [编辑器](../flutter/README.md#配置编辑器) | 两种 ABI 的 FRB 库；电脑模拟器的运行时配置搜索、本地编辑、折叠、校验失败、撤销重做和覆盖安装；主机六种窗口输入组合与分段 UTF-8 | MatePad 上的输入法组合、长按选区与自由多窗中途切换、大文件峰值内存 |
 | [系统字体](../flutter/README.md#系统字体) | 两种 ABI 的系统绘图依赖和字体管理器导入；电脑模拟器的字体预览、搜索、覆盖安装保留选择、切回默认 | MatePad 的实际字体清单、中文和混排回退、系统字体变化后重新加载 |

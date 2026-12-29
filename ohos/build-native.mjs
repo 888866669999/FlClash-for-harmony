@@ -12,6 +12,9 @@ const clangTarget = arch + '-linux-ohos';
 const machine = arch === 'aarch64' ? 'AArch64' : 'Advanced Micro Devices X86-64';
 const out = join(root, 'build', 'ohos', abi);
 const lab = process.env.FLCLASH_SERVICE_LAB === '1';
+const aot = process.env.FLCLASH_OHOS_AOT === '1';
+if (aot && (lab || arch !== 'aarch64' || process.env.FLCLASH_CONCORD_ONLY !== '1' ||
+    process.env.FLCLASH_FLUTTER_NATIVE !== '1')) throw new Error('AOT requires the ordinary ARM64 Developer app.');
 const labSources = lab ? ['ohos/native/service_stream.cpp', 'ohos/native/control_socket.cpp',
   'ohos/native/control_bridge.cpp', 'ohos/native/service_socket_guard.cpp', 'ohos/native/service_probe.cpp',
   'ohos/native/network_socket.cpp', 'ohos/native/dns_address.cpp'] : [];
@@ -162,10 +165,10 @@ function build() {
   // In debug mode age's RustEmbed reads translations from the build machine instead of embedding them.
   execFileSync('cargo.exe', ['+' + rust, '--config', 'profile.dev.package.age.debug-assertions=false',
     '--config', 'profile.dev.package.rust-embed.debug-assertions=false',
-    'build', '--locked', '--target', target,
+    'build', '--locked', ...(aot ? ['--release'] : []), '--target', target,
     '--target-dir', targetDir, '-p', 'concord-ohos'], { cwd: core, env, stdio: 'inherit' });
 
-  const raw = join(targetDir, target, 'debug', 'libconcord_ohos.so');
+  const raw = join(targetDir, target, aot ? 'release' : 'debug', 'libconcord_ohos.so');
   mkdirSync(out, { recursive: true });
   const staged = join(out, library + '.' + process.pid);
   const linked = join(out, bridge + '.' + process.pid);
