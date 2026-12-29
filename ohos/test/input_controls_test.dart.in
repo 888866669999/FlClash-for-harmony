@@ -1,8 +1,15 @@
+import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/features/features.dart';
 import 'package:fl_clash/manager/theme_manager.dart';
+import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/state.dart';
+import 'package:fl_clash/widgets/widgets.dart'
+    show NullStatus, NullStatusIllustration;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/inherited.dart' show sheetScrollController;
 import 'package:prism_ui/ohos_input.dart';
 import 'package:prism_ui/scroll.dart' as prism;
 import 'package:prism_ui/selectable_text.dart' as prism;
@@ -105,6 +112,236 @@ void main() {
       expect(onList(StretchingOverscrollIndicator), findsNothing);
       expect(tester.widget<EditableText>(input).controller.value, draft);
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+  );
+
+  testWidgets('a stationary mouse holds DNS arrivals only in desktop mode', (
+    tester,
+  ) async {
+    harmonyDesktop.value = true;
+    addTearDown(() => harmonyDesktop.value = false);
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    final filters = dnsFilters();
+    addTearDown(filters.dispose);
+    final selected = ValueNotifier<DnsQuery?>(null);
+    addTearDown(selected.dispose);
+    final feed = DnsQueryFeed();
+    addTearDown(feed.dispose);
+    final queries = [
+      for (final domain in ['one.test', 'two.test', 'three.test'])
+        DnsQuery(domain: domain, time: DateTime.utc(2026), type: 'A'),
+    ];
+    feed.offer([queries.first]);
+    await tester.pumpWidget(
+      TestApp(
+        wrapInProviderScope: true,
+        child: DnsQueryList(
+          feed: feed,
+          filters: filters,
+          scrollController: scroll,
+          selected: selected,
+          onSelect: (query) => selected.value = query,
+          onFollow: () => feed.following = true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final list = find.byType(RecordFeedView<DnsQuery>);
+    final mountedList = tester.state(list);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: tester.getCenter(find.text('one.test')));
+    await tester.pump();
+    feed.offer(queries.take(2).toList());
+    await tester.pumpAndSettle();
+    expect(find.text('two.test'), findsNothing);
+    harmonyDesktop.value = false;
+    await tester.pumpAndSettle();
+    expect(find.text('two.test'), findsOneWidget);
+    await tester.tap(find.text('two.test'));
+    await tester.pumpAndSettle();
+    expect(selected.value, queries[1]);
+    harmonyDesktop.value = true;
+    await tester.pumpAndSettle();
+    feed.search('absent');
+    await tester.pumpAndSettle();
+    expect(feed.holdsNew, isFalse);
+    feed.search('');
+    await tester.pumpAndSettle();
+    expect(feed.holdsNew, isTrue);
+    feed.offer(queries);
+    await tester.pumpAndSettle();
+    expect(find.text('three.test'), findsNothing);
+    await mouse.moveTo(const Offset(-5, -5));
+    await tester.pumpAndSettle();
+    expect(find.text('three.test'), findsOneWidget);
+    expect(tester.state(list), same(mountedList));
+    expect(selected.value, queries[1]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
+
+  testWidgets(
+    'an open HTTP list tracks the mouse across mode changes without losing its place',
+    (tester) async {
+      harmonyDesktop.value = false;
+      addTearDown(() => harmonyDesktop.value = false);
+      final feed = HttpRequestFeed();
+      addTearDown(feed.dispose);
+      ScrollController? controller;
+      addTearDown(() => controller?.dispose());
+      final selected = ValueNotifier<int?>(null);
+      addTearDown(selected.dispose);
+      final filters = httpFilters();
+      addTearDown(filters.dispose);
+      Future<void> append(int count) => feed.read(
+        ({before, since, required limit}) async => MitmQueryPage(
+          version: count,
+          oldest: 1,
+          exchanges: [
+            for (var i = count; i > (since ?? 0); i--)
+              MitmExchangeSummary(
+                id: i,
+                start: DateTime.utc(2026, 1, 1, 0, 0, i),
+                method: 'GET',
+                host: 'example.test',
+                path: '/item/$i',
+                status: 200,
+              ),
+          ],
+        ),
+      );
+      await append(30);
+      await tester.pumpWidget(
+        TestApp(
+          wrapInProviderScope: true,
+          child: Builder(
+            builder: (context) => HttpRequestList(
+              feed: feed,
+              filters: filters,
+              scrollController: controller ??= sheetScrollController(context),
+              selected: selected,
+              onSelect: (item) => selected.value = item.id,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: tester.getCenter(find.text('/item/30')));
+      await tester.pump();
+      expect(feed.holdsNew, isFalse);
+      harmonyDesktop.value = true;
+      await tester.pumpAndSettle();
+      await append(31);
+      await tester.pumpAndSettle();
+      expect(find.text('/item/31'), findsNothing);
+      harmonyDesktop.value = false;
+      await tester.pumpAndSettle();
+      expect(find.text('/item/31'), findsOneWidget);
+      await tester.drag(find.byType(HttpRequestList), const Offset(0, -300));
+      await tester.pumpAndSettle();
+      final scroll = controller!;
+      final offset = scroll.offset;
+      expect(offset, greaterThan(0));
+      expect(offset, lessThan(scroll.position.maxScrollExtent));
+      harmonyDesktop.value = true;
+      await tester.pumpAndSettle();
+      expect(scroll.offset, offset);
+      expect(feed.following, isFalse);
+      harmonyDesktop.value = false;
+      harmonyDesktop.value = true;
+      harmonyDesktop.value = false;
+      await tester.pumpAndSettle();
+      expect(scroll.offset, offset);
+      expect(feed.following, isFalse);
+      expect(feed.holdsNew, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+  );
+
+  testWidgets(
+    'ranked connections release old touches once and ignore late lifts after switching',
+    (tester) async {
+      harmonyDesktop.value = false;
+      addTearDown(() => harmonyDesktop.value = false);
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final presses = <bool>[];
+      TrackerInfo connection(int id) => TrackerInfo(
+        id: id,
+        start: DateTime.utc(2026, 1, 1, 0, 0, id),
+        metadata: const Metadata(network: 'tcp', host: 'item.test'),
+        chains: const ['DIRECT'],
+        rule: 'MATCH',
+        rulePayload: '',
+      );
+      final log = ConnectionLog(10).open([connection(1), connection(2)]);
+      final rows = ConnectionRows()
+        ..follow(log)
+        ..showWhere(null, order: ConnectionOrder.total);
+      addTearDown(rows.dispose);
+      await tester.pumpWidget(
+        TestApp(
+          wrapInProviderScope: true,
+          child: ListenableBuilder(
+            listenable: rows,
+            builder: (_, _) => RecordFeedView<int>(
+              rows: rows,
+              isEmpty: rows.shownCount == 0,
+              isSearching: false,
+              nullStatus: const NullStatus(
+                label: '',
+                illustration: NullStatusIllustration.connections,
+              ),
+              controller: scroll,
+              hintAt: (_) => '',
+              following: rows.following,
+              onStopFollowing: rows.stopFollowing,
+              onFollow: () => rows.follow(log),
+              onHover: (value) => rows.hovered = value,
+              onPress: (value) {
+                presses.add(value);
+                rows.pressed = value;
+              },
+              itemBuilder: (id) => SizedBox(height: 40, child: Text('row $id')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final first = await tester.startGesture(
+        tester.getCenter(find.text('row 1')),
+      );
+      final second = await tester.startGesture(
+        tester.getCenter(find.text('row 2')),
+      );
+      rows.update(log.open([connection(3)]));
+      await tester.pumpAndSettle();
+      expect(find.text('row 3'), findsNothing);
+      expect(presses, [true]);
+      harmonyDesktop.value = true;
+      await tester.pumpAndSettle();
+      expect(find.text('row 3'), findsOneWidget);
+      expect(presses, [true, false]);
+      await first.up();
+      await tester.tap(find.text('row 2'));
+      expect(presses, [true, false]);
+      harmonyDesktop.value = false;
+      await tester.pumpAndSettle();
+      final next = await tester.startGesture(
+        tester.getCenter(find.text('row 3')),
+      );
+      await second.cancel();
+      expect(presses, [true, false, true]);
+      await next.up();
+      expect(presses, [true, false, true, false]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      harmonyDesktop.value = true;
+      expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.ohos),
   );

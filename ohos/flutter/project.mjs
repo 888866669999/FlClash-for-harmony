@@ -15,6 +15,7 @@ const memoryEdits = {
   ],
 };
 const addProfile = 'lib/views/profiles/add.dart';
+const recordFeed = 'lib/features/connection/record_feed.dart';
 const rust = 'plugins/native/rust';
 const nativeTests = 'test/ohos_native';
 const bridgeVersion = '2.13.0';
@@ -190,6 +191,41 @@ export const edits = {
   [addProfile]: [
     ['    if (system.isDesktop) {', ordinary => ordinary
       ? '    if (system.isDesktop || system.isOhos) {' : '    if (system.isDesktop) {'],
+  ],
+  // Keep the scroller mounted: replace neither ancestor when a window changes input mode.
+  [recordFeed]: [
+    inputImport,
+    ['  final _pointersDown = <int>{};', `  final _pointersDown = <int>{};
+
+  void _changeInput() {
+    if (_pointerIn) _tellHover();
+    if (_pointersDown.isNotEmpty) {
+      _pointersDown.clear();
+      widget.onPress?.call(false);
+    }
+  }
+
+  @override
+  void dispose() {
+    harmonyDesktop.removeListener(_changeInput);
+    super.dispose();
+  }`],
+    ['    super.initState();\n    WidgetsBinding.instance.addPostFrameCallback', `    super.initState();
+    if (defaultTargetPlatform == TargetPlatform.ohos) {
+      harmonyDesktop.addListener(_changeInput);
+    }
+    WidgetsBinding.instance.addPostFrameCallback`],
+    ['void _tellHover() => widget.onHover(_pointerIn && !widget.isEmpty);', `void _tellHover() =>
+      widget.onHover(isDesktopPlatform && _pointerIn && !widget.isEmpty);`],
+    ['final list = NullStatusSwitcher(', 'Widget list = NullStatusSwitcher('],
+    [`    if (!isDesktopPlatform) {
+      final onPress = widget.onPress;
+      if (onPress == null) {
+        return list;
+      }`, '    if (widget.onPress case final onPress?) {'],
+    ['      return Listener(\n        onPointerDown: (event) {', `      list = Listener(
+        onPointerDown: (event) {
+          if (isDesktopPlatform) return;`],
   ],
   'lib/common/picker.dart': [
     ["import 'path.dart';", ordinary => ordinary ? "import 'ohos_profile_qr.dart';\nimport 'path.dart';" : "import 'path.dart';"],
@@ -427,7 +463,8 @@ function checkSources(out, ordinary, paths, isEdited, additions = {}) {
 export function checkFrontend(out, ordinary = false) {
   const paths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
     'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
-  checkSources(out, ordinary, paths, file => Object.hasOwn(memoryEdits, file) || (ordinary && file === addProfile));
+  checkSources(out, ordinary, paths, file =>
+    Object.hasOwn(memoryEdits, file) || file === recordFeed || (ordinary && file === addProfile));
   const input = ['plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
     'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
   checkSources(out, ordinary, input, file => Object.hasOwn(edits, file), windowSources());
@@ -508,7 +545,9 @@ function project(out, mode, device) {
     copy('test/common/link_test.dart');
     for (const file of ['plugins/code_forge', 'helpers/host_scaffold.dart', 'helpers/glyph_finders.dart',
       'helpers/test_app.dart', 'helpers/test_profiles.dart', 'pages/editor_test.dart', 'pages/editor_load_test.dart',
-      'pages/editor_keyboard_test.dart', 'common/system_fonts_test.dart', 'views/theme_test.dart']) {
+      'pages/editor_keyboard_test.dart', 'common/system_fonts_test.dart', 'views/theme_test.dart',
+      'common/filter_test.dart', 'features/record_feed_view_test.dart', 'features/http_request_feed_test.dart',
+      'features/connection_rows_test.dart', 'features/connection_rows_presentation_test.dart']) {
       cpSync(join(root, 'test', file), join(out, nativeTests, file), { recursive: true });
     }
     write(join(out, nativeTests, 'editor_test.dart'), read('ohos/test/editor_test.dart.in'));

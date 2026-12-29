@@ -15,13 +15,15 @@ const memoryFiles = [
   'lib/views/dashboard/flow.dart',
 ];
 const addProfile = 'lib/views/profiles/add.dart';
+const recordFeed = 'lib/features/connection/record_feed.dart';
+const sharedUiEdits = [...memoryFiles, recordFeed];
 const responsive = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart'];
 const source = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
 
-test('the upstream entrypoint and pages are reused with only process and QR dispatch exceptions', () => {
+test('the upstream entrypoint and pages only adapt process, feed input and QR dispatch', () => {
   checkInputs();
   for (const path of Object.keys(edits)) {
-    if (!memoryFiles.includes(path) && path !== addProfile) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
+    if (!sharedUiEdits.includes(path) && path !== addProfile) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
     assert.doesNotMatch(path, /(?:generated\/|\.g\.dart$|\.freezed\.dart$)/);
   }
   const main = adapt('lib/main.dart', source('lib/main.dart'));
@@ -50,6 +52,22 @@ test('only the process check changes for RSS and both memory editor layouts', ()
       assert.equal(adapt(file, source(file), { ordinary }), source(file).replace(
         variable + ' != SupportPlatform.Android', '!' + variable + '.coreInProcess'));
     }
+  }
+});
+
+test('feed input leaves buffering, follow physics, list content and selection upstream', () => {
+  const dart = source(recordFeed);
+  const unchanged = text => [
+    text.slice(text.indexOf('class RecordFeed<T>'), text.indexOf('  final _pointersDown')),
+    text.slice(text.indexOf('NullStatusSwitcher('), text.indexOf('\n    );', text.indexOf('RecordMinuteList<T>('))),
+    text.slice(text.indexOf('T recordAtFraction<T>')),
+  ];
+  const expected = unchanged(dart);
+  assert.ok(expected[0].includes('class _RecordFeedViewState<T>'));
+  assert.ok(expected[1].includes('addAutomaticKeepAlives: widget.addAutomaticKeepAlives'));
+  assert.ok(expected[2].includes('class RecordSelected<T>'));
+  for (const ordinary of [true, false]) {
+    assert.deepEqual(unchanged(adapt(recordFeed, dart, { ordinary })), expected);
   }
 });
 
@@ -192,7 +210,7 @@ function projectedFrontend(t) {
     cpSync(join(root, 'lib', name), join(dir, 'lib', name), { recursive: true });
   }
   for (const path of responsive) cpSync(join(root, path), join(dir, path));
-  for (const file of memoryFiles) writeFileSync(join(dir, file), adapt(file, source(file)));
+  for (const file of sharedUiEdits) writeFileSync(join(dir, file), adapt(file, source(file)));
   for (const name of ['lib', 'shaders', 'pubspec.yaml']) {
     const path = `plugins/prism_ui/${name}`;
     cpSync(join(root, path), join(dir, path), { recursive: true });
@@ -311,7 +329,7 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
 
 test('frontend gate detects a changed page and an extra file in a disposable projection', t => {
   const dir = projectedFrontend(t);
-  for (const file of memoryFiles) {
+  for (const file of sharedUiEdits) {
     const expected = adapt(file, source(file));
     for (const content of [source(file), expected + 'changed']) {
       writeFileSync(join(dir, file), content);
