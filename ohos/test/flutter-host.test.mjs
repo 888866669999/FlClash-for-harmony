@@ -10,9 +10,12 @@ function host(deviceType, { free = false, fault } = {}) {
   const channels = new Map();
   const lifecycle = [];
   const listener = new Set();
+  let subscriptions = 0;
+  let queries = 0;
   class FlutterAbility {
     onWindowStageCreate() { lifecycle.push('create'); }
     onWindowStageWillDestroy() { lifecycle.push('destroy'); }
+    onForeground() { lifecycle.push('foreground'); }
     configureFlutterEngine() { lifecycle.push('configure'); }
     cleanUpFlutterEngine() { lifecycle.push('cleanup'); }
   }
@@ -33,10 +36,12 @@ function host(deviceType, { free = false, fault } = {}) {
   const engine = { getDartExecutor: () => ({ getBinaryMessenger: () => ({}) }) };
   const current = {
     isInFreeWindowMode() {
+      queries++;
       if (fault === 'query') throw new Error('no query');
       return free;
     },
     on(name, callback) {
+      subscriptions++;
       if (fault === 'listen') throw new Error('no listener');
       assert.equal(name, 'freeWindowModeChange');
       listener.add(callback);
@@ -58,7 +63,17 @@ function host(deviceType, { free = false, fault } = {}) {
     configure: (target = engine) => app.configureFlutterEngine(target),
     cleanup: (target = engine) => app.cleanUpFlutterEngine(target),
     replacement: () => ({ ...engine }),
-    toggle: value => { for (const callback of listener) callback(value); },
+    toggle: value => {
+      free = value;
+      for (const callback of listener) callback(value);
+    },
+    resume(value, failure) {
+      free = value;
+      fault = failure;
+      app.onForeground();
+    },
+    get subscriptions() { return subscriptions; },
+    get queries() { return queries; },
     desktop() {
       let value;
       channels.get('org.flclash.harmony/platform').handler.onMethodCall(
@@ -90,6 +105,61 @@ for (const type of ['phone', 'tablet', '2in1']) {
     });
   }
 }
+
+test('foreground reconciles missed changes without resizing, duplicate subscriptions or spurious events', () => {
+  for (const type of ['tablet', 'phone', '2in1']) {
+    const app = host(type);
+    app.create();
+    app.configure();
+    assert.equal(app.desktop(), type === '2in1');
+    app.resume(true);
+    app.resume(true);
+    app.resume(false, 'query');
+    assert.equal(app.desktop(), true);
+    app.resume(false);
+    assert.equal(app.desktop(), type === '2in1');
+    assert.equal(app.subscriptions, 1);
+    assert.deepEqual(app.sent, type === '2in1' ? [] : [
+      ['desktopLayoutChanged', true], ['desktopLayoutChanged', false],
+    ]);
+    assert.equal(app.lifecycle.filter(event => event === 'foreground').length, 4);
+  }
+});
+
+test('foreground retries a transient stage or listener failure, then resumes live delivery', () => {
+  for (const fault of ['window', 'listen', 'query']) {
+    const app = host('tablet', { fault });
+    app.create();
+    app.configure();
+    assert.equal(app.desktop(), false);
+    app.resume(true);
+    assert.equal(app.desktop(), true);
+    assert.equal(app.listener.size, 1);
+    app.toggle(false);
+    assert.deepEqual(app.sent, [['desktopLayoutChanged', true], ['desktopLayoutChanged', false]]);
+    app.destroy();
+    assert.equal(app.listener.size, 0);
+  }
+});
+
+test('foreground never revives a destroyed stage or sends updates to a detached engine', () => {
+  const app = host('tablet', { fault: 'listen' });
+  app.create();
+  app.configure();
+  assert.equal(app.desktop(), false);
+  app.destroy();
+  app.resume(true);
+  assert.equal(app.queries, 1);
+  assert.equal(app.listener.size, 0);
+  app.cleanup();
+  app.create();
+  app.resume(false);
+  app.configure(app.replacement());
+  assert.equal(app.desktop(), false);
+  assert.deepEqual(app.sent, []);
+  app.resume(true);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
+});
 
 test('engine-first launch and recreation deliver changes only to the active subscriber', () => {
   const app = host('tablet', { free: true });

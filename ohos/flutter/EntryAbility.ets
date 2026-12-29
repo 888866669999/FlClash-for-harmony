@@ -10,7 +10,7 @@ import { Documents } from './Documents';
 
 interface WindowBinding {
   stage: window.WindowStage;
-  target: window.Window;
+  observed?: window.Window;
   changed: (free: boolean) => void;
 }
 
@@ -34,30 +34,43 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
 
   onWindowStageCreate(stage: window.WindowStage): void {
     this.unbindWindow();
-    try {
-      this.observeWindow(stage, stage.getMainWindowSync());
-    } catch {
-      this.updateLayout(false);
-      hilog.warn(0, 'FlClash', 'Main window unavailable');
-    }
-    super.onWindowStageCreate(stage);
-  }
-
-  private observeWindow(stage: window.WindowStage, target: window.Window): void {
     const changed = (free: boolean): void => {
       if (this.windowBinding?.changed === changed) this.updateLayout(free);
     };
-    try {
-      target.on('freeWindowModeChange', changed);
-      this.windowBinding = { stage, target, changed };
-    } catch {
-      hilog.warn(0, 'FlClash', 'Could not observe free window mode');
+    this.windowBinding = { stage, changed };
+    this.updateLayout(this.observeWindowMode(this.windowBinding) ?? false);
+    super.onWindowStageCreate(stage);
+  }
+
+  onForeground(): void {
+    super.onForeground();
+    const binding = this.windowBinding;
+    if (!binding) return;
+    const free = this.observeWindowMode(binding);
+    if (free !== undefined) this.updateLayout(free);
+  }
+
+  private observeWindowMode(binding: WindowBinding): boolean | undefined {
+    let target = binding.observed;
+    if (!target) {
+      try {
+        target = binding.stage.getMainWindowSync();
+      } catch {
+        hilog.warn(0, 'FlClash', 'Main window unavailable');
+        return undefined;
+      }
+      try {
+        target.on('freeWindowModeChange', binding.changed);
+        binding.observed = target;
+      } catch {
+        hilog.warn(0, 'FlClash', 'Could not observe free window mode');
+      }
     }
     try {
-      this.updateLayout(target.isInFreeWindowMode());
+      return target.isInFreeWindowMode();
     } catch {
-      this.updateLayout(false);
       hilog.warn(0, 'FlClash', 'Could not query free window mode');
+      return undefined;
     }
   }
 
@@ -66,7 +79,7 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     if (!binding) return;
     this.windowBinding = undefined;
     try {
-      binding.target.off('freeWindowModeChange', binding.changed);
+      binding.observed?.off('freeWindowModeChange', binding.changed);
     } catch {
       hilog.warn(0, 'FlClash', 'Window already closed');
     }
