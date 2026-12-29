@@ -61,6 +61,19 @@ void main() {
     expect(observed, [false, true, false, true]);
   });
 
+  test('reinitialization supersedes the previous desktop query', () async {
+    final old = Completer<bool>();
+    messenger.setMockMethodCallHandler(channel, (_) => old.future);
+    final stale = harmonyWindow.initialize();
+    messenger.setMockMethodCallHandler(channel, (_) async => true);
+    await harmonyWindow.initialize();
+    old.complete(false);
+    await stale;
+    expect(harmonyWindow.desktop, isTrue);
+    await change(false);
+    expect(harmonyWindow.desktop, isFalse);
+  });
+
   test('a stage event wins over a late initial response', () async {
     final query = Completer<bool>();
     messenger.setMockMethodCallHandler(channel, (_) => query.future);

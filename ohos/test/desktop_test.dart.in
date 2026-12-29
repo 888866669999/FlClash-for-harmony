@@ -11,6 +11,7 @@ import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/dashboard/dashboard.dart';
 import 'package:fl_clash/views/dashboard/flow.dart';
+import 'package:fl_clash/views/dashboard/widgets/current_outbound_toggle.dart';
 import 'package:fl_clash/views/dashboard/widgets/widgets.dart';
 import 'package:fl_clash/views/navigation.dart';
 import 'package:fl_clash/views/proxies/card.dart';
@@ -39,6 +40,17 @@ void main() {
     _toggleWindow,
     variant: TargetPlatformVariant.only(TargetPlatform.ohos),
   );
+  for (final (locale, style, trend) in const [
+    (Locale('zh', 'CN'), StatusCardStyle.classic, false),
+    (Locale('zh', 'CN'), StatusCardStyle.bloom, true),
+    (Locale('en'), StatusCardStyle.bloom, true),
+  ]) {
+    testWidgets(
+      'restoring a desktop window keeps the power button square ($locale, $style)',
+      (tester) => _restoreDashboard(tester, locale, style, trend),
+      variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+    );
+  }
   testWidgets(
     'free windows keep the desktop card geometry across live resizes',
     _resizeDashboard,
@@ -239,22 +251,85 @@ Future<void> _resizeDashboard(WidgetTester tester) async {
   }
 }
 
-Future<void> _toggleWindow(WidgetTester tester) async {
-  const channel = MethodChannel('org.flclash.harmony/platform');
-  final messenger = tester.binding.defaultBinaryMessenger;
-  messenger.setMockMethodCallHandler(channel, (_) async => false);
-  addTearDown(() {
-    messenger.setMockMethodCallHandler(channel, null);
-    channel.setMethodCallHandler(null);
-    harmonyDesktop.value = false;
-  });
-  await harmonyWindow.initialize();
-  const custom = [
-    DashboardWidget.currentOutbound,
-    DashboardWidget.memoryInfo,
-    DashboardWidget.networkSpeed,
-    DashboardWidget.vpnButton,
-  ];
+Future<void> _restoreDashboard(
+  WidgetTester tester,
+  Locale locale,
+  StatusCardStyle style,
+  bool trend,
+) async {
+  harmonyDesktop.value = true;
+  addTearDown(() => harmonyDesktop.value = false);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final container = _dashboardContainer();
+  final classic = style == StatusCardStyle.classic;
+  container
+      .read(appSettingProvider.notifier)
+      .update(
+        (state) => state.copyWith(statusCardStyle: style, memoryTrend: trend),
+      );
+  const wide = Size(1707, 1043);
+  tester.view.physicalSize = wide;
+  container.read(viewSizeProvider.notifier).value = wide;
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: TestApp(locale: locale, child: const HomePage()),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 600));
+  final dashboard = find.byType(DashboardView);
+  final mounted = tester.state(dashboard);
+  final power = find.byType(classic ? OutboundStartToggle : BloomStartToggle);
+  void check(Size size, int frame) {
+    final reason = '$size frame $frame';
+    expect(tester.takeException(), isNull, reason: reason);
+    expect(tester.state(dashboard), same(mounted), reason: reason);
+    final button = tester.getRect(power);
+    final card = tester.getRect(find.byType(StatusCard));
+    final diameter = classic
+        ? tester.widget<OutboundStartToggle>(power).size
+        : tester.widget<BloomStartToggle>(power).size;
+    expect(button.size, Size.square(diameter), reason: reason);
+    expect(card.contains(button.topLeft), isTrue, reason: reason);
+    expect(card.contains(button.bottomRight), isTrue, reason: reason);
+  }
+
+  check(wide, 0);
+  for (final size in const [
+    Size(320, 697),
+    Size(368, 834),
+    Size(600, 500),
+    Size(601, 500),
+    Size(840, 824),
+    Size(841, 823),
+    Size(1100, 500),
+    Size(1100, 824),
+    Size(1440, 823),
+    Size(1440, 824),
+    Size(1280, 600),
+    Size(980, 700),
+    wide,
+    Size(368, 834),
+    wide,
+  ]) {
+    tester.view.physicalSize = size;
+    await tester.pump();
+    check(size, 0);
+    container.read(viewSizeProvider.notifier).value = size;
+    for (var frame = 1; frame <= 60; frame++) {
+      await tester.pump(const Duration(microseconds: 8333));
+      check(size, frame);
+    }
+    await tester.pump(const Duration(milliseconds: 600));
+    check(size, 61);
+  }
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump(const Duration(seconds: 5));
+}
+
+ProviderContainer _dashboardContainer() {
   final container = ProviderContainer(
     overrides: [
       initProvider.overrideWithBuild((_, _) => true),
@@ -281,6 +356,26 @@ Future<void> _toggleWindow(WidgetTester tester) async {
   addTearDown(container.dispose);
   globalState.container = container;
   container.listen(groupsProvider, (_, _) {});
+  return container;
+}
+
+Future<void> _toggleWindow(WidgetTester tester) async {
+  const channel = MethodChannel('org.flclash.harmony/platform');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(channel, (_) async => false);
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    channel.setMethodCallHandler(null);
+    harmonyDesktop.value = false;
+  });
+  await harmonyWindow.initialize();
+  const custom = [
+    DashboardWidget.currentOutbound,
+    DashboardWidget.memoryInfo,
+    DashboardWidget.networkSpeed,
+    DashboardWidget.vpnButton,
+  ];
+  final container = _dashboardContainer();
   container
       .read(appSettingProvider.notifier)
       .update((state) => state.copyWith(dashboardWidgets: custom));

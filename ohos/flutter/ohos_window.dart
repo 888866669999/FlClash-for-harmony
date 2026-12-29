@@ -18,18 +18,20 @@ final harmonyDesktopProvider = Provider<bool>((ref) {
 class HarmonyWindow {
   static const _channel = MethodChannel('org.flclash.harmony/platform');
 
+  int _revision = 0;
+
   bool get desktop => harmonyDesktop.value;
 
   Future<void> initialize() async {
-    var receivedChange = false;
+    final revision = ++_revision;
     _channel.setMethodCallHandler((call) async {
       if (call.method != 'desktopLayoutChanged') throw MissingPluginException();
       final enabled = call.arguments as bool;
-      receivedChange = true;
+      _revision++;
       harmonyDesktop.value = enabled;
     });
     final initial = await _channel.invokeMethod<bool>('desktopLayout');
-    if (!receivedChange) harmonyDesktop.value = initial ?? false;
+    if (revision == _revision) harmonyDesktop.value = initial ?? false;
   }
 }
 

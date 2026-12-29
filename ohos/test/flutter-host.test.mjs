@@ -55,8 +55,9 @@ function host(deviceType, { free = false, fault } = {}) {
     create: (target = stage) => app.onWindowStageCreate(target),
     destroy: (target = stage) => app.onWindowStageWillDestroy(target),
     newStage: () => ({ getMainWindowSync: () => current }),
-    configure: () => app.configureFlutterEngine(engine),
-    cleanup: () => app.cleanUpFlutterEngine(engine),
+    configure: (target = engine) => app.configureFlutterEngine(target),
+    cleanup: (target = engine) => app.cleanUpFlutterEngine(target),
+    replacement: () => ({ ...engine }),
     toggle: value => { for (const callback of listener) callback(value); },
     desktop() {
       let value;
@@ -104,6 +105,28 @@ test('engine-first launch and recreation deliver changes only to the active subs
   assert.equal(app.desktop(), true);
   app.toggle(false);
   assert.deepEqual(app.sent.at(-1), ['desktopLayoutChanged', false]);
+});
+
+test('replacing an engine drops old channels but late cleanup cannot silence the current window', () => {
+  const app = host('tablet');
+  app.create();
+  app.configure();
+  assert.equal(app.desktop(), false);
+  const old = [...app.channels.values()];
+  const next = app.replacement();
+  app.configure(next);
+  for (const channel of old) assert.equal(channel.handler, null);
+  app.toggle(true);
+  assert.deepEqual(app.sent, []);
+  assert.equal(app.desktop(), true);
+  app.cleanup();
+  app.toggle(false);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', false]]);
+  for (const channel of app.channels.values()) assert.ok(channel.handler);
+  app.cleanup(next);
+  for (const channel of app.channels.values()) assert.equal(channel.handler, null);
+  app.toggle(true);
+  assert.equal(app.sent.length, 1);
 });
 
 test('a queued callback from a closed stage cannot change a recreated tablet window', () => {

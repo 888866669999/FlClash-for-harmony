@@ -15,6 +15,7 @@ interface WindowBinding {
 }
 
 export default class EntryAbility extends FlutterAbility implements MethodCallHandler {
+  private attachedEngine?: FlutterEngine;
   private channels: MethodChannel[] = [];
   private platform?: MethodChannel;
   private readonly computer: boolean = deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_2IN1;
@@ -77,7 +78,9 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   }
 
   configureFlutterEngine(engine: FlutterEngine): void {
+    this.unbindChannels();
     super.configureFlutterEngine(engine);
+    this.attachedEngine = engine;
     const messenger = engine.getDartExecutor().getBinaryMessenger();
     const documents = new MethodChannel(messenger, 'org.flclash.harmony/documents');
     documents.setMethodCallHandler(new Documents(this.context));
@@ -93,13 +96,18 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   }
 
   cleanUpFlutterEngine(engine: FlutterEngine): void {
+    if (engine === this.attachedEngine) this.unbindChannels();
+    super.cleanUpFlutterEngine(engine);
+  }
+
+  private unbindChannels(): void {
+    this.attachedEngine = undefined;
     for (const channel of this.channels) {
       channel.setMethodCallHandler(null);
     }
     this.channels = [];
     this.observing = false;
     this.platform = undefined;
-    super.cleanUpFlutterEngine(engine);
   }
 
   popSystemNavigator(): boolean {

@@ -42,6 +42,8 @@ function harness() {
     start: (uri, launchReason = 1) => app.onCreate({ action, uri }, { launchReason }),
     receive: (uri, verb = action, launchReason = 1) => app.onNewWant({ uri, action: verb }, { launchReason }),
     attach: () => app.configureFlutterEngine(engine),
+    replace: () => app.configureFlutterEngine({ ...engine }),
+    cleanupOld: () => app.cleanUpFlutterEngine(engine),
     detach() { app.cleanUpFlutterEngine(engine); assert.equal(channel.handler, null); },
     take(method = 'takeLinks') {
       let result;
@@ -98,6 +100,21 @@ test('undelivered links queue only for the current engine; detached listeners do
   h.attach();
   h.sends[2].reply.notImplemented();
   assert.deepEqual(h.take(), [cold]);
+  assert.deepEqual(h.take(), []);
+});
+
+test('late engine cleanup leaves cold and live profile links on the replacement channel', () => {
+  const h = harness();
+  h.attach();
+  h.take();
+  h.receive(hot);
+  h.replace();
+  h.receive(cold);
+  h.cleanupOld();
+  h.sends[0].reply.notImplemented();
+  assert.deepEqual(h.take(), [cold]);
+  h.receive(hot);
+  assert.deepEqual(h.sends.map(s => s.uri), [hot, hot]);
   assert.deepEqual(h.take(), []);
 });
 

@@ -4,16 +4,20 @@ import SharedEntry from './SharedEntry';
 
 class ProfileLinks implements MethodCallHandler {
   private pending: string[] = [];
+  private engine?: FlutterEngine;
   private channel?: MethodChannel;
   private taken: boolean = false;
 
   attach(engine: FlutterEngine): void {
     this.detach();
+    this.engine = engine;
     this.channel = new MethodChannel(engine.getDartExecutor().getBinaryMessenger(), 'com.follow.clash/link');
     this.channel.setMethodCallHandler(this);
   }
 
-  detach(): void {
+  detach(engine?: FlutterEngine): void {
+    if (engine && this.engine !== engine) return;
+    this.engine = undefined;
     this.channel?.setMethodCallHandler(null);
     this.channel = undefined;
     this.taken = false;
@@ -78,7 +82,7 @@ export default class EntryAbility extends SharedEntry {
   }
 
   cleanUpFlutterEngine(engine: FlutterEngine): void {
-    this.links.detach();
+    this.links.detach(engine);
     super.cleanUpFlutterEngine(engine);
   }
 }
