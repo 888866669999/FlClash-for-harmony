@@ -258,7 +258,7 @@ for (const [index, [path, checks]] of [
 test('upstream cannot claim injected sources, including case variants and directory entries', () => {
   const before = snapshot(repo);
   const paths = [...projectionPaths].filter(path => !path.startsWith(PRISM + '/'));
-  paths.push('Lib/Common/OHOS_Picker.dart', 'lib/core/ohos_observation.dart/child');
+  paths.push('Lib/Common/OHOS_Picker.dart', 'lib/core/ohos_dashboard.dart/child');
   for (const [i, path] of paths.entries()) {
     const commit = candidateCommit(repo, fx.base, 'collision-' + i, env => setFile(repo, path, 'candidate\n', env));
     const conflict = path.replace(/\/child$/, '');

@@ -46,6 +46,19 @@ test('the packaged UI reaches only the narrow client; only child startup loads t
   assert.match(dart, /CoreClient[(]channel[)]/);
 });
 
+test('remote connections use the upstream request accounting after each book update', () => {
+  function accounting(path, begin, end) {
+    const text = readFileSync(new URL('../../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    const first = text.indexOf(begin);
+    const last = text.indexOf(end, first);
+    assert.ok(first >= 0 && last > first, 'Review connection accounting: ' + path);
+    return text.slice(first, last).replaceAll(/\b(?:ref|container)\s*\.read/g, 'read').replaceAll(/\s/g, '');
+  }
+  const remote = accounting('ohos/flutter/ohos_dashboard.dart', 'final change = container.read(connectionBookProvider)', '    _checkSnapshots();');
+  const upstream = accounting('lib/manager/core_manager.dart', 'final change = ref.read(connectionBookProvider)', '\n  }\n\n  void _onCounters');
+  assert.equal(remote, upstream);
+});
+
 function setup(options = {}) {
   const instance = randomUUID(), ticket = randomUUID();
   const events = [], exits = [], replies = [], queue = [], receipts = [];

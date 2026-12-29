@@ -305,6 +305,7 @@ const shared = {
 const owner = {
   'lib/owner_lab.dart': 'ohos/test/owner/main.dart.in',
   'lib/core/ohos_observation.dart': 'ohos/flutter/ohos_observation.dart',
+  'lib/core/ohos_dashboard.dart': 'ohos/flutter/ohos_dashboard.dart',
 };
 const modes = {
   '': {
@@ -539,7 +540,7 @@ test('the CLI rejects mismatched ABIs, multiple modes and mixed sources before s
   rejects(['host', 'x64', 'owner-lab'], /Unexpected projection source: lib\/tunnel_lab\.dart/);
   rmSync(join(out, 'lib/tunnel_lab.dart'));
   for (const [file, from] of Object.entries({ ...shared, ...owner })) put(out, file, source(from));
-  for (const file of ['lib/core/ohos_observation.dart', 'lib/core/ohos_observation.dart']) {
+  for (const file of ['lib/core/ohos_observation.dart', 'lib/core/ohos_dashboard.dart']) {
     put(out, file, 'changed');
     rejects(['host', 'x64', 'owner-lab'], new RegExp('Frontend differs from adapter: ' + file));
     put(out, file, source(owner[file]));

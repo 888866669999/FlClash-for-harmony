@@ -5,7 +5,11 @@ import 'package:fl_clash/core/api/core_api.dart';
 import 'package:fl_clash/core/api/core_client.dart';
 import 'package:fl_clash/core/api/dto.dart';
 import 'package:fl_clash/core/api/rpc_core_api.dart';
+import 'package:fl_clash/core/ohos_dashboard.dart';
 import 'package:fl_clash/core/ohos_observation.dart';
+import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+import 'package:fl_clash/providers/app.dart';
+import 'package:fl_clash/providers/core.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -102,37 +106,59 @@ Future<int> _observe(
     throw StateError('Unexpected remote owner');
   }
   final api = RpcCoreApi(client);
-  final (engine, config, stats, traffic, proxies, connections) = await (
-    api.watchEngineStatus().first,
-    api.general(),
-    api.stats(view: StatsView.detail),
-    api.watchTraffic(intervalMs: 250).take(6).toList(),
-    api.watchProxies().first,
-    api.watchConnections().first,
-  ).wait;
-  final packets = stats.tun?.rxPackets;
-  if (engine != hello.engine ||
-      config.fellBack ||
-      config.general.mode != 'rule' ||
-      config.general.allowLan ||
-      config.general.mixedPort != 0 ||
-      packets == null ||
-      packets < 1 ||
-      traffic.length != 6 ||
-      proxies is! ProxiesReset ||
-      proxies.groups.groups.any((group) => group.name.isEmpty) ||
-      proxies.groups.nodes.any((node) => node.name.isEmpty) ||
-      connections is! ConnectionsReset ||
-      client.readyGeneration != channel.generation ||
-      client.watchCount != 0 ||
-      client.pendingCount != 0) {
-    throw StateError('Invalid owner snapshot');
-  }
-  for (var i = 1; i < traffic.length; ++i) {
-    if (traffic[i].totalUp < traffic[i - 1].totalUp ||
-        traffic[i].totalDown < traffic[i - 1].totalDown) {
-      throw StateError('Owner traffic moved backwards');
+  final dashboard = HarmonyDashboard(api, intervalMs: 250);
+  final scope = dashboard.container;
+  final sampled = Completer<void>();
+  var previous = scope.read(totalTrafficProvider);
+  var movedBackwards = false;
+  final listener = scope.listen(trafficsProvider, (_, series) {
+    final current = scope.read(totalTrafficProvider);
+    if (current.up < previous.up || current.down < previous.down) {
+      movedBackwards = true;
     }
+    previous = current;
+    if (series.length >= 6 && !sampled.isCompleted) sampled.complete();
+  });
+  final int packets;
+  try {
+    final (config, stats, proxies, ready, _) = await (
+      api.general(),
+      api.stats(view: StatsView.detail),
+      api.watchProxies().first,
+      dashboard.snapshots,
+      Future.any([sampled.future, dashboard.ended]),
+    ).wait;
+    final received = stats.tun?.rxPackets;
+    if (!ready ||
+        dashboard.engine != hello.engine ||
+        !dashboard.hasSnapshot ||
+        scope.read(coreStatusProvider) != CoreStatus.connected ||
+        scope.read(serviceFaultsProvider).isNotEmpty ||
+        scope.read(connectionBookProvider).count !=
+            scope.read(requestsProvider).activeCount ||
+        scope.read(trafficsProvider).length < 6 ||
+        movedBackwards ||
+        config.fellBack ||
+        config.general.mode != 'rule' ||
+        config.general.allowLan ||
+        config.general.mixedPort != 0 ||
+        received == null ||
+        received < 1 ||
+        proxies is! ProxiesReset ||
+        proxies.groups.groups.any((group) => group.name.isEmpty) ||
+        proxies.groups.nodes.any((node) => node.name.isEmpty) ||
+        client.readyGeneration != channel.generation ||
+        client.watchCount != 3 ||
+        client.pendingCount != 0) {
+      throw StateError('Invalid owner snapshot');
+    }
+    packets = received;
+  } finally {
+    listener.close();
+    await dashboard.dispose();
+  }
+  if (client.watchCount != 0 || client.pendingCount != 0) {
+    throw StateError('Owner feeds still active');
   }
   return packets;
 }
