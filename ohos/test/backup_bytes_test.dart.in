@@ -1,0 +1,192 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive_io.dart';
+import 'package:drift/native.dart';
+import 'package:fl_clash/common/constant.dart'
+    show backupDatabaseName, configJsonName;
+import 'package:fl_clash/database/backup.dart';
+import 'package:fl_clash/database/database.dart' as db;
+import 'package:fl_clash/database/migration.dart';
+import 'package:fl_clash/models/state.dart' show MigrationData;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart';
+
+void main() {
+  late Directory root;
+
+  setUp(() {
+    root = Directory.systemTemp.createTempSync('ohos-backup-bytes-');
+    addTearDown(() => root.delete(recursive: true));
+  });
+
+  Future<File> archive(Map<String, List<int>> entries, String name) async {
+    final file = File(join(root.path, name));
+    final encoder = ZipFileEncoder()..create(file.path);
+    try {
+      for (final entry in entries.entries) {
+        encoder.addArchiveFile(
+          ArchiveFile(entry.key, entry.value.length, entry.value),
+        );
+      }
+    } finally {
+      await encoder.close();
+    }
+    return file;
+  }
+
+  Future<File> currentArchive({Map<String, List<int>> extra = const {}}) {
+    return archive({
+      configJsonName: utf8.encode(
+        json.encode({'version': Migration.currentVersion}),
+      ),
+      ...extra,
+    }, 'source.zip');
+  }
+
+  Future<MigrationData> restore(RestoreSource source, String stagingPath) {
+    return restoreTask((
+      source: source,
+      stagingDirPath: stagingPath,
+      includeIconSets: true,
+    ));
+  }
+
+  Future<void> expectFailure(
+    RestoreSource source,
+    String stagingPath,
+    BackupFailure failure,
+  ) async {
+    await expectLater(
+      restore(source, stagingPath),
+      throwsA(
+        isA<BackupException>().having(
+          (error) => error.failure,
+          'failure',
+          failure,
+        ),
+      ),
+    );
+  }
+
+  test(
+    'file and in-memory ZIP sources restore equivalent staged data',
+    () async {
+      const profile = 'proxies:\n  - name: synthetic\n    type: direct\n';
+      final file = await currentArchive(
+        extra: {'profiles/7.yaml': utf8.encode(profile)},
+      );
+      final fileData = await restore(
+        RestoreSource.file(file.path),
+        join(root.path, 'file-stage'),
+      );
+      final memoryData = await restore(
+        RestoreSource.memory(await file.readAsBytes()),
+        join(root.path, 'memory-stage'),
+      );
+
+      expect(memoryData.configMap, fileData.configMap);
+      expect(memoryData.snapshot, isNull);
+      expect(
+        File(
+          BackupEntries.resolve(
+            join(root.path, 'memory-stage'),
+            'profiles/7.yaml',
+          ),
+        ).readAsStringSync(),
+        File(
+          BackupEntries.resolve(
+            join(root.path, 'file-stage'),
+            'profiles/7.yaml',
+          ),
+        ).readAsStringSync(),
+      );
+    },
+  );
+
+  test('empty and malformed inputs remain invalid for either source', () async {
+    for (final (name, bytes) in <(String, Uint8List)>[
+      ('empty', Uint8List(0)),
+      ('malformed', Uint8List.fromList(utf8.encode('not a zip'))),
+    ]) {
+      final file = File(join(root.path, '$name.zip'))..writeAsBytesSync(bytes);
+      await expectFailure(
+        RestoreSource.file(file.path),
+        join(root.path, '$name-file-stage'),
+        BackupFailure.invalid,
+      );
+      await expectFailure(
+        RestoreSource.memory(bytes),
+        join(root.path, '$name-memory-stage'),
+        BackupFailure.invalid,
+      );
+    }
+  });
+
+  test(
+    'in-memory and file restores both discard entries outside staging',
+    () async {
+      final file = await currentArchive(
+        extra: {'../escaped.txt': utf8.encode('synthetic')},
+      );
+      final memoryStage = join(root.path, 'traversal-memory-stage');
+      final fileStage = join(root.path, 'traversal-file-stage');
+
+      await restore(
+        RestoreSource.memory(await file.readAsBytes()),
+        memoryStage,
+      );
+      await restore(RestoreSource.file(file.path), fileStage);
+
+      expect(File(join(root.path, 'escaped.txt')).existsSync(), isFalse);
+      expect(File(join(memoryStage, 'config.json')).existsSync(), isTrue);
+      expect(File(join(fileStage, 'config.json')).existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'newer configuration versions stay rejected for either source',
+    () async {
+      final file = await archive({
+        configJsonName: utf8.encode(
+          json.encode({'version': Migration.currentVersion + 1}),
+        ),
+      }, 'newer-config.zip');
+
+      await expectFailure(
+        RestoreSource.file(file.path),
+        join(root.path, 'newer-config-file-stage'),
+        BackupFailure.newerVersion,
+      );
+      await expectFailure(
+        RestoreSource.memory(await file.readAsBytes()),
+        join(root.path, 'newer-config-memory-stage'),
+        BackupFailure.newerVersion,
+      );
+    },
+  );
+
+  test('newer database schemas stay rejected for either source', () async {
+    final databaseFile = File(join(root.path, 'synthetic.sqlite'));
+    final database = db.Database(NativeDatabase(databaseFile));
+    await database.customStatement(
+      'PRAGMA user_version = ${database.schemaVersion + 1}',
+    );
+    await database.close();
+
+    final file = await currentArchive(
+      extra: {backupDatabaseName: await databaseFile.readAsBytes()},
+    );
+    await expectFailure(
+      RestoreSource.file(file.path),
+      join(root.path, 'newer-schema-file-stage'),
+      BackupFailure.newerVersion,
+    );
+    await expectFailure(
+      RestoreSource.memory(await file.readAsBytes()),
+      join(root.path, 'newer-schema-memory-stage'),
+      BackupFailure.newerVersion,
+    );
+  });
+}

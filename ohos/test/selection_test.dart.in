@@ -1,0 +1,287 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/l10n.dart';
+import 'package:prism_ui/ohos_input.dart';
+import 'package:prism_ui/popup.dart' show PopupMenu;
+import 'package:prism_ui/selectable_text.dart' as prism;
+import 'package:prism_ui/surface.dart' show Surface;
+import 'package:prism_ui/text_field.dart' as prism;
+import 'package:prism_ui/text_selection_menu.dart';
+
+import 'helpers/test_app.dart';
+
+const _text = 'alpha beta gamma';
+const _word = TextSelection(baseOffset: 6, extentOffset: 10);
+
+void main() {
+  final ohos = TargetPlatformVariant.only(TargetPlatform.ohos);
+  for (final desktop in [true, false]) {
+    final gesture = desktop ? 'mouse drag and right click' : 'touch long press';
+    for (final readOnly in [false, true]) {
+      final target = readOnly ? 'read-only log' : 'input';
+      testWidgets('copy from $target after $gesture', (tester) async {
+        final writes = await _mount(
+          tester,
+          readOnly
+              ? const prism.SelectableText(_text)
+              : prism.TextField(controller: _controller()),
+          desktop: desktop,
+        );
+        final field = _editable(tester);
+        final controller = field.widget.controller;
+        expect(field.widget.readOnly, readOnly);
+        final bounds = _wordBounds(field);
+        await _select(tester, bounds, desktop: desktop);
+        final before = controller.selection;
+        expect(before.textInside(_text), 'beta');
+        if (desktop) {
+          await _rightClick(tester, bounds);
+          expect(controller.selection, before);
+        }
+        await _copy(tester, desktop: desktop);
+        expect(writes, ['beta']);
+        expect(controller.text, _text);
+        expect(
+          controller.selection,
+          desktop ? before : TextSelection.collapsed(offset: before.end),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      }, variant: ohos);
+    }
+
+    testWidgets('copy from a selection area after $gesture', (tester) async {
+      String? selected;
+      final writes = await _mount(
+        tester,
+        prism.SelectionArea(
+          onSelectionChanged: (value) => selected = value?.plainText,
+          child: const Text(_text),
+        ),
+        desktop: desktop,
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(
+          of: find.byType(prism.SelectionArea),
+          matching: find.byType(RichText),
+        ),
+      );
+      final box = paragraph.getBoxesForSelection(_word).single.toRect();
+      final bounds = box.shift(paragraph.localToGlobal(Offset.zero));
+      await _select(tester, bounds, desktop: desktop);
+      expect(selected, 'beta');
+      if (desktop) {
+        await _rightClick(tester, bounds);
+        expect(selected, 'beta');
+      }
+      await _copy(tester, desktop: desktop);
+      expect(writes, ['beta']);
+      expect(selected, desktop ? 'beta' : null);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, variant: ohos);
+  }
+
+  testWidgets('obscured input never offers copy or cut', (tester) async {
+    final controller = _controller();
+    final writes = await _mount(
+      tester,
+      prism.TextField(controller: controller, obscureText: true),
+    );
+    final bounds = _wordBounds(_editable(tester));
+    await _select(tester, bounds, desktop: true);
+    expect(controller.selection.isCollapsed, isFalse);
+    await _rightClick(tester, bounds);
+    final labels = _labels(tester);
+    expect(find.text(labels.selectAll), findsOneWidget);
+    expect(find.text(labels.copy), findsNothing);
+    expect(find.text(labels.cut), findsNothing);
+    expect(writes, isEmpty);
+    await tester.tapAt(const Offset(5, 5), kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: ohos);
+
+  testWidgets('desktop Tab selects a title for replacement', (tester) async {
+    final controller = await _tabIntoField(tester);
+    expect(
+      controller.selection,
+      const TextSelection(baseOffset: 0, extentOffset: _text.length),
+    );
+    final input = tester.testTextInput;
+    final value = TextEditingValue.fromJSON(input.editingState!);
+    expect(value.text, _text);
+    expect(value.selection, controller.selection);
+    const typed = 'new';
+    input.updateEditingValue(
+      value
+          .replaced(value.selection, typed)
+          .copyWith(selection: const TextSelection.collapsed(offset: typed.length)),
+    );
+    await tester.pump();
+    expect(controller.text, typed);
+    expect(controller.selection, const TextSelection.collapsed(offset: typed.length));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: ohos);
+
+  testWidgets('touch mode Tab keeps the existing caret', (tester) async {
+    final controller = await _tabIntoField(tester, desktop: false);
+    expect(controller.selection, const TextSelection.collapsed(offset: 3));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: ohos);
+
+  testWidgets('desktop Tab does not select a multiline field', (tester) async {
+    final controller = await _tabIntoField(tester, maxLines: 3);
+    expect(controller.selection, const TextSelection.collapsed(offset: 3));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: ohos);
+
+  testWidgets('desktop click places the caret at the mouse', (tester) async {
+    final controller = _controller();
+    await _mount(tester, prism.TextField(controller: controller));
+    final field = _editable(tester);
+    expect(field.widget.focusNode.hasFocus, isFalse);
+    final editable = field.renderEditable;
+    final caret = editable.getLocalRectForCaret(const TextPosition(offset: 4));
+    await tester.tapAt(
+      editable.localToGlobal(caret.center),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    expect(field.widget.focusNode.hasPrimaryFocus, isTrue);
+    expect(controller.selection.isCollapsed, isTrue);
+    expect(controller.selection.extentOffset, 4);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: ohos);
+}
+
+TextEditingController _controller() {
+  final controller = TextEditingController(text: _text);
+  addTearDown(controller.dispose);
+  return controller;
+}
+
+Future<List<String>> _mount(
+  WidgetTester tester,
+  Widget child, {
+  bool desktop = true,
+}) async {
+  final writes = _mockClipboard(tester);
+  final previous = harmonyDesktop.value;
+  addTearDown(() => harmonyDesktop.value = previous);
+  harmonyDesktop.value = desktop;
+  await tester.pumpWidget(
+    TestApp(
+      includeNavigatorKey: false,
+      locale: const Locale('en'),
+      child: Surface(
+        child: Center(child: SizedBox(width: 400, child: child)),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return writes;
+}
+
+EditableTextState _editable(WidgetTester tester) =>
+    tester.state<EditableTextState>(find.byType(EditableText));
+
+Rect _wordBounds(EditableTextState field) {
+  final editable = field.renderEditable;
+  final bounds = editable.getBoxesForSelection(_word).single.toRect();
+  return bounds.shift(editable.localToGlobal(Offset.zero));
+}
+
+Future<void> _select(
+  WidgetTester tester,
+  Rect bounds, {
+  required bool desktop,
+}) async {
+  if (desktop) {
+    await tester.dragFrom(
+      bounds.centerLeft,
+      bounds.centerRight - bounds.centerLeft,
+      kind: PointerDeviceKind.mouse,
+    );
+  } else {
+    await tester.longPressAt(bounds.center);
+  }
+  await tester.pumpAndSettle();
+}
+
+Future<void> _rightClick(WidgetTester tester, Rect bounds) async {
+  expect(find.byType(TextSelectionMenu), findsNothing);
+  await tester.tapAt(
+    bounds.center,
+    buttons: kSecondaryButton,
+    kind: PointerDeviceKind.mouse,
+  );
+  await tester.pumpAndSettle();
+  expect(find.byType(PopupMenu), findsOneWidget);
+}
+
+UiLocalizations _labels(WidgetTester tester) =>
+    UiLocalizations.of(tester.element(find.byType(TextSelectionMenu)));
+
+Future<void> _copy(WidgetTester tester, {required bool desktop}) async {
+  if (!desktop) {
+    expect(find.byType(PopupMenu), findsNothing);
+  }
+  final copy = find.text(_labels(tester).copy);
+  expect(copy, findsOneWidget);
+  await tester.tap(
+    copy,
+    kind: desktop ? PointerDeviceKind.mouse : PointerDeviceKind.touch,
+  );
+  await tester.pumpAndSettle();
+  expect(copy, findsNothing);
+  expect(find.byType(PopupMenu), findsNothing);
+  expect(find.byType(TextSelectionMenu, skipOffstage: false), findsNothing);
+}
+
+List<String> _mockClipboard(WidgetTester tester) {
+  final writes = <String>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    switch (call.method) {
+      case 'Clipboard.hasStrings':
+        return {'value': writes.isNotEmpty};
+      case 'Clipboard.setData':
+        final data = call.arguments as Map<Object?, Object?>;
+        writes.add(data['text'] as String);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return writes;
+}
+
+Future<TextEditingController> _tabIntoField(
+  WidgetTester tester, {
+  bool desktop = true,
+  int maxLines = 1,
+}) async {
+  final first = FocusNode();
+  addTearDown(first.dispose);
+  final controller = _controller()
+    ..selection = const TextSelection.collapsed(offset: 3);
+  await _mount(
+    tester,
+    Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Focus(focusNode: first, autofocus: true, child: const Text('Previous')),
+        prism.TextField(controller: controller, maxLines: maxLines),
+      ],
+    ),
+    desktop: desktop,
+  );
+  expect(first.hasPrimaryFocus, isTrue);
+  await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+  await tester.pumpAndSettle();
+  expect(_editable(tester).widget.focusNode.hasPrimaryFocus, isTrue);
+  return controller;
+}

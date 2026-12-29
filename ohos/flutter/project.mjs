@@ -1,6 +1,9 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { backupEdits, backupView } from './backup-projection.mjs';
+import { selectionEdits } from './selection-projection.mjs';
+import { projectHarmonyInput } from './input-projection.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const memoryEdits = {
@@ -118,6 +121,8 @@ const desktopCase = ['final desktop = switch (defaultTargetPlatform) {',
 // Each edit has an upstream anchor and a required match count. Never patch the checkout.
 export const edits = {
   ...editorEdits,
+  ...backupEdits,
+  ...selectionEdits,
   'pubspec.yaml': [
     ['\ndependencies:\n', ordinary => ordinary
       ? '\ndependencies:\n  url_launcher_platform_interface: 2.3.2\n  zxing2: 0.2.4\n' : '\ndependencies:\n'],
@@ -348,7 +353,7 @@ export function adapt(path, source, { ordinary = false } = {}) {
     }
     source = matches.join(typeof after === 'function' ? after(ordinary) : after);
   }
-  return source;
+  return path === 'lib/application.dart' ? projectHarmonyInput(source, { ordinary }) : source;
 }
 
 function read(path) {
@@ -464,9 +469,10 @@ export function checkFrontend(out, ordinary = false) {
   const paths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
     'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
   checkSources(out, ordinary, paths, file =>
-    Object.hasOwn(memoryEdits, file) || file === recordFeed || (ordinary && file === addProfile));
+    Object.hasOwn(memoryEdits, file) || file === recordFeed || (ordinary && (file === addProfile || file === backupView)));
+  checkSources(out, ordinary, Object.keys(backupEdits).filter(file => file !== backupView), () => ordinary);
   const input = ['plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
-    'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
+    'lib/application.dart', 'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
   checkSources(out, ordinary, input, file => Object.hasOwn(edits, file), windowSources());
 }
 
@@ -523,7 +529,7 @@ function project(out, mode, device) {
     copy(`${rust}/Cargo.lock`);
   }
   for (const path of Object.keys(edits)) {
-    if (!ordinary && Object.hasOwn(editorEdits, path)) continue;
+    if (!ordinary && (Object.hasOwn(editorEdits, path) || Object.hasOwn(backupEdits, path))) continue;
     write(join(out, path), adapt(path, read(path), { ordinary }));
   }
   for (const [path, content] of Object.entries(windowSources())) write(join(out, path), content);
@@ -543,9 +549,13 @@ function project(out, mode, device) {
   if (mode === 'tunnel-lab') write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
   write(join(out, 'build/input_controls_test.dart'), read('ohos/test/input_controls_test.dart.in'));
+  write(join(out, 'build/selection_test.dart'), read('ohos/test/selection_test.dart.in'));
   if (ordinary) {
     copy('test/common/link_test.dart');
     for (const file of ['plugins/code_forge', 'helpers/host_scaffold.dart', 'helpers/glyph_finders.dart',
+      'helpers/app_paths.dart', 'helpers/database.dart', 'helpers/preferences.dart', 'helpers/module_reads.dart',
+      'helpers/core_mocks.dart', 'views/backup_and_restore_test.dart', 'providers/backup_action_test.dart',
+      'providers/backup_restore_test.dart', 'database/backup_task_test.dart',
       'helpers/test_app.dart', 'helpers/test_profiles.dart', 'pages/editor_test.dart', 'pages/editor_load_test.dart',
       'pages/editor_keyboard_test.dart', 'common/system_fonts_test.dart', 'views/theme_test.dart',
       'common/filter_test.dart', 'features/record_feed_view_test.dart', 'features/http_request_feed_test.dart',
@@ -553,6 +563,8 @@ function project(out, mode, device) {
       cpSync(join(root, 'test', file), join(out, nativeTests, file), { recursive: true });
     }
     write(join(out, nativeTests, 'editor_test.dart'), read('ohos/test/editor_test.dart.in'));
+    write(join(out, nativeTests, 'backup_bytes_test.dart'), read('ohos/test/backup_bytes_test.dart.in'));
+    write(join(out, nativeTests, 'input_test.dart'), read('ohos/test/input_test.dart.in'));
     for (const [dest, source] of Object.entries(ordinarySources)) write(join(out, dest), read(source));
     write(join(out, 'build/qr_test.dart'), read('ohos/test/qr_test.dart.in'));
     write(join(out, 'build/public_links_test.dart'), read('ohos/test/public_links_test.dart.in'));

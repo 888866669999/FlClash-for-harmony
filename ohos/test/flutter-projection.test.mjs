@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { backupEdits, backupView } from '../flutter/backup-projection.mjs';
 import { fileURLToPath } from 'node:url';
 import { adapt, checkBundleVersion, checkEditor, checkFrontend, checkInputs, checkResolution, edits,
   profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
@@ -20,10 +21,10 @@ const sharedUiEdits = [...memoryFiles, recordFeed];
 const responsive = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart'];
 const source = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
 
-test('the upstream entrypoint and pages only adapt process, feed input and QR dispatch', () => {
+test('the upstream entrypoint and pages only adapt process, feed input, local restore and QR dispatch', () => {
   checkInputs();
   for (const path of Object.keys(edits)) {
-    if (!sharedUiEdits.includes(path) && path !== addProfile) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
+    if (!sharedUiEdits.includes(path) && path !== addProfile && path !== backupView) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
     assert.doesNotMatch(path, /(?:generated\/|\.g\.dart$|\.freezed\.dart$)/);
   }
   const main = adapt('lib/main.dart', source('lib/main.dart'));
@@ -209,13 +210,14 @@ function projectedFrontend(t) {
   for (const name of ['pages', 'views', 'widgets', 'ui', 'features']) {
     cpSync(join(root, 'lib', name), join(dir, 'lib', name), { recursive: true });
   }
-  for (const path of responsive) cpSync(join(root, path), join(dir, path));
+  for (const path of [...responsive, ...Object.keys(backupEdits)]) cpSync(join(root, path), join(dir, path));
   for (const file of sharedUiEdits) writeFileSync(join(dir, file), adapt(file, source(file)));
   for (const name of ['lib', 'shaders', 'pubspec.yaml']) {
     const path = `plugins/prism_ui/${name}`;
     cpSync(join(root, path), join(dir, path), { recursive: true });
   }
   mkdirSync(join(dir, 'lib/manager'));
+  writeFileSync(join(dir, 'lib/application.dart'), adapt('lib/application.dart', source('lib/application.dart')));
   for (const file of Object.keys(edits)) {
     if (file.startsWith('plugins/prism_ui/') || file === 'lib/manager/app_manager.dart' || file === 'lib/manager/theme_manager.dart') {
       writeFileSync(join(dir, file), adapt(file, source(file)));
@@ -317,7 +319,9 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
   writeFileSync(lock, ordinary);
   projectEditor(dir, true);
   adapters.push(['plugins/native/rust/ohos_fonts.rs', 'ohos/flutter/ohos_fonts.rs']);
-  writeFileSync(join(dir, addProfile), adapt(addProfile, source(addProfile), { ordinary: true }));
+  for (const path of ['lib/application.dart', addProfile, ...Object.keys(backupEdits)]) {
+    writeFileSync(join(dir, path), adapt(path, source(path), { ordinary: true }));
+  }
   for (const [dest, from] of adapters) {
     assert.throws(() => verifyProjection(dir), /Unexpected ordinary app source/);
     writeFileSync(join(dir, dest), 'changed');
@@ -338,12 +342,27 @@ test('frontend gate detects a changed page and an extra file in a disposable pro
     writeFileSync(join(dir, file), expected);
   }
   checkFrontend(dir);
+  for (const path of Object.keys(backupEdits)) {
+    writeFileSync(join(dir, path), adapt(path, source(path), { ordinary: true }));
+  }
   assert.throws(() => checkFrontend(dir, true), /Frontend differs.*add.dart/);
   const qr = adapt(addProfile, source(addProfile), { ordinary: true });
   writeFileSync(join(dir, addProfile), qr + 'changed');
   assert.throws(() => checkFrontend(dir, true), /Frontend differs.*add.dart/);
   writeFileSync(join(dir, addProfile), qr);
+  const application = 'lib/application.dart';
+  assert.throws(() => checkFrontend(dir, true), /Frontend differs.*application.dart/);
+  writeFileSync(join(dir, application), adapt(application, source(application), { ordinary: true }));
   checkFrontend(dir, true);
+  writeFileSync(join(dir, application), adapt(application, source(application)));
+  for (const path of Object.keys(backupEdits)) {
+    const file = join(dir, path);
+    const expected = readFileSync(file);
+    cpSync(join(root, path), file);
+    assert.throws(() => checkFrontend(dir, true), /Frontend differs/);
+    writeFileSync(file, expected);
+  }
+  for (const path of Object.keys(backupEdits)) cpSync(join(root, path), join(dir, path));
   assert.throws(() => checkFrontend(dir), /Frontend differs.*add.dart/);
   cpSync(join(root, addProfile), join(dir, addProfile));
   for (const path of responsive) {
@@ -401,11 +420,17 @@ test('desktop mode selects Prism input, never overrides upstream breakpoints, na
   }
 });
 
+function projectScript(dir) {
+  for (const name of ['project.mjs', 'backup-projection.mjs', 'selection-projection.mjs', 'input-projection.mjs']) {
+    cpSync(join(root, 'ohos/flutter', name), join(dir, 'ohos/flutter', name));
+  }
+  return join(dir, 'ohos/flutter/project.mjs');
+}
+
 test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   const dir = mkdtempSync(join(tmpdir(), 'flutter-clean-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const script = join(dir, 'ohos/flutter/project.mjs');
-  cpSync(join(root, 'ohos/flutter/project.mjs'), script);
+  const script = projectScript(dir);
   const output = join(dir, 'build/ohos-flutter');
   mkdirSync(join(output, 'x64/build'), { recursive: true });
   mkdirSync(join(output, 'arm64/build'), { recursive: true });
@@ -431,8 +456,7 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
 test('the tunnel lab requires an isolated x64 projection and a matching host', t => {
   const dir = mkdtempSync(join(tmpdir(), 'flutter-tunnel-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const script = join(dir, 'ohos/flutter/project.mjs');
-  cpSync(join(root, 'ohos/flutter/project.mjs'), script);
+  const script = projectScript(dir);
   function rejects(args, reason) {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
     assert.notEqual(result.status, 0);

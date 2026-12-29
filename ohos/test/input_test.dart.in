@@ -1,0 +1,250 @@
+import 'package:code_forge/code_forge.dart'
+    show CodeForge, CodeForgeController, CodeForgeSuggestion;
+import 'package:fl_clash/application.dart' show HarmonyInputShortcuts;
+import 'package:fl_clash/main.dart' show guardedRoot;
+import 'package:fl_clash/pages/editor.dart';
+import 'package:fl_clash/pages/editor_find_panel.dart';
+import 'package:fl_clash/providers/action.dart';
+import 'package:fl_clash/state.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/ohos_input.dart';
+import 'package:prism_ui/prism_ui.dart'
+    show AlertDialog, BaseNavigator, PopupMenu;
+
+import 'helpers/test_app.dart';
+import 'plugins/code_forge/support.dart'
+    show initEditorNative, sendDeltas, settle, textDelta, typeText;
+
+const _escape = LogicalKeyboardKey.escape;
+const _control = LogicalKeyboardKey.controlLeft;
+const _w = LogicalKeyboardKey.keyW;
+final _ohos = TargetPlatformVariant.only(TargetPlatform.ohos);
+
+class _Window extends SystemAction {
+  final closes = <bool>[];
+
+  @override
+  Future<void> handleClose([bool exit = true]) async {
+    closes.add(exit);
+  }
+
+  @override
+  Future<void> handleExit([bool needSave = true]) async {
+    fail('Ctrl+W must not exit');
+  }
+}
+
+Future<void> _routes(WidgetTester tester) async {
+  for (var i = 0; i < 20; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+Future<_Window> _pump(WidgetTester tester, {bool desktop = true}) async {
+  final previous = harmonyDesktop.value;
+  harmonyDesktop.value = desktop;
+  addTearDown(() => harmonyDesktop.value = previous);
+  final window = _Window();
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pumpWidget(
+    guardedRoot(
+      ProviderScope(
+        overrides: [
+          testViewSize(tester, const Size(1200, 1000)),
+          systemActionProvider.overrideWith(() => window),
+        ],
+        child: HostApp(
+          navigatorKey: globalState.navigatorKey,
+          builder: (context, child) => wrapViewScopes(
+            context,
+            HarmonyInputShortcuts(child: child!),
+          ),
+          home: const Text('Home'),
+        ),
+      ),
+    ),
+  );
+  await settle(tester);
+  return window;
+}
+
+Future<CodeForgeController> _editor(WidgetTester tester) async {
+  final home = tester.element(find.text('Home'));
+  BaseNavigator.push<void>(
+    home,
+    EditorPage(
+      title: 'Draft',
+      content: [for (var i = 0; i < 60; i++) 'field-$i: value'].join('\n'),
+      onSave: (_, _) => fail('Escape must not save the draft'),
+    ),
+  ).ignore();
+  for (var i = 0; i < 40 && find.byType(CodeForge).evaluate().isEmpty; i++) {
+    await settle(tester, 1);
+  }
+  await settle(tester, 4);
+  final editor = tester.state<EditorViewState>(find.byType(EditorView));
+  final controller = editor.controller!;
+  controller.focusNode!.requestFocus();
+  await settle(tester, 2);
+  expect(controller.focusNode!.hasFocus, isTrue);
+  return controller;
+}
+
+Future<void> _closeChord(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(_control);
+  await tester.sendKeyDownEvent(_w);
+  await tester.sendKeyRepeatEvent(_w);
+  await tester.sendKeyRepeatEvent(_w);
+  await tester.sendKeyUpEvent(_w);
+  await tester.sendKeyUpEvent(_control);
+  await tester.pump();
+}
+
+void main() {
+  testWidgets('only desktop Escape pops a plain page at the same width', (
+    tester,
+  ) async {
+    final window = await _pump(tester, desktop: false);
+    final navigator = globalState.navigatorKey.currentState!;
+    navigator.push<void>(
+      HostPageRoute<void>(
+        builder: (_) => const Focus(autofocus: true, child: Text('Details')),
+      ),
+    ).ignore();
+    await _routes(tester);
+    await tester.sendKeyEvent(_escape);
+    await _closeChord(tester);
+    await _routes(tester);
+    expect(find.text('Details'), findsOneWidget);
+    expect(window.closes, isEmpty);
+    harmonyDesktop.value = true;
+    await settle(tester, 2);
+    expect(globalState.navigatorKey.currentState, same(navigator));
+    await tester.sendKeyEvent(_escape);
+    await _routes(tester);
+    expect(find.text('Details'), findsNothing);
+    expect(find.text('Home'), findsOneWidget);
+    expect(window.closes, isEmpty);
+  }, variant: _ohos);
+
+  group('OHOS editor shortcuts', () {
+    setUpAll(initEditorNative);
+
+    testWidgets('Escape dismisses completion, menu, find, then the page', (
+      tester,
+    ) async {
+      await _pump(tester);
+      final controller = await _editor(tester);
+      controller.suggestionsNotifier.value = [
+        const CodeForgeSuggestion(label: 'field'),
+      ];
+      await tester.pump();
+      expect(controller.suggestionsNotifier.value, isNotEmpty);
+      await tester.sendKeyEvent(_escape);
+      await settle(tester, 2);
+      expect(controller.suggestionsNotifier.value, isNull);
+      expect(find.byType(EditorPage), findsOneWidget);
+      await tester.sendKeyDownEvent(_control);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(_control);
+      await settle(tester, 2);
+      expect(find.byType(FindPanel), findsOneWidget);
+      final editor = tester.getRect(find.byType(CodeForge));
+      await tester.tapAt(
+        editor.bottomLeft + const Offset(80, -130),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryButton,
+      );
+      await _routes(tester);
+      expect(find.byType(PopupMenu), findsOneWidget);
+      await tester.sendKeyEvent(_escape);
+      await _routes(tester);
+      expect(find.byType(PopupMenu), findsNothing);
+      expect(find.byType(FindPanel), findsOneWidget);
+      await tester.sendKeyDownEvent(_escape);
+      await settle(tester, 2);
+      expect(find.byType(FindPanel), findsNothing);
+      expect(controller.focusNode!.hasFocus, isTrue);
+      expect(await tester.sendKeyRepeatEvent(_escape), isTrue);
+      await tester.sendKeyUpEvent(_escape);
+      await _routes(tester);
+      expect(find.byType(EditorPage), findsOneWidget);
+      await tester.sendKeyEvent(_escape);
+      await _routes(tester);
+      expect(find.byType(EditorPage), findsNothing);
+      expect(find.text('Home'), findsOneWidget);
+    }, variant: _ohos);
+
+    testWidgets('IME keeps Escape even if composition ends during the hold', (
+      tester,
+    ) async {
+      await _pump(tester);
+      final controller = await _editor(tester);
+      final initial = controller.currentTextEditingValue;
+      final caret = initial.selection.extentOffset;
+      await sendDeltas(tester, [
+        {
+          ...textDelta(initial.text, 'n', caret, caret),
+          'composingBase': caret,
+          'composingExtent': caret + 1,
+        },
+      ]);
+      expect(controller.isComposingActive, isTrue);
+      expect(await tester.sendKeyDownEvent(_escape), isFalse);
+      expect(controller.isComposingActive, isTrue);
+      final value = controller.currentTextEditingValue;
+      final end = value.selection.extentOffset;
+      await sendDeltas(tester, [textDelta(value.text, '', end, end)]);
+      expect(controller.isComposingActive, isFalse);
+      expect(await tester.sendKeyRepeatEvent(_escape), isTrue);
+      await tester.sendKeyUpEvent(_escape);
+      await _routes(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(EditorPage), findsOneWidget);
+    }, variant: _ohos);
+
+    testWidgets('Ctrl+W backgrounds once per press and Escape guards a draft', (
+      tester,
+    ) async {
+      final window = await _pump(tester);
+      final controller = await _editor(tester);
+      await typeText(tester, controller, ' ');
+      expect(controller.isModified, isTrue);
+      final draft = controller.text;
+      final focus = controller.focusNode!;
+      for (final desktop in [true, false, true]) {
+        harmonyDesktop.value = desktop;
+        await settle(tester, 2);
+        final count = window.closes.length;
+        await _closeChord(tester);
+        expect(window.closes.length, count + (desktop ? 1 : 0));
+        if (!desktop) await tester.sendKeyEvent(_escape);
+        await _routes(tester);
+        expect(find.byType(AlertDialog), findsNothing);
+        final view = tester.state<EditorViewState>(find.byType(EditorView));
+        expect(view.controller, same(controller));
+        expect(controller.focusNode, same(focus));
+        expect(focus.hasFocus, isTrue);
+        expect(controller.text, draft);
+      }
+      expect(window.closes, [false, false]);
+      await tester.sendKeyDownEvent(_escape);
+      await _routes(tester);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(await tester.sendKeyRepeatEvent(_escape), isTrue);
+      await tester.sendKeyUpEvent(_escape);
+      await _routes(tester);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.sendKeyEvent(_escape);
+      await _routes(tester);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(EditorPage), findsOneWidget);
+      expect(controller.text, draft);
+      expect(controller.isModified, isTrue);
+    }, variant: _ohos);
+  });
+}
