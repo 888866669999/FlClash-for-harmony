@@ -126,8 +126,17 @@ export const edits = {
       source: system
       name: flclash_sqlite3`],
   ],
+  'plugins/prism_ui/lib/app.dart': [
+    inputImport,
+    ['    return Theme(', '    app = HarmonyInputScope(child: app);\n    return Theme('],
+  ],
+  'plugins/prism_ui/lib/selectable_text.dart': [
+    inputImport,
+    ['    return SelectableRegion(', '    HarmonyInputScope.watch(context);\n    return SelectableRegion('],
+  ],
   'plugins/prism_ui/lib/scroll_behavior.dart': [
     inputImport,
+    ['    ScrollableDetails details,\n  ) {', '    ScrollableDetails details,\n  ) {\n    HarmonyInputScope.watch(context);', 2],
     ['switch (platform) {', 'switch (platform) {\n  TargetPlatform.ohos => !harmonyDesktop.value,'],
     ['TargetPlatform.android =>', `TargetPlatform.ohos when harmonyDesktop.value => child,
       TargetPlatform.ohos || TargetPlatform.android =>`],
@@ -372,7 +381,22 @@ ${next}
   }
 }
 
-function checkSources(out, ordinary, paths, isEdited) {
+function windowSources() {
+  return {
+    'plugins/prism_ui/lib/ohos_input.dart': read('ohos/flutter/ohos_input.dart'),
+    'lib/common/ohos_input.dart': "export 'package:prism_ui/ohos_input.dart';\n",
+    'lib/common/ohos_window.dart': read('ohos/flutter/ohos_window.dart'),
+  };
+}
+
+function checkSources(out, ordinary, paths, isEdited, additions = {}) {
+  const extra = Object.keys(additions);
+  for (const file of extra) {
+    if (existsSync(join(root, file))) throw new Error('Upstream now owns ' + file);
+    if (!Buffer.from(additions[file]).equals(readFileSync(join(out, file)))) {
+      throw new Error('Frontend differs from adapter: ' + file);
+    }
+  }
   function compare(path) {
     const file = path.replaceAll('\\', '/');
     const expected = isEdited(file)
@@ -390,7 +414,8 @@ function checkSources(out, ordinary, paths, isEdited) {
     }
     const target = join(out, path);
     const files = readdirSync(source, { recursive: true });
-    if (files.length !== readdirSync(target, { recursive: true }).length) {
+    const added = extra.filter(file => file.startsWith(path + '/')).length;
+    if (files.length + added !== readdirSync(target, { recursive: true }).length) {
       throw new Error(`Unexpected file count in ${path}`);
     }
     for (const file of files) {
@@ -403,6 +428,9 @@ export function checkFrontend(out, ordinary = false) {
   const paths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
     'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
   checkSources(out, ordinary, paths, file => Object.hasOwn(memoryEdits, file) || (ordinary && file === addProfile));
+  const input = ['plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
+    'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
+  checkSources(out, ordinary, input, file => Object.hasOwn(edits, file), windowSources());
 }
 
 export function checkEditor(out, ordinary) {
@@ -461,11 +489,8 @@ function project(out, mode, device) {
     if (!ordinary && Object.hasOwn(editorEdits, path)) continue;
     write(join(out, path), adapt(path, read(path), { ordinary }));
   }
-  write(join(out, 'plugins/prism_ui/lib/ohos_input.dart'), read('ohos/flutter/ohos_input.dart'));
-  write(join(out, 'lib/common/ohos_input.dart'), "export 'package:prism_ui/ohos_input.dart';\n");
-  for (const name of ['ohos_picker', 'ohos_window']) {
-    write(join(out, `lib/common/${name}.dart`), read(`ohos/flutter/${name}.dart`));
-  }
+  for (const [path, content] of Object.entries(windowSources())) write(join(out, path), content);
+  write(join(out, 'lib/common/ohos_picker.dart'), read('ohos/flutter/ohos_picker.dart'));
   if (device) device.prepareDevice(read, (name, content) => write(join(out, name), content), adapt);
   if (mode === 'owner-lab' || mode === 'vpn-owner') {
     write(join(out, 'lib/owner_lab.dart'), read('ohos/test/owner/main.dart.in'));
@@ -478,6 +503,7 @@ function project(out, mode, device) {
   }
   if (mode === 'tunnel-lab') write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
+  write(join(out, 'build/input_controls_test.dart'), read('ohos/test/input_controls_test.dart.in'));
   if (ordinary) {
     copy('test/common/link_test.dart');
     for (const file of ['plugins/code_forge', 'helpers/host_scaffold.dart', 'helpers/glyph_finders.dart',

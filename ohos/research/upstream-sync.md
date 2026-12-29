@@ -21,6 +21,7 @@
 3. `checkFrontend` 比较五个界面目录及三份响应式源文件。普通包 257 份中 253 份逐字节一致；只允许内存卡、流式及网格编辑器的同进程判断和添加配置菜单的二维码分流条件。实验包不改后者。三个内存判断共用投影的 `SupportPlatform.coreInProcess`，不能按桌面模式判断。切到扩展进程时一并移除这三处适配，复测分项显示和编辑入口，并检查资源宿主不再注册。运行 [Node 负例](../test/flutter-projection.test.mjs)和 [CPF 断点测试](../test/desktop_test.dart.in)，不通过放宽整个目录绕过差异。
    用挂载的完整首页跨越侧栏和密度断点，确认电源按钮始终占据上游指定的正方形空间。复测窗口重建后旧引擎清理、旧查询返回、外部链接冷启动和热启动。CPF 主机不是 OHOS 运行时：当前普通包同进程内存卡总是显示趋势图。切到分进程时须复测英文分项图例；主机默认测试字体下 841 × 823 切至 1100 × 500 时曾在宽 158、高 92 的摘要区溢出 4 个逻辑像素，两种仪表盘平台参数均可复现。在测试副本加载 CPF SDK 自带的 Roboto 常规、中等和粗体后，英文分项模式的同一组 15 次缩放未复现。不能据此认定真实设备通过或同样溢出。
    代理页须额外覆盖展开侧栏直接跳到最窄窗并恢复（含视口先到、导航晚一帧），检查首行列数、选中徽标和测速入口。若上游已让退场侧栏不再挤压内容，先移除 `app_manager.dart` 的窗口投影与 `HarmonySidebar`，再用相同缩放用例确认。
+   升级 Prism 时跑[同宽切换输入](../test/input_controls_test.dart.in)。`checkFrontend` 还对比 Prism 源码、着色器、依赖声明、应用与主题管理器以及三个窗口适配文件；不能在应用包和组件包中各建一份模式值。已挂载的滚动和文本选择控件要随自由多窗切换，不能依赖缩放或重建整个页面。若上游已能响应模式变化，撤掉 `HarmonyInputScope` 和对应的三处文件投影挂点后再测。
 4. 用同一合成配置比较手机、平板和电脑：全屏 → 近方形 → 竖长窄窗，切页、切组后再放大。另验桌面和触控初始卡片、切换模式保留自定义顺序、系统自由多窗开关、选择保持、文件往返和服务接管。对照版本用相同的布局设置、可用逻辑宽度和输入设备。上游断点变化以新上游为准，不在鸿蒙侧复制一份布局算法。
 5. `CoreClient`、协议或 Concord 指针改变时，复核 [hello、状态和句柄约定](../flutter/ohos_tunnel.dart)，跑后端测试和[单核心实验包](../flutter/README.md#跨进程实验包)。核对取消、十次启停、回环代理及退出；再重建普通包，确认无实验入口或实验桥，只有四份预期 ELF。不能以模拟器替代真机系统 VPN 回归。
 6. 同步 [协议列表](../../lib/common/protocol.dart)、[链接通道](../../lib/common/link.dart) 或应用启动流程时，对照 [鸿蒙入口](../flutter/ProfileLinkEntry.ets)和打包后清单。回归[冷启动、热启动、取消与确认导入](../flutter/README.md#外部配置链接)，检查所有实验和验收包均不注册链接。不要复制上游的地址解析或确认界面。另测扫码取消、错误、多码、透明图和反色图，检查扫码结果仍走上游解析及配置动作。网络变更须验证初始值、切网、断网和旧引擎解绑；使用本地回环服务验证普通包核心能取规则集，不能以 UI 收到网络事件代替。
@@ -130,6 +131,7 @@ if ($LASTEXITCODE) { throw 'resolve integration conflicts separately' }
 | `lib/pages/editor.dart` 和 `editor_*.dart` | `profiles`、`ui` | 打开、查找、校验、保存和放弃更改 |
 | `plugins/code_forge/`、native 的 `editor` Dart 接口、Rust API 和 `src/editor/` | `profiles`、`ui`、`build` | [编辑器](../flutter/README.md#配置编辑器)的触控与桌面切换、折叠、撤销、双 ABI 构建 |
 | `lib/common/system_fonts.dart` | `ui` | 加载成功和失败时的原版主题页 |
+| `lib/manager/app_manager.dart`、`lib/manager/theme_manager.dart` | `lifecycle`、`ui` | 侧栏缩放、同宽切换桌面交互和主题，保留当前页面及输入 |
 | native 的 `fonts` Dart 接口、Rust API 和 `src/fonts/` | `ui`、`build` | [系统字体](../flutter/README.md#系统字体)预览、搜索、持久化和五个 NDK 导入 |
 
 浅克隆先按需补历史，必要时重新做完整集成克隆，直到两个祖先检查都通过。不能为了通过而跳过 merge-base 或用无共同历史方式合并。`merge-tree` 不切换工作树，但会写 Git 对象，只在集成克隆运行。候选等于 `$base` 时无需合并，可直接做历史回放测试。发现上游重写、标签所指变化、同名目录或无法解释的 gitlink，都转人工决策。

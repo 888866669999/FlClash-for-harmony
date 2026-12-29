@@ -1,0 +1,111 @@
+import 'package:fl_clash/manager/theme_manager.dart';
+import 'package:fl_clash/state.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/ohos_input.dart';
+import 'package:prism_ui/scroll.dart' as prism;
+import 'package:prism_ui/selectable_text.dart' as prism;
+import 'package:prism_ui/text_field.dart' as prism;
+import 'package:prism_ui/text_selection_controls.dart';
+
+import 'helpers/test_app.dart';
+
+void main() {
+  testWidgets(
+    'an open list and text controls switch input without resizing or losing edits',
+    (tester) async {
+      final container = ProviderContainer();
+      globalState.container = container;
+      addTearDown(container.dispose);
+      harmonyDesktop.value = false;
+      addTearDown(() => harmonyDesktop.value = false);
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final list = ListView.builder(
+        controller: scroll,
+        itemCount: 200,
+        itemExtent: 64,
+        itemBuilder: (_, i) => switch (i) {
+          6 => const prism.TextField(),
+          7 => const prism.SelectionArea(child: Text('Copy this')),
+          _ => Text(i.toString()),
+        },
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: Consumer(
+            builder: (_, ref, child) => TestApp(
+              theme: watchAppTheme(ref, Brightness.light),
+              darkTheme: watchAppTheme(ref, Brightness.dark),
+              child: child!,
+            ),
+            child: list,
+          ),
+        ),
+      );
+      await tester.pump();
+      scroll.jumpTo(320);
+      await tester.pump();
+      final input = find.byType(EditableText);
+      await tester.showKeyboard(input);
+      const draft = TextEditingValue(
+        text: '草稿pin',
+        selection: TextSelection.collapsed(offset: 5),
+        composing: TextRange(start: 2, end: 5),
+      );
+      tester.testTextInput.updateEditingValue(draft);
+      await tester.pump();
+      final mountedInput = tester.state(input);
+      final region = find.byType(SelectableRegion);
+      final mountedRegion = tester.state(region);
+      Finder onList(Type type) =>
+          find.descendant(of: find.byWidget(list), matching: find.byType(type));
+      for (final desktop in [false, true, false, true, false]) {
+        final offset = scroll.offset;
+        harmonyDesktop.value = desktop;
+        await tester.pumpAndSettle();
+        final field = tester.widget<EditableText>(input);
+        final controls = textSelectionControlsFor(
+          desktop ? TargetPlatform.windows : TargetPlatform.android,
+        );
+        expect(
+          onList(prism.Scrollbar),
+          desktop ? findsOneWidget : findsNothing,
+        );
+        expect(
+          onList(StretchingOverscrollIndicator),
+          desktop ? findsNothing : findsOneWidget,
+        );
+        expect(tester.state(region), same(mountedRegion));
+        expect(
+          tester.widget<SelectableRegion>(region).selectionControls,
+          same(controls),
+        );
+        expect(tester.state(input), same(mountedInput));
+        expect(field.selectionControls, same(controls));
+        expect(field.cursorOpacityAnimates, !desktop);
+        expect(field.controller.value, draft);
+        expect(field.focusNode.hasFocus, isTrue);
+        expect(scroll.offset, offset);
+        await tester.dragFrom(
+          tester.getCenter(find.byWidget(list)),
+          Offset(0, desktop ? 60 : -60),
+        );
+        await tester.pumpAndSettle();
+        expect(scroll.offset, desktop ? lessThan(offset) : greaterThan(offset));
+        expect(tester.takeException(), isNull);
+      }
+      harmonyDesktop.value = true;
+      harmonyDesktop.value = false;
+      harmonyDesktop.value = true;
+      await tester.pumpAndSettle();
+      expect(onList(prism.Scrollbar), findsOneWidget);
+      expect(onList(StretchingOverscrollIndicator), findsNothing);
+      expect(tester.widget<EditableText>(input).controller.value, draft);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+  );
+}

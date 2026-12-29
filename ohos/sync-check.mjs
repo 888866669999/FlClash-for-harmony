@@ -13,6 +13,7 @@ const rules = [
   ['resources', /^(pubspec\.yaml$|arb\/|assets\/|lib\/(common\/constant\.dart$|l10n\/))/],
   ['ui', /^(plugins\/prism_ui$|lib\/(views|widgets|providers|features|pages|ui)\/)/],
   ['ui', /^lib\/(common\/(dialog|keyboard|layout|picker|system_fonts|tray|window)|enum\/enum|state)\.dart$/],
+  ['ui', /^lib\/manager\/(app|theme)_manager\.dart$/],
   ['ui', editorPlugin],
   ['ui', /^plugins\/native\/(lib\/src\/rust\/api\/fonts\.dart$|rust\/src\/(fonts\/|api\/fonts\.rs$))/],
   ['build', /^(concord$|plugins\/|pubspec\.(yaml|lock)$|\.github\/|tool\/|setup\.dart$|\.fvmrc$)/],

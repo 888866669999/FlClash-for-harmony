@@ -193,6 +193,19 @@ function projectedFrontend(t) {
   }
   for (const path of responsive) cpSync(join(root, path), join(dir, path));
   for (const file of memoryFiles) writeFileSync(join(dir, file), adapt(file, source(file)));
+  for (const name of ['lib', 'shaders', 'pubspec.yaml']) {
+    const path = `plugins/prism_ui/${name}`;
+    cpSync(join(root, path), join(dir, path), { recursive: true });
+  }
+  mkdirSync(join(dir, 'lib/manager'));
+  for (const file of Object.keys(edits)) {
+    if (file.startsWith('plugins/prism_ui/') || file === 'lib/manager/app_manager.dart' || file === 'lib/manager/theme_manager.dart') {
+      writeFileSync(join(dir, file), adapt(file, source(file)));
+    }
+  }
+  writeFileSync(join(dir, 'plugins/prism_ui/lib/ohos_input.dart'), source('ohos/flutter/ohos_input.dart'));
+  writeFileSync(join(dir, 'lib/common/ohos_input.dart'), "export 'package:prism_ui/ohos_input.dart';\n");
+  writeFileSync(join(dir, 'lib/common/ohos_window.dart'), source('ohos/flutter/ohos_window.dart'));
   return dir;
 }
 
@@ -334,6 +347,24 @@ test('developer build cannot enable VPN via startup, restore, tile, or the power
   const setup = adapt('lib/providers/actions/setup.dart', source('lib/providers/actions/setup.dart'));
   assert.match(setup, /autoRun = !system\.isOhos &&/);
   assert.match(setup, /if \(system\.isOhos && running\) \{[^}]*return Future\.value\(false\);/);
+});
+
+test('frontend gate rejects drift in Prism, shaders and the shared window adapters', t => {
+  const dir = projectedFrontend(t);
+  checkFrontend(dir);
+  for (const path of ['plugins/prism_ui/lib/app.dart', 'plugins/prism_ui/lib/selectable_text.dart',
+    'plugins/prism_ui/lib/scroll_behavior.dart', 'plugins/prism_ui/lib/ohos_input.dart', 'plugins/prism_ui/lib/text_field.dart',
+    'plugins/prism_ui/shaders/liquid_glass.frag', 'plugins/prism_ui/pubspec.yaml', 'lib/common/ohos_input.dart',
+    'lib/common/ohos_window.dart', 'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart']) {
+    const file = join(dir, path);
+    const expected = readFileSync(file);
+    writeFileSync(file, 'changed');
+    assert.throws(() => checkFrontend(dir), /Frontend differs/, path);
+    writeFileSync(file, expected);
+  }
+  checkFrontend(dir);
+  writeFileSync(join(dir, 'plugins/prism_ui/lib/extra.dart'), 'extra');
+  assert.throws(() => checkFrontend(dir), /Unexpected file count/);
 });
 
 test('desktop mode selects Prism input, never overrides upstream breakpoints, navigation or OS services', () => {
