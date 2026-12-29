@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { projectionPaths } from '../flutter/projection-sources.mjs';
 
 const CLI = fileURLToPath(new URL('../sync-check.mjs', import.meta.url));
 const AUTHOR = 'Sync Fixture';
@@ -123,6 +124,7 @@ function denied(repo, args) {
   assert.equal(result.status, 1, `unexpected result: ${args.join(' ')}`);
   assert.equal(result.stdout, '');
   assert.match(result.stderr, /^Sync check stopped:/);
+  return result.stderr.trim();
 }
 
 function expectedPins(concord = PINS.concord.base, prism = PINS.prism.base) {
@@ -252,6 +254,32 @@ for (const [index, [path, checks]] of [
     });
   });
 }
+
+test('upstream cannot claim injected sources, including case variants and directory entries', () => {
+  const before = snapshot(repo);
+  const paths = [...projectionPaths].filter(path => !path.startsWith(PRISM + '/'));
+  paths.push('Lib/Common/OHOS_Picker.dart', 'lib/core/ohos_observation.dart/child');
+  for (const [i, path] of paths.entries()) {
+    const commit = candidateCommit(repo, fx.base, 'collision-' + i, env => setFile(repo, path, 'candidate\n', env));
+    const conflict = path.replace(/\/child$/, '');
+    assert.equal(denied(repo, [fx.base, commit]), 'Sync check stopped: upstream owns ' + conflict);
+    if (i === 0) assert.equal(denied(repo, [commit, commit, commit]), 'Sync check stopped: upstream owns ' + conflict);
+  }
+  assert.equal(snapshot(repo), before);
+});
+
+test('framework edits and similarly named files still follow the normal review rules', () => {
+  const changed = ['lib/core/controller.dart', 'lib/providers/actions/setup.dart', 'lib/providers/actions/common.dart',
+    'lib/common/ohos_picker_helpers.dart', 'lib/core/vpn/vpn_port_test.dart', 'plugins/native/rust/src/ohos_fonts.rs'];
+  const candidate = candidateCommit(repo, fx.base, 'neighbors', env => {
+    for (const path of changed) setFile(repo, path, 'candidate\n', env);
+  });
+  expectResult(succeed(repo, [fx.base, candidate]), {
+    base: fx.base, candidate, local: fx.local, status: 'review', changed,
+    checks: ['core', 'lifecycle', 'profiles', 'ui', 'build'], unmapped: ['lib/common/ohos_picker_helpers.dart'],
+    pins: expectedPins(),
+  });
+});
 
 test('rejects ohos, .gitmodules, unexpected gitlinks, and invalid expected pins', () => {
   const before = snapshot(repo);

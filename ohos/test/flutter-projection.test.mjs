@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { backupEdits, backupView } from '../flutter/backup-projection.mjs';
 import { fileURLToPath } from 'node:url';
+import { projectionPaths } from '../flutter/projection-sources.mjs';
+import { prepareDevice } from './vpn/project.mjs';
 import { adapt, checkBundleVersion, checkEditor, checkFrontend, checkInputs, checkResolution, edits,
   profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
 
@@ -295,41 +297,81 @@ test('editor parity covers unmodified bindings, Rust sources, lock, input hooks 
   checkEditor(dir, true);
 });
 
-test('VPN projections reject even one ordinary app adapter and ordinary builds require exact copies', t => {
-  const dir = projectedFrontend(t);
-  const { projected, ordinary, vpnOwner } = projectedLocks();
-  const lock = join(dir, 'pubspec.lock');
-  const adapters = [
-    ['lib/core/ohos_resource_host.dart', 'ohos/flutter/ohos_resource_host.dart'],
-    ['lib/common/ohos_network.dart', 'ohos/flutter/ohos_network.dart'],
-    ['lib/common/ohos_profile_qr.dart', 'ohos/flutter/ohos_profile_qr.dart.in'],
-    ['lib/common/ohos_public_links.dart', 'ohos/flutter/ohos_public_links.dart.in'],
-  ];
-  mkdirSync(join(dir, 'lib/core'));
-  projectEditor(dir, false);
-  for (const [mode, content] of [['vpn-check', projected], ['vpn-owner', vpnOwner]]) {
-    writeFileSync(lock, content);
-    verifyProjection(dir, mode);
-    for (const [dest, from] of adapters) {
-      writeFileSync(join(dir, dest), source(from));
-      assert.throws(() => verifyProjection(dir, mode), /Unexpected ordinary app source/);
-      rmSync(join(dir, dest));
+const shared = {
+  'lib/common/ohos_picker.dart': 'ohos/flutter/ohos_picker.dart',
+  'lib/core/ohos_backend.dart': 'ohos/flutter/ohos_backend.dart',
+  'lib/core/ohos_tunnel.dart': 'ohos/flutter/ohos_tunnel.dart',
+};
+const owner = {
+  'lib/owner_lab.dart': 'ohos/test/owner/main.dart.in',
+  'lib/core/ohos_observation.dart': 'ohos/flutter/ohos_observation.dart',
+};
+const modes = {
+  '': {
+    'lib/core/ohos_resource_host.dart': 'ohos/flutter/ohos_resource_host.dart',
+    'lib/common/ohos_network.dart': 'ohos/flutter/ohos_network.dart',
+    'lib/common/ohos_profile_qr.dart': 'ohos/flutter/ohos_profile_qr.dart.in',
+    'lib/common/ohos_public_links.dart': 'ohos/flutter/ohos_public_links.dart.in',
+    'plugins/native/rust/ohos_fonts.rs': 'ohos/flutter/ohos_fonts.rs',
+  },
+  'owner-lab': owner,
+  'vpn-owner': { ...owner, 'lib/vpn_owner.dart': 'ohos/test/owner/vpn.dart.in' },
+  'tunnel-lab': { 'lib/tunnel_lab.dart': 'ohos/test/tunnel/main.dart.in' },
+  'vpn-check': {
+    'lib/core/system_check.dart': 'ohos/test/vpn/system_check.dart',
+    'lib/core/vpn/vpn_port.dart': 'ohos/flutter/vpn/vpn_port.dart',
+  },
+};
+
+function put(dir, file, content) {
+  const path = join(dir, file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+
+for (const [mode, files] of Object.entries(modes)) {
+  test('projection requires exact adapters and rejects other modes: ' + (mode || 'ordinary'), t => {
+    const dir = projectedFrontend(t);
+    const { projected, ordinary, vpnOwner } = projectedLocks();
+    put(dir, 'pubspec.lock', !mode ? ordinary : mode === 'vpn-owner' ? vpnOwner : projected);
+    projectEditor(dir, !mode);
+    if (!mode) {
+      for (const path of ['lib/application.dart', addProfile, ...Object.keys(backupEdits)]) {
+        put(dir, path, adapt(path, source(path), { ordinary: true }));
+      }
     }
-  }
-  writeFileSync(lock, ordinary);
-  projectEditor(dir, true);
-  adapters.push(['plugins/native/rust/ohos_fonts.rs', 'ohos/flutter/ohos_fonts.rs']);
-  for (const path of ['lib/application.dart', addProfile, ...Object.keys(backupEdits)]) {
-    writeFileSync(join(dir, path), adapt(path, source(path), { ordinary: true }));
-  }
-  for (const [dest, from] of adapters) {
-    assert.throws(() => verifyProjection(dir), /Unexpected ordinary app source/);
-    writeFileSync(join(dir, dest), 'changed');
-    assert.throws(() => verifyProjection(dir), /Unexpected ordinary app source/);
-    writeFileSync(join(dir, dest), source(from));
-  }
-  verifyProjection(dir);
-});
+    const adapters = { ...shared, ...files };
+    for (const [dest, from] of Object.entries(adapters)) {
+      const text = source(from);
+      put(dir, dest, dest === 'lib/core/system_check.dart' ? text.replaceAll("'../../flutter/", "'") : text);
+    }
+    const required = Object.keys(adapters);
+    if (mode === 'vpn-check') {
+      prepareDevice(source, (file, content) => {
+        if (Object.hasOwn(files, file)) return;
+        put(dir, file, content);
+        required.push(file);
+      }, adapt);
+    }
+    const verify = () => verifyProjection(dir, mode);
+    verify();
+    for (const file of required) {
+      const path = join(dir, file);
+      const original = readFileSync(path);
+      rmSync(path);
+      assert.throws(verify, { message: 'Frontend differs from adapter: ' + file });
+      writeFileSync(path, 'changed');
+      assert.throws(verify, { message: 'Frontend differs from adapter: ' + file });
+      writeFileSync(path, original);
+    }
+    for (const file of new Set(Object.values(modes).flatMap(Object.keys))) {
+      if (Object.hasOwn(adapters, file)) continue;
+      put(dir, file, 'foreign');
+      assert.throws(verify, { message: 'Unexpected projection source: ' + file });
+      rmSync(join(dir, file));
+    }
+  });
+}
 
 test('frontend gate detects a changed page and an extra file in a disposable projection', t => {
   const dir = projectedFrontend(t);
@@ -421,11 +463,33 @@ test('desktop mode selects Prism input, never overrides upstream breakpoints, na
 });
 
 function projectScript(dir) {
-  for (const name of ['project.mjs', 'backup-projection.mjs', 'selection-projection.mjs', 'input-projection.mjs']) {
-    cpSync(join(root, 'ohos/flutter', name), join(dir, 'ohos/flutter', name));
+  for (const file of ['flutter/project.mjs', 'flutter/projection-sources.mjs', 'flutter/backup-projection.mjs',
+    'flutter/selection-projection.mjs', 'flutter/input-projection.mjs', 'test/vpn/project.mjs']) {
+    cpSync(join(root, 'ohos', file), join(dir, 'ohos', file));
   }
   return join(dir, 'ohos/flutter/project.mjs');
 }
+
+test('an upstream claim stops projection before cleaning, even for identical sources and Prism gitlink contents', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'flutter-claims-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = projectScript(dir);
+  const marker = 'build/ohos-flutter/x64/lib/previous.dart';
+  put(dir, marker, 'keep');
+  const expected = new Set(['plugins/prism_ui/lib/ohos_input.dart', 'lib/common/ohos_input.dart',
+    'lib/common/ohos_window.dart', ...Object.keys(shared), ...Object.values(modes).flatMap(Object.keys)]);
+  assert.deepEqual(projectionPaths, expected);
+  for (const file of expected) {
+    const content = file in shared ? source(shared[file]) : 'upstream';
+    put(dir, file, content);
+    const result = spawnSync(process.execPath, [script, 'project', 'x64'], { encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes('Upstream now owns ' + file), file);
+    assert.equal(readFileSync(join(dir, marker), 'utf8'), 'keep');
+    assert.equal(readFileSync(join(dir, file), 'utf8'), content);
+    rmSync(join(dir, file));
+  }
+});
 
 test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   const dir = mkdtempSync(join(tmpdir(), 'flutter-clean-'));
@@ -453,7 +517,7 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   for (const name of keep) assert.equal(readFileSync(join(output, name), 'utf8'), 'safe');
 });
 
-test('the tunnel lab requires an isolated x64 projection and a matching host', t => {
+test('the CLI rejects mismatched ABIs, multiple modes and mixed sources before staging a host', t => {
   const dir = mkdtempSync(join(tmpdir(), 'flutter-tunnel-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const script = projectScript(dir);
@@ -462,41 +526,23 @@ test('the tunnel lab requires an isolated x64 projection and a matching host', t
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, reason);
   }
-  cpSync(join(root, 'ohos/test/vpn/project.mjs'), join(dir, 'ohos/test/vpn/project.mjs'));
   rejects(['project', 'x64', 'vpn-check'], /Expected arm64/);
-  rejects(['host', 'arm64', 'vpn-check'], /Mismatched device VPN projection/);
-  const device = join(dir, 'build/ohos-flutter/arm64/lib/core');
-  mkdirSync(device, { recursive: true });
-  writeFileSync(join(device, 'system_check.dart'), 'device');
-  rejects(['host', 'arm64'], /Mismatched device VPN projection/);
   rejects(['project', 'x64', 'vpn-owner'], /Expected arm64/);
-  rejects(['host', 'arm64', 'vpn-owner'], /Mismatched VPN owner projection/);
-  writeFileSync(join(device, '../vpn_owner.dart'), 'vpn-owner');
-  rejects(['host', 'arm64', 'vpn-check'], /Mismatched VPN owner projection/);
   rejects(['project', 'arm64', 'owner-lab'], /Expected x64/);
   rejects(['project', 'x64', 'owner-lab', 'tunnel-lab'], /only one projection mode/);
-  rejects(['host', 'x64', 'owner-lab'], /Mismatched owner lab projection/);
   rejects(['project', 'arm64', 'tunnel-lab'], /Expected x64/);
   rejects(['project', 'x64', 'tunnel'], /Expected x64/);
-  rejects(['host', 'x64', 'tunnel-lab'], /Mismatched tunnel lab projection/);
-  const lib = join(dir, 'build/ohos-flutter/x64/lib');
-  mkdirSync(lib, { recursive: true });
-  writeFileSync(join(lib, 'tunnel_lab.dart'), 'lab');
-  rejects(['host', 'x64'], /Mismatched tunnel lab projection/);
-  writeFileSync(join(lib, 'owner_lab.dart'), 'owner');
-  rejects(['host', 'x64'], /Mismatched owner lab projection/);
-  rejects(['host', 'x64', 'tunnel-lab'], /Mismatched owner lab projection/);
-  rejects(['host', 'x64', 'owner-lab'], /Mismatched observation channel/);
-  const channel = 'ohos/flutter/ohos_observation.dart';
-  cpSync(join(root, channel), join(dir, channel));
-  mkdirSync(join(lib, 'core'));
-  const observation = join(lib, 'core/ohos_observation.dart');
-  writeFileSync(observation, 'changed');
-  rejects(['host', 'x64', 'owner-lab'], /Mismatched observation channel/);
-  writeFileSync(observation, source(channel));
-  rejects(['host', 'x64', 'owner-lab'], /Mismatched tunnel lab projection/);
-  rmSync(join(lib, 'owner_lab.dart'));
-  rejects(['host', 'x64', 'tunnel-lab'], /Mismatched observation channel/);
-  rejects(['host', 'x64'], /Mismatched observation channel/);
-  assert.equal(existsSync(join(dir, 'build/ohos-flutter/x64/ohos')), false);
+  for (const from of [...Object.values(shared), ...Object.values(owner), 'ohos/flutter/ohos_input.dart',
+    'ohos/flutter/ohos_window.dart']) put(dir, from, source(from));
+  const out = join(dir, 'build/ohos-flutter/x64');
+  put(out, 'lib/tunnel_lab.dart', 'lab');
+  rejects(['host', 'x64', 'owner-lab'], /Unexpected projection source: lib\/tunnel_lab\.dart/);
+  rmSync(join(out, 'lib/tunnel_lab.dart'));
+  for (const [file, from] of Object.entries({ ...shared, ...owner })) put(out, file, source(from));
+  for (const file of ['lib/core/ohos_observation.dart', 'lib/core/ohos_observation.dart']) {
+    put(out, file, 'changed');
+    rejects(['host', 'x64', 'owner-lab'], new RegExp('Frontend differs from adapter: ' + file));
+    put(out, file, source(owner[file]));
+  }
+  assert.equal(existsSync(join(out, 'ohos')), false);
 });

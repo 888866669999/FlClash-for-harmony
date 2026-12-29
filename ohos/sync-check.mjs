@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { projectionPaths } from './flutter/projection-sources.mjs';
 
 const links = ['concord', 'plugins/prism_ui'];
 const editorPlugin = /^plugins\/(code_forge\/|native\/(lib\/(src\/rust\/api\/)?editor\.dart$|rust\/src\/(editor\/|api\/editor\.rs$)))/;
@@ -36,6 +37,7 @@ function snapshot(commit, upstream) {
     const path = entry.slice(split + 1);
     const [mode, type, oid] = entry.slice(0, split).split(' ');
     if (upstream && /^ohos$/i.test(path)) throw new Error('upstream owns ohos');
+    if (upstream && projectionPaths.has(path.toLowerCase())) throw new Error('upstream owns ' + path);
     if (path === '.gitmodules' && mode === '100644') modules = oid;
     if (mode === '160000') {
       if (type !== 'commit' || !links.includes(path)) throw new Error('unexpected gitlink');

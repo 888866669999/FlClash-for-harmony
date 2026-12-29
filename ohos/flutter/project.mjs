@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { backupEdits, backupView } from './backup-projection.mjs';
 import { selectionEdits } from './selection-projection.mjs';
 import { projectHarmonyInput } from './input-projection.mjs';
+import { projectionPaths, projectionSources, vpnCheckPaths, windowSources } from './projection-sources.mjs';
+import * as vpnCheck from '../test/vpn/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const memoryEdits = {
@@ -48,13 +50,9 @@ mod ohos;`],
   [`${rust}/src/window/link.rs`]: [desktopLinux(4)],
   [`${rust}/src/window/mod.rs`]: [desktopLinux(8)],
 };
-const ordinarySources = {
-  'lib/core/ohos_resource_host.dart': 'ohos/flutter/ohos_resource_host.dart',
-  'lib/common/ohos_network.dart': 'ohos/flutter/ohos_network.dart',
-  'lib/common/ohos_profile_qr.dart': 'ohos/flutter/ohos_profile_qr.dart.in',
-  'lib/common/ohos_public_links.dart': 'ohos/flutter/ohos_public_links.dart.in',
-  [`${rust}/ohos_fonts.rs`]: 'ohos/flutter/ohos_fonts.rs',
-};
+const deviceEdits = new Set([
+  'lib/core/controller.dart', 'lib/providers/actions/setup.dart', 'lib/providers/actions/common.dart',
+]);
 const checkUpdate = 'unawaited(_container.read(updateActionProvider.notifier).checkUpdate());';
 const updateResources = 'unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());';
 const platform = "const MethodChannel('org.flclash.harmony/platform')";
@@ -262,7 +260,9 @@ export const edits = {
     if (system.isOhos) return pickHarmonyProfileQr();` : '  Future<String?> pickerConfigQRCode() async {'],
     ['if (!system.isAndroid && uri != null', 'if (!system.isAndroid && !system.isOhos && uri != null'],
   ],
-  'lib/common/path.dart': [['      getDownloadsDirectory;', '      system.isOhos ? () async => null : getDownloadsDirectory;']],
+  'lib/common/path.dart': [
+    ['      getDownloadsDirectory;', '      system.isOhos ? () async => null : getDownloadsDirectory;'],
+  ],
   'lib/enum/enum.dart': [
     ['  Android;', `  Android,
   HarmonyOS;
@@ -384,6 +384,7 @@ function read(path) {
 }
 
 export function checkInputs() {
+  checkOwnership(projectionPaths);
   checkBundleVersion(JSON.parse(read('ohos/AppScope/app.json5')).app, read('pubspec.yaml'));
   for (const file of Object.keys(edits)) {
     for (const ordinary of [false, true]) adapt(file, read(file), { ordinary });
@@ -445,22 +446,49 @@ ${next}
   }
 }
 
-function windowSources() {
-  return {
-    'plugins/prism_ui/lib/ohos_input.dart': read('ohos/flutter/ohos_input.dart'),
-    'lib/common/ohos_input.dart': "export 'package:prism_ui/ohos_input.dart';\n",
-    'lib/common/ohos_window.dart': read('ohos/flutter/ohos_window.dart'),
-  };
+function checkOwnership(paths) {
+  for (const file of paths) {
+    if (lstatSync(join(root, file), { throwIfNoEntry: false })) throw new Error('Upstream now owns ' + file);
+  }
+}
+
+function loadSources(sources) {
+  return Object.fromEntries(Object.entries(sources).map(([file, source]) =>
+    [file, typeof source === 'function' ? source() : read(source)]));
+}
+
+function prepareSources(mode) {
+  const additions = loadSources(projectionSources(mode));
+  const overrides = {};
+  if (mode === 'vpn-check') {
+    vpnCheck.prepareDevice(read, (file, content) => {
+      if (Object.hasOwn(additions, file) || Object.hasOwn(overrides, file)) {
+        throw new Error('Duplicate VPN check source: ' + file);
+      }
+      if (vpnCheckPaths.has(file)) additions[file] = content;
+      else if (deviceEdits.has(file)) overrides[file] = content;
+      else throw new Error('Unexpected VPN check source: ' + file);
+    }, adapt);
+    for (const file of [...vpnCheckPaths, ...deviceEdits]) {
+      if (!Object.hasOwn(additions, file) && !Object.hasOwn(overrides, file)) {
+        throw new Error('Missing VPN check source: ' + file);
+      }
+    }
+  }
+  return { additions, overrides };
+}
+
+function checkAddedSource(out, file, content) {
+  const path = join(out, file);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() || !Buffer.from(content).equals(readFileSync(path))) {
+    throw new Error('Frontend differs from adapter: ' + file);
+  }
 }
 
 function checkSources(out, ordinary, paths, isEdited, additions = {}) {
   const extra = Object.keys(additions);
-  for (const file of extra) {
-    if (existsSync(join(root, file))) throw new Error('Upstream now owns ' + file);
-    if (!Buffer.from(additions[file]).equals(readFileSync(join(out, file)))) {
-      throw new Error('Frontend differs from adapter: ' + file);
-    }
-  }
+  checkOwnership(extra);
+  for (const file of extra) checkAddedSource(out, file, additions[file]);
   function compare(path) {
     const file = path.replaceAll('\\', '/');
     const expected = isEdited(file)
@@ -496,7 +524,7 @@ export function checkFrontend(out, ordinary = false) {
   checkSources(out, ordinary, Object.keys(backupEdits).filter(file => file !== backupView), () => ordinary);
   const input = ['plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
     'lib/application.dart', 'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
-  checkSources(out, ordinary, input, file => Object.hasOwn(edits, file), windowSources());
+  checkSources(out, ordinary, input, file => Object.hasOwn(edits, file), loadSources(windowSources));
 }
 
 export function checkEditor(out, ordinary) {
@@ -506,9 +534,9 @@ export function checkEditor(out, ordinary) {
   checkSources(out, ordinary, paths, file => file === 'lib/main.dart' || (ordinary && Object.hasOwn(editorEdits, file)));
 }
 
-function write(path, content) {
+function write(path, content, flag = 'w') {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content);
+  writeFileSync(path, content, { flag });
 }
 
 const scratch = ['.dart_tool', 'arb', 'assets', 'build', 'concord', 'cpf_material', 'lib', 'ohos', 'plugins',
@@ -530,8 +558,9 @@ function clean(out) {
   }
 }
 
-function project(out, mode, device) {
+function project(out, mode) {
   checkInputs();
+  const { additions, overrides } = prepareSources(mode);
   clean(out);
   function copy(path) {
     cpSync(join(root, path), join(out, path), { recursive: true });
@@ -553,23 +582,19 @@ function project(out, mode, device) {
   }
   for (const path of Object.keys(edits)) {
     if (!ordinary && (Object.hasOwn(editorEdits, path) || Object.hasOwn(backupEdits, path))) continue;
+    if (Object.hasOwn(overrides, path)) continue;
     write(join(out, path), adapt(path, read(path), { ordinary }));
   }
-  for (const [path, content] of Object.entries(windowSources())) write(join(out, path), content);
-  write(join(out, 'lib/common/ohos_picker.dart'), read('ohos/flutter/ohos_picker.dart'));
-  if (device) device.prepareDevice(read, (name, content) => write(join(out, name), content), adapt);
+  for (const [path, content] of Object.entries(overrides)) write(join(out, path), content);
+  for (const [path, content] of Object.entries(additions)) write(join(out, path), content, 'wx');
   if (mode === 'owner-lab' || mode === 'vpn-owner') {
-    write(join(out, 'lib/owner_lab.dart'), read('ohos/test/owner/main.dart.in'));
-    write(join(out, 'lib/core/ohos_observation.dart'), read('ohos/flutter/ohos_observation.dart'));
     write(join(out, 'build/observation_test.dart'), read('ohos/test/owner/observation_test.dart.in'));
     if (mode === 'vpn-owner') {
       const spec = adapt('pubspec.yaml', read('pubspec.yaml'));
       if (!/^dependencies:$/m.test(spec) || /^  material_ui:/m.test(spec)) throw new Error('Review VPN owner dependencies');
       write(join(out, 'pubspec.yaml'), spec.replace(/^dependencies:$/m, 'dependencies:\n  material_ui: 1.12.0'));
-      write(join(out, 'lib/vpn_owner.dart'), read('ohos/test/owner/vpn.dart.in'));
     }
   }
-  if (mode === 'tunnel-lab') write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
   write(join(out, 'build/input_controls_test.dart'), read('ohos/test/input_controls_test.dart.in'));
   write(join(out, 'build/selection_test.dart'), read('ohos/test/selection_test.dart.in'));
@@ -588,15 +613,11 @@ function project(out, mode, device) {
     write(join(out, nativeTests, 'editor_test.dart'), read('ohos/test/editor_test.dart.in'));
     write(join(out, nativeTests, 'backup_bytes_test.dart'), read('ohos/test/backup_bytes_test.dart.in'));
     write(join(out, nativeTests, 'input_test.dart'), read('ohos/test/input_test.dart.in'));
-    for (const [dest, source] of Object.entries(ordinarySources)) write(join(out, dest), read(source));
     write(join(out, 'build/qr_test.dart'), read('ohos/test/qr_test.dart.in'));
     write(join(out, 'build/public_links_test.dart'), read('ohos/test/public_links_test.dart.in'));
   }
   for (const name of ['test_app', 'test_profiles']) {
     write(join(out, `build/helpers/${name}.dart`), read(`test/helpers/${name}.dart`));
-  }
-  for (const name of ['ohos_backend', 'ohos_tunnel']) {
-    write(join(out, `lib/core/${name}.dart`), read(`ohos/flutter/${name}.dart`));
   }
   write(join(out, 'cpf_material/lib/material_ui.dart'), "export 'package:flutter/material.dart';\n");
   write(join(out, 'cpf_material/pubspec.yaml'), `name: material_ui
@@ -619,14 +640,18 @@ export function profileLinkSkill() {
 }
 
 export function verifyProjection(out, mode = '') {
-  checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'), mode);
-  checkFrontend(out, !mode);
-  for (const [dest, source] of Object.entries(ordinarySources)) {
-    const path = join(out, dest);
-    if (existsSync(path) !== !mode || (!mode && readFileSync(path, 'utf8') !== read(source))) {
-      throw new Error('Unexpected ordinary app source: ' + dest);
+  checkOwnership(projectionPaths);
+  const { additions, overrides } = prepareSources(mode);
+  for (const file of projectionPaths) {
+    if (!Object.hasOwn(additions, file) && lstatSync(join(out, file), { throwIfNoEntry: false })) {
+      throw new Error('Unexpected projection source: ' + file);
     }
   }
+  for (const [file, content] of Object.entries({ ...additions, ...overrides })) {
+    if (!Object.hasOwn(windowSources, file)) checkAddedSource(out, file, content);
+  }
+  checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'), mode);
+  checkFrontend(out, !mode);
   checkEditor(out, !mode);
 }
 
@@ -634,14 +659,6 @@ async function host(out, target, mode, device) {
   const lab = mode === 'tunnel-lab';
   const vpnOwner = mode === 'vpn-owner';
   const owner = mode === 'owner-lab' || vpnOwner;
-  if (vpnOwner !== existsSync(join(out, 'lib/vpn_owner.dart'))) throw new Error('Mismatched VPN owner projection');
-  if (owner !== existsSync(join(out, 'lib/owner_lab.dart'))) throw new Error('Mismatched owner lab projection');
-  const observation = join(out, 'lib/core/ohos_observation.dart');
-  if (owner !== existsSync(observation) || (owner && readFileSync(observation, 'utf8') !== read('ohos/flutter/ohos_observation.dart'))) {
-    throw new Error('Mismatched observation channel');
-  }
-  if (Boolean(device) !== existsSync(join(out, 'lib/core/system_check.dart'))) throw new Error('Mismatched device VPN projection');
-  if (lab !== existsSync(join(out, 'lib/tunnel_lab.dart'))) throw new Error('Mismatched tunnel lab projection');
   verifyProjection(out, mode);
   const dir = join(out, 'ohos');
   const assets = join(out, 'build/ohos/flutter_assets');
@@ -660,7 +677,7 @@ async function host(out, target, mode, device) {
     `${main}/resources/dark/element/color.json`]) copy(`ohos/${path}`, path);
   const dependencies = { '@ohos/flutter_ohos': 'file:../flutter.har' };
   if (device) {
-    device.deviceHost(copy, (name, content) => write(join(dir, name), content), dependencies);
+    vpnCheck.deviceHost(copy, (name, content) => write(join(dir, name), content), dependencies);
   } else if (owner) {
     const { ownerHost } = await import('../test/owner/project.mjs');
     ownerHost(copy, (name, content) => write(join(dir, name), content), dependencies, vpnOwner);
@@ -712,7 +729,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const [, , step, target, mode = ''] = process.argv;
   if (process.argv.length > 5) throw new Error('Select only one projection mode');
   if (mode === 'vpn-check' && target !== 'arm64') throw new Error('Expected arm64 for the VPN device check');
-  const device = mode === 'vpn-check' ? await import('../test/vpn/project.mjs') : undefined;
+  const device = mode === 'vpn-check';
   if (mode === 'vpn-owner' && target !== 'arm64') throw new Error('Expected arm64 for the VPN owner');
   if (mode && !device && mode !== 'vpn-owner' && (!['owner-lab', 'tunnel-lab'].includes(mode) || target !== 'x64')) {
     throw new Error('Expected x64 for the isolated simulator labs');
@@ -722,7 +739,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   for (const name of ['build', 'ohos-flutter', target]) {
     out = checkPath(join(out, name));
   }
-  if (step === 'project') project(out, mode, device);
+  if (step === 'project') project(out, mode);
   else if (step === 'verify') verifyProjection(out, mode);
   else if (step === 'host') await host(out, target, mode, device);
   else if (step === 'clean') clean(out);
