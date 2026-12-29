@@ -39,6 +39,8 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 
 ## 设备与输入
 
+在编辑器中切换桌面与触控时，仅结束旧模式的指针序列和点击识别；窗口只改变宽度时继续拖选。已有选区、输入法组合文本、草稿和撤销历史由原控制器保留。
+
 [EntryAbility](EntryAbility.ets) 读取 `deviceInfo.deviceType === TYPE_2IN1` 和 `Window.isInFreeWindowMode()`，监听 `freeWindowModeChange`。两者任一为真就启用桌面交互，包括滚动条、文字选择、悬停、拖动及点击区。回前台复查当前窗口，补上后台错过的模式变化；首次取窗或监听失败时在此重试。复查失败不覆盖当前窗口最后一次已知状态，新窗口未知时仅使用电脑标识。系统普通悬浮窗不等同于自由多窗，平板横屏也不是电脑标识。使用系统标题栏，不调用 Windows 窗口插件或 Helper。
 
 [窗口桥](ohos_window.dart)在启动前接收事件，旧引擎清理不会解绑新引擎的窗口、文档和配置链接通道。重新初始化或切换自由多窗后，迟到的初始查询不会覆盖当前模式。Prism 和主题使用同一份模式值。页面选择与排版仍由上游 [布局](../../lib/common/layout.dart)、[视图状态](../../lib/providers/app.dart)和[导航](../../lib/providers/state/navigation.dart)决定，不能把电脑强制锁在宽屏：

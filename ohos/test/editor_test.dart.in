@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:code_forge/code_forge.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:native/native.dart';
@@ -43,6 +44,8 @@ void main() {
       );
     }
   }
+
+  group('editor pointer handoff', _pointerTests);
 }
 
 Future<void> _switchInput(
@@ -94,4 +97,208 @@ Future<void> _switchInput(
   expect(controller.text, '${original}1');
   await tester.pumpWidget(const SizedBox.shrink());
   controller.dispose();
+}
+
+const _firstWord = 'abcdefghijklmnopqrstuvwxyz';
+const _document = '$_firstWord\nsecondline\nthirdline\nanotherword\nmode: rule';
+const _draft = '${_document}1';
+
+typedef _PointerCase =
+    Future<void> Function(
+      WidgetTester tester,
+      CodeForgeController controller,
+      Offset Function(int) row,
+    );
+
+void _pointerTest(
+  String name,
+  _PointerCase exercise, {
+  bool desktop = true,
+  double width = 800,
+  int expectedMenus = 0,
+}) {
+  testWidgets(name, (tester) async {
+    final previous = harmonyDesktop.value;
+    harmonyDesktop.value = desktop;
+    addTearDown(() => harmonyDesktop.value = previous);
+    final controller = CodeForgeController()..text = _document;
+    var menus = 0;
+    try {
+      await pumpEditor(
+        tester,
+        controller,
+        size: Size(width, 500),
+        onContextMenu: (_, _) => menus++,
+      );
+      await focusEditor(tester);
+      controller.selection = TextSelection.collapsed(offset: controller.length);
+      await typeText(tester, controller, '1');
+      final focus = controller.focusNode!;
+      final undo = controller.undoController!;
+      Offset row(int index) =>
+          tester.getTopLeft(find.byType(CodeForge)) +
+          Offset(124, editorTopPadding + (index + 0.5) * editorLineHeight);
+
+      await exercise(tester, controller, row);
+      await tester.pump(kDoubleTapMinTime);
+      expect(menus, expectedMenus);
+      expect(controller.focusNode, same(focus));
+      expect(focus.hasFocus, isTrue);
+      expect(controller.undoController, same(undo));
+      expect(controller.text, _draft);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.ohos));
+}
+
+Future<TestGesture> _mouseDown(WidgetTester tester, Offset point) =>
+    tester.startGesture(point, kind: PointerDeviceKind.mouse);
+
+void _pointerTests() {
+  for (final cancel in [false, true]) {
+    final terminal = cancel ? 'cancel' : 'up';
+    _pointerTest(
+      'late mouse $terminal preserves selection without showing IME',
+      (tester, controller, row) async {
+        final mouse = await _mouseDown(tester, row(0));
+        await mouse.moveTo(row(1));
+        await tester.pump();
+        final selected = controller.selection;
+        expect(selected.isCollapsed, isFalse);
+        expect(controller.connection?.attached, isTrue);
+        final logged = tester.testTextInput.log.length;
+        harmonyDesktop.value = false;
+        await tester.pump();
+        expect(controller.selection, selected);
+        if (cancel) {
+          await mouse.cancel();
+        } else {
+          await mouse.up();
+        }
+        await tester.pump();
+        expect(controller.selection, selected);
+        expect(
+          tester.testTextInput.log.skip(logged).map((call) => call.method),
+          isNot(contains('TextInput.show')),
+        );
+      },
+    );
+  }
+
+  _pointerTest(
+    'old mouse movement and cancellation cannot end a new long press',
+    (tester, controller, row) async {
+      final mouse = await _mouseDown(tester, row(0));
+      await mouse.moveTo(row(1));
+      harmonyDesktop.value = false;
+      await tester.pump();
+      final touch = await tester.startGesture(row(3));
+      await mouse.moveTo(row(0));
+      await mouse.cancel();
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 1));
+      await touch.up();
+      await tester.pump();
+      expect(controller.selection.textInside(controller.text), 'anotherword');
+    },
+    expectedMenus: 1,
+  );
+
+  _pointerTest(
+    'a touch cannot resume after a round trip before the next frame',
+    (tester, controller, row) async {
+      final caret = controller.selection;
+      final touch = await tester.startGesture(row(0));
+      harmonyDesktop.value = true;
+      harmonyDesktop.value = false;
+      await tester.pump(kLongPressTimeout + const Duration(milliseconds: 1));
+      await touch.up();
+      await tester.pump();
+      expect(controller.selection, caret);
+      await tester.tapAt(row(2));
+      await tester.pump(kDoubleTapTimeout);
+      expect(controller.selection.isCollapsed, isTrue);
+      expect(controller.getLineAtOffset(controller.selection.extentOffset), 2);
+    },
+    desktop: false,
+  );
+
+  _pointerTest('late release does not commit a new IME composition', (
+    tester,
+    controller,
+    row,
+  ) async {
+    final mouse = await _mouseDown(tester, row(0));
+    harmonyDesktop.value = false;
+    await tester.pump();
+    final value = controller.currentTextEditingValue;
+    final caret = value.selection.extentOffset;
+    await sendDeltas(tester, [
+      {
+        ...textDelta(value.text, 'ni', caret, caret),
+        'composingBase': caret,
+        'composingExtent': caret + 2,
+      },
+    ]);
+    expect(controller.imeComposition?.displayText, 'ni');
+    final connection = controller.connection!;
+    final version = controller.contentVersion;
+    await mouse.up();
+    await tester.pump();
+    expect(controller.imeComposition?.displayText, 'ni');
+    expect(controller.contentVersion, version);
+    expect(controller.connection, same(connection));
+    expect(connection.attached, isTrue);
+  });
+
+  _pointerTest('taps across modes do not pair into a double tap', (
+    tester,
+    controller,
+    row,
+  ) async {
+    await tester.tapAt(row(0));
+    harmonyDesktop.value = false;
+    await tester.pump(kDoubleTapMinTime * 2);
+    await tester.tapAt(row(0));
+    await tester.pump(kDoubleTapTimeout);
+    expect(controller.selection.isCollapsed, isTrue);
+    harmonyDesktop.value = true;
+    await tester.pump();
+    await tester.tapAt(row(0));
+    await tester.pump(kDoubleTapMinTime * 2);
+    await tester.tapAt(row(0));
+    await tester.pump(kDoubleTapTimeout);
+    expect(controller.selection.textInside(controller.text), _firstWord);
+  });
+
+  _pointerTest(
+    'a drag survives width breakpoints but not a change of input mode',
+    (tester, controller, row) async {
+      final mouse = await _mouseDown(tester, row(0));
+      final base = controller.selection.baseOffset;
+      for (final (width, line) in const [(840.0, 1), (601.0, 2), (600.0, 3)]) {
+        tester.view.physicalSize = Size(width, 500);
+        await tester.pump();
+        await mouse.moveTo(row(line));
+        await tester.pump();
+        final selection = controller.selection;
+        expect(selection.baseOffset, base);
+        expect(controller.getLineAtOffset(selection.extentOffset), line);
+      }
+      final selected = controller.selection;
+      expect(selected.isCollapsed, isFalse);
+      tester.view.physicalSize = const Size(601, 500);
+      harmonyDesktop.value = false;
+      await tester.pump();
+      await mouse.up();
+      await tester.pump();
+      expect(controller.selection, selected);
+      final undo = controller.undoController!;
+      expect(undo.undo(), isTrue);
+      expect(controller.text, _document);
+      expect(undo.redo(), isTrue);
+    },
+    width: 841,
+  );
 }

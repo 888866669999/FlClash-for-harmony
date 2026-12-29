@@ -94,6 +94,14 @@ const editorEdits = {
   ],
   'plugins/code_forge/lib/code_forge/code_area/renderer.dart': [
     ['  final bool isMobile;', '  bool isMobile;'],
+    [`  final _dtap = DoubleTapGestureRecognizer();
+  final _onetap = TapGestureRecognizer();`, `  final _inputPointers = <int>{};
+  var _dtap = DoubleTapGestureRecognizer();
+  var _onetap = TapGestureRecognizer();`],
+    ['    _currentPosition = event.localPosition;', `    if (defaultTargetPlatform == TargetPlatform.ohos && !_acceptPointer(event)) {
+      return;
+    }
+    _currentPosition = event.localPosition;`],
     [`    if (!isMobile) {
       _onetap.onTap = () => controller.suggestionsNotifier.value = null;
     }`, '    _configureTap();'],
@@ -101,9 +109,24 @@ const editorEdits = {
     _onetap.onTap = isMobile ? null : () => controller.suggestionsNotifier.value = null;
   }
 
+  bool _acceptPointer(PointerEvent event) => switch (event) {
+    PointerDownEvent() => _inputPointers.add(event.pointer),
+    PointerMoveEvent() => _inputPointers.contains(event.pointer),
+    PointerUpEvent() || PointerCancelEvent() =>
+      _inputPointers.remove(event.pointer),
+    _ => true,
+  };
+
   void _changeInput(bool mobile) {
+    if (isMobile == mobile) return;
+    _inputPointers.clear();
     _endGesture();
+    _foldTapped = false;
     _gutterSelectionAnchor = null;
+    _onetap.dispose();
+    _dtap.dispose();
+    _onetap = TapGestureRecognizer();
+    _dtap = DoubleTapGestureRecognizer();
     _showBubble = false;
     magnifierNotifier.value = null;
     controller.suggestionsNotifier.value = null;
