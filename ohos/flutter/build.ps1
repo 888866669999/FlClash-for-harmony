@@ -112,10 +112,12 @@ function Test-FlutterHap($path) {
     $zip = [IO.Compression.ZipFile]::OpenRead($path)
     try {
         $manifest = Read-Entry $zip 'module.json'
+        $app = (Get-Content -LiteralPath "$repo/ohos/AppScope/app.json5" -Raw | ConvertFrom-Json).app
         $module = $manifest.module
         $api = (Read-Entry $zip 'pack.info').summary.modules[0].apiVersion
         $ability = $module.abilities[0]
         if ($manifest.app.bundleName -cne $bundle -or $manifest.app.debug -ne $true -or
+            $manifest.app.versionName -cne $app.versionName -or $manifest.app.versionCode -ne $app.versionCode -or
             $manifest.app.compileSdkVersion -ne $sdk.version -or $api.compatible -ne 26 -or $api.target -ne 26 -or
             $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -ne [int]$hasExtension -or
             (($module.requestPermissions.name | Sort-Object) -join ',') -cne $permissions -or

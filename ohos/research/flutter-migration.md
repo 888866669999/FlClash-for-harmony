@@ -25,6 +25,12 @@
 
 第三道关是实际代码。[上游版本门禁](../../test/tool/flutter_pin_test.dart)记录 Dart 3.14.0 编译 `SetupConfigApplier.apply` 时曾触发 `linearscan.cc` 的 AOT 断言，Dart 3.14.2 修复；其他失败还涉及 Android/桌面，不外推到 OHOS。**不能由版本号断言鸿蒙一定崩，也不能拿空项目 Debug 成功消除风险。** 单页若避开该代码，只能证明该单页；全量复用结论必须有可达的真实配置应用路径 Release/AOT 样本。
 
+### 窗口恢复的渲染对照
+
+Windows 上的 2in1 Emulator 26.0.1.200（API 26）最小化后恢复，曾出现可点击但全黑的内容区或局部黑块；另有三次宿主 `Emulator.exe` 异常退出，Windows 事件 1000 记录 `0xc0000374`，模拟器日志有 `makecurrent` 失败和 `busy_contexts`。这些是定位线索，不足以把责任归到 Flutter、显卡或模拟器某一方。
+
+启动时传入 `enable-software-rendering` 仍观察到 `OhosSurfaceGLSkia`。固定版本的 [ohos_main.cpp](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9/engine/src/flutter/shell/platform/ohos/ohos_main.cpp#L150-L161) 先选软件渲染，再由另一个分支写回 Vulkan 或 GLES，不能把这次试验算作软件渲染通过。仅在临时构建副本换 `XComponentType.TEXTURE`，前三次恢复正常，第四次宿主仍退出；保留默认 `FlutterPage`，不在恢复时强制缩放。下一轮应在真机和新版模拟器分别核对首帧、稳定帧和点击反馈，不用单次前后台正常替代连续恢复验收。
+
 ## 2. 当前工程的迁移面积
 
 用根 `pubspec.lock` 与解析后的 `.dart_tool/package_config.json` 定位实际包，逐个读取 `pubspec.yaml` 的 `flutter.plugin.platforms` 和 `hook/build.dart`，不只查插件市场名称。这是本机已解析依赖的静态快照，**不是兼容率测试**。
@@ -47,7 +53,7 @@
 | `shared_preferences 2.5.6` | [社区主包 2.5.5](https://gitcode.com/CPF-Flutter/flutter_packages/blob/da84860027e1ebfff08798b8ee1d9f2cc29a6fca/packages/shared_preferences/shared_preferences/pubspec.yaml) 低于根下限，指向 `shared_preferences_ohos` 的浮动 `oh-3.44.9-release` | 共享客户端沿用上游原子文件偏好存储；跨进程只有服务写运行状态。核对类型、原子性、首次升级和默认值。 |
 | `package_info_plus 10.2.2` | 已锁包没有 OHOS 注册；未证明同版本替代可用 | 由宿主读取自身 bundle 版本、构建号；和 `prepare.mjs` 的版本/声明版本分开核对。 |
 | `file_picker 13.5.0` | 社区有 [file_selector_ohos](https://gitcode.com/CPF-Flutter/flutter_packages/tree/da84860027e1ebfff08798b8ee1d9f2cc29a6fca/packages/file_selector/file_selector_ohos)，**不是** `file_picker` 的等价联邦实现 | 用户主动调用系统文件选择器，处理取消、URI 权限、流式限长与导入私有副本。无需广泛文件权限。 |
-| `url_launcher 6.3.3` | [社区主包 6.3.2](https://gitcode.com/CPF-Flutter/flutter_packages/blob/da84860027e1ebfff08798b8ee1d9f2cc29a6fca/packages/url_launcher/url_launcher/pubspec.yaml) 低于根下限；有 OHOS 实现 | 公共帮助链接只由 UI 使用受限 Intent/Want；无处理器可回退。禁止把私密订阅交外部浏览器。 |
+| `url_launcher 6.3.3` | [社区主包 6.3.2](https://gitcode.com/CPF-Flutter/flutter_packages/blob/da84860027e1ebfff08798b8ee1d9f2cc29a6fca/packages/url_launcher/url_launcher/pubspec.yaml) 低于根下限；有 OHOS 实现 | 普通包沿用锁内 `url_launcher_platform_interface 2.3.2`，注册[平台实现](../flutter/ohos_public_links.dart.in)，经 [openLink](../flutter/PublicLinks.ets) 只交接公开项目和发布页。无处理器可在二次确认后复制，不外发订阅。见[验收记录](../flutter/README.md#关于与版本检查)。 |
 | `dynamic_color 2.1.0` | [实际为仓内 path 包](../../plugins/dynamic_color/pubspec.yaml)，不能只查 pub.dev | 先固定设计色与明暗主题，后验证系统取色、对比度和自定义主题。无动态色不阻塞网络。 |
 | `image_picker 1.2.4` | [社区主包 1.2.3](https://gitcode.com/CPF-Flutter/flutter_packages/blob/da84860027e1ebfff08798b8ee1d9f2cc29a6fca/packages/image_picker/image_picker/pubspec.yaml) 低于根下限，引用 `oh-3.44.9-dev` | 后置。UI 进程调系统照片选择能力，仅处理用户选择的内容，验证取消、临时 URI 和权限。 |
 | `mobile_scanner 7.5.0` | 已锁包无 OHOS 注册；camera 插件不等于整套扫码实现 | 普通包在 UI 进程接 [ScanKit 和系统选图](../flutter/ProfileQr.ets)，无 ScanKit 的电脑通过本地选图与 zxing2 离线解码。复用上游链接解析，系统扫码页及相册仍待真机验证；扩展不加载相机模块。 |

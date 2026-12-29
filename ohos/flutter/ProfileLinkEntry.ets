@@ -2,6 +2,7 @@ import { AbilityConstant, Want } from '@kit.AbilityKit';
 import { EventChannel, FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
 import { NetworkEvents } from './NetworkEvents';
 import { ProfileQr } from './ProfileQr';
+import { PublicLinks } from './PublicLinks';
 import SharedEntry from './SharedEntry';
 
 class ProfileLinks implements MethodCallHandler {
@@ -69,6 +70,7 @@ export default class EntryAbility extends SharedEntry {
   private engine?: FlutterEngine;
   private network?: NetworkEvents;
   private qr?: MethodChannel;
+  private launcher?: MethodChannel;
   private readonly links: ProfileLinks = new ProfileLinks();
 
   onCreate(want: Want, launch: AbilityConstant.LaunchParam): void {
@@ -91,6 +93,8 @@ export default class EntryAbility extends SharedEntry {
     new EventChannel(messenger, 'org.flclash.harmony/network').setStreamHandler(this.network);
     this.qr = new MethodChannel(messenger, 'org.flclash.harmony/profile-qr');
     this.qr.setMethodCallHandler(new ProfileQr(this.context));
+    this.launcher = new MethodChannel(messenger, 'plugins.flutter.io/url_launcher');
+    this.launcher.setMethodCallHandler(new PublicLinks(this.context));
   }
 
   onForeground(): void {
@@ -105,6 +109,8 @@ export default class EntryAbility extends SharedEntry {
     this.engine.getDartExecutor().getBinaryMessenger().setMessageHandler('org.flclash.harmony/network', null);
     this.qr?.setMethodCallHandler(null);
     this.qr = undefined;
+    this.launcher?.setMethodCallHandler(null);
+    this.launcher = undefined;
     this.links.detach(this.engine);
     this.engine = undefined;
   }

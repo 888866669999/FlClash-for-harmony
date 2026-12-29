@@ -1,0 +1,303 @@
+import 'dart:ffi' show Abi;
+
+import 'package:dio/dio.dart';
+import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/common/ohos_public_links.dart';
+import 'package:fl_clash/common/release_asset.dart';
+import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/providers/action.dart';
+import 'package:fl_clash/providers/app.dart';
+import 'package:fl_clash/providers/config.dart';
+import 'package:fl_clash/state.dart';
+import 'package:fl_clash/views/about.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+import 'helpers/test_app.dart';
+
+const _project = 'https://github.com/concord-net/FlClash';
+const _channel = MethodChannel('plugins.flutter.io/url_launcher');
+
+Future<ProviderContainer> _about(WidgetTester tester) async {
+  const size = Size(1200, 1400);
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  final container = ProviderContainer();
+  addTearDown(container.dispose);
+  globalState.container = container;
+  container.read(viewSizeProvider.notifier).update((_) => size);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: const TestApp(child: AboutView()),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return container;
+}
+
+Future<void> _tap(WidgetTester tester, String label) async {
+  await tester.tap(find.text(label));
+  await tester.pumpAndSettle();
+}
+
+List<Uri> _releases(String tag) {
+  final requests = <Uri>[];
+  final feed = InterceptorsWrapper(
+    onRequest: (options, handler) {
+      requests.add(options.uri);
+      final release = <String, dynamic>{
+        'tag_name': tag,
+        'draft': false,
+        'assets': [
+          {'name': updateChecksumsName(tag)},
+        ],
+      };
+      handler.resolve(
+        Response<dynamic>(
+          requestOptions: options,
+          data: options.uri.path.endsWith('/latest') ? release : [release],
+          statusCode: 200,
+        ),
+      );
+    },
+  );
+  request.dio.interceptors.add(feed);
+  addTearDown(() => request.dio.interceptors.remove(feed));
+  return requests;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final ohos = TargetPlatformVariant.only(TargetPlatform.ohos);
+  final calls = <MethodCall>[];
+  setUpAll(() {
+    globalState.packageInfo = PackageInfo(
+      appName: 'FlClash',
+      packageName: 'test',
+      version: '1.2.3',
+      buildNumber: '1',
+    );
+  });
+  setUp(() {
+    final previous = UrlLauncherPlatform.instance;
+    registerHarmonyPublicLinks();
+    addTearDown(() => UrlLauncherPlatform.instance = previous);
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    messenger.setMockMethodCallHandler(paths, (call) async => 'build');
+    addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+    calls.clear();
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      calls.add(call);
+      return true;
+    });
+  });
+  tearDown(() => messenger.setMockMethodCallHandler(_channel, null));
+
+  testWidgets('About keeps the upstream prompt and only hands off after Go', (
+    tester,
+  ) async {
+    await _about(tester);
+    final l = currentAppLocalizations;
+    for (final url in const [
+      _project,
+      'https://github.com/concord-net/concord',
+      'https://github.com/chen08209/prism_ui',
+      'https://t.me/FlClash',
+    ]) {
+      final label = url.substring('https://'.length);
+      await _tap(tester, label);
+      expect(find.text(l.externalLink), findsOneWidget);
+      expect(find.text(url), findsOneWidget);
+      await _tap(tester, l.cancel);
+      expect(calls, isEmpty);
+      await _tap(tester, label);
+      await _tap(tester, l.go);
+      final call = calls.single;
+      expect(call.method, 'launch');
+      expect(call.arguments['url'], url);
+      expect(call.arguments['useWebView'], isFalse);
+      expect(call.arguments['headers'], isEmpty);
+      calls.clear();
+    }
+  }, variant: ohos);
+
+  testWidgets(
+    'manual update opens only the confirmed tag, never an installer',
+    (tester) async {
+      for (final abi in [Abi.ohosArm64, Abi.ohosX64]) {
+        expect(selfUpdateAssetFor(abi, replaceable: true), isNull);
+      }
+      expect(selfUpdateAsset, isNull);
+      const tag = 'v1.2.4-pre.1+2';
+      final requests = _releases(tag);
+      final container = await _about(tester);
+      container
+          .read(appSettingProvider.notifier)
+          .update(
+            (s) => s.copyWith(
+              autoCheckUpdate: false,
+              updateChannel: UpdateChannel.pre,
+            ),
+          );
+      await tester.pumpAndSettle();
+      final l = currentAppLocalizations;
+      await _tap(tester, l.checkUpdate);
+      await _tap(tester, l.cancel);
+      expect(calls, isEmpty);
+      await _tap(tester, l.checkUpdate);
+      await _tap(tester, l.goDownload);
+      expect(calls.single.arguments['url'], '$_project/releases/tag/$tag');
+      expect(requests, hasLength(2));
+      expect(
+        requests.map((uri) => uri.path),
+        everyElement('/repos/concord-net/FlClash/releases'),
+      );
+      expect(container.read(appSettingProvider).autoCheckUpdate, isFalse);
+    },
+    variant: ohos,
+  );
+
+  testWidgets(
+    'automatic checks respect the switch, coalesce and never open unprompted',
+    (tester) async {
+      final requests = _releases('v1.3.0');
+      final container = await _about(tester);
+      final update = container.read(updateActionProvider.notifier);
+      final l = currentAppLocalizations;
+      await _tap(tester, l.autoCheckUpdate);
+      await update.checkUpdate();
+      expect(requests, isEmpty);
+      await _tap(tester, l.autoCheckUpdate);
+      final pending = update.checkUpdate();
+      await update.checkUpdate();
+      await tester.pumpAndSettle();
+      expect(
+        requests.single.toString(),
+        'https://api.github.com/repos/concord-net/FlClash/releases/latest',
+      );
+      expect(find.text(l.goDownload), findsOneWidget);
+      await _tap(tester, l.noLongerRemind);
+      await pending;
+      expect(container.read(appSettingProvider).autoCheckUpdate, isFalse);
+      await update.checkUpdate();
+      expect(requests, hasLength(1));
+      expect(calls, isEmpty);
+    },
+    variant: ohos,
+  );
+
+  testWidgets('only external launches without private headers reach the host', (
+    tester,
+  ) async {
+    await _about(tester);
+    final uri = Uri.parse(_project);
+    expect(await supportsLaunchMode(LaunchMode.externalApplication), isTrue);
+    expect(await supportsLaunchMode(LaunchMode.inAppWebView), isFalse);
+    expect(await supportsCloseForLaunchMode(LaunchMode.inAppWebView), isFalse);
+    expect(await launchUrl(uri, mode: LaunchMode.inAppWebView), isFalse);
+    expect(
+      await launchUrl(
+        uri,
+        webViewConfiguration: const WebViewConfiguration(
+          headers: {'custom': 'test'},
+        ),
+      ),
+      isFalse,
+    );
+    expect(calls, isEmpty);
+    await tester.pumpAndSettle();
+  }, variant: ohos);
+
+  testWidgets(
+    'a rejected link shows a generic message without offering a copy',
+    (tester) async {
+      await _about(tester);
+      final l = currentAppLocalizations;
+      messenger.setMockMethodCallHandler(_channel, (call) async => false);
+      await _tap(tester, 't.me/FlClash');
+      await _tap(tester, l.go);
+      expect(
+        find.text(l.failedItem(l.externalLink, l.serviceUnavailable)),
+        findsOneWidget,
+      );
+      expect(find.text(l.copyLink), findsNothing);
+      expect(find.text('https://t.me/FlClash'), findsNothing);
+      messenger.setMockMethodCallHandler(
+        _channel,
+        (call) async => throw MissingPluginException(),
+      );
+      expect(await openReleasePage('v1.3.0'), isFalse);
+      await tester.pumpAndSettle();
+    },
+    variant: ohos,
+  );
+
+  testWidgets('a missing handler offers a copy, never writes on cancel', (
+    tester,
+  ) async {
+    await _about(tester);
+    final l = currentAppLocalizations;
+    final writes = <String>[];
+    messenger.setMockMethodCallHandler(
+      _channel,
+      (call) async => throw PlatformException(code: 'no_handler'),
+    );
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        writes.add(call.arguments['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    for (final action in [l.cancel, l.copyLink]) {
+      await _tap(tester, 'github.com/concord-net/FlClash');
+      await _tap(tester, l.go);
+      expect(find.text(l.copyLink), findsOneWidget);
+      expect(writes, isEmpty);
+      await _tap(tester, action);
+    }
+    expect(writes, [_project]);
+  }, variant: ohos);
+
+  for (final detached in [true, false]) {
+    testWidgets(
+      'clipboard failure is visible without an uncaught error (detached: $detached)',
+      (tester) async {
+        await _about(tester);
+        final l = currentAppLocalizations;
+        messenger.setMockMethodCallHandler(
+          _channel,
+          (call) async => throw PlatformException(code: 'no_handler'),
+        );
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method != 'Clipboard.setData') return null;
+          if (detached) throw MissingPluginException();
+          throw PlatformException(code: 'denied');
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+        await _tap(tester, 't.me/FlClash');
+        await _tap(tester, l.go);
+        await _tap(tester, l.copyLink);
+        expect(find.text(l.clipboardWriteFailed), findsOneWidget);
+        expect(find.text(l.copySuccess), findsNothing);
+      },
+      variant: ohos,
+    );
+  }
+}

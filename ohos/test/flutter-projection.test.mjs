@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { adapt, checkFrontend, checkInputs, checkResolution, edits, profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
+import { adapt, checkBundleVersion, checkFrontend, checkInputs, checkResolution, edits, profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const memoryCard = 'lib/views/dashboard/widgets/memory_info.dart';
@@ -44,6 +44,7 @@ test('the lab skips both boot and recurring resource updates', () => {
   const boot = adapt('lib/bootstrap.dart', source('lib/bootstrap.dart'));
   assert.match(app, /if \(!system\.isOhos\) \{\s*_autoUpdateProfilesTask\(\);\s*_initLink\(\);\s*\}/);
   assert.match(boot, /if \(!system\.isOhos && !_bootDecision.isDegraded\) \{\s*unawaited\(.*\.autoUpdate\(\)/);
+  assert.doesNotMatch(boot, /\.checkUpdate\(\)/);
 });
 
 test('link schemes, channel, parser and confirmation stay aligned with the upstream client', () => {
@@ -74,8 +75,8 @@ test('only ordinary projections wire platform events and restore guarded updates
   assert.match(app, /reportNetworkChange,\s*args: \[state.uplink\],\s*duration: const Duration\(milliseconds: 200\)/);
   assert.doesNotMatch(adapt('lib/application.dart', source('lib/application.dart')), /harmonyNetworkChanges/);
   const boot = project('lib/bootstrap.dart');
-  assert.match(boot, /if \(!_bootDecision.isDegraded\) \{\s*unawaited\(.*\.autoUpdate\(\)/);
-  assert.match(boot, /if \(!system.isOhos\) unawaited\(.*checkUpdate\(\)/);
+  assert.match(boot, /if \(!await _handlerDisclaimer\(\)\) \{\s*return;\s*\}[^]*initProvider.notifier\).value = true;[^]*if \(!_bootDecision.isDegraded\) \{\s*unawaited\(.*\.autoUpdate\(\)\);\s*unawaited\(.*\.checkUpdate\(\)\);/);
+  assert.equal(boot.match(/\.checkUpdate\(\)/g).length, 1);
   assert.equal(project(addProfile), source(addProfile).replace('if (system.isDesktop)', 'if (system.isDesktop || system.isOhos)'));
   assert.equal(adapt(addProfile, source(addProfile)), source(addProfile));
   assert.match(project('lib/common/picker.dart'), /if \(system.isOhos\) return pickHarmonyProfileQr\(\);/);
@@ -90,6 +91,26 @@ test('only the ordinary controller installs a resource host, never a VPN or tunn
   const lab = adapt(path, source(path));
   assert.doesNotMatch(lab, /resourceHost|installResourceHost|ohos_resource_host/);
   assert.match(lab, /system\.isOhos \? HarmonyBackend\(\)/);
+});
+
+test('only the ordinary app registers the platform launcher without changing confirmation or update logic', () => {
+  const main = source('lib/main.dart');
+  assert.doesNotMatch(adapt('lib/main.dart', main), /registerHarmonyPublicLinks|ohos_public_links/);
+  assert.match(adapt('lib/main.dart', main, { ordinary: true }),
+    /if \(system\.isOhos\) \{\s*registerHarmonyPicker\(\);\s*registerHarmonyPublicLinks\(\);\s*\}/);
+  for (const path of ['lib/common/dialog.dart', 'lib/common/app_update.dart', 'lib/providers/actions/update.dart']) {
+    assert.equal(adapt(path, source(path), { ordinary: true }), source(path));
+  }
+});
+
+test('the About version and build number must track the upstream pubspec', () => {
+  const { app } = JSON.parse(source('ohos/AppScope/app.json5'));
+  const spec = source('pubspec.yaml');
+  checkBundleVersion(app, spec);
+  for (const version of [{ versionName: '0.0.0' }, { versionCode: app.versionCode + 1 }]) {
+    assert.throws(() => checkBundleVersion({ ...app, ...version }, spec), /pubspec.yaml/);
+  }
+  assert.throws(() => checkBundleVersion(app, ''), /pubspec.yaml/);
 });
 
 test('changed or duplicate upstream anchors stop the projection with the file name', () => {
@@ -113,7 +134,8 @@ function projectedLocks() {
       relative: true
     source: path
     version: "1.12.0+cpf"`);
-  const ordinary = projected.replace(/^sdks:$/m, `  zxing2:
+  const ordinary = projected.replace('url_launcher_platform_interface:\n    dependency: transitive',
+    'url_launcher_platform_interface:\n    dependency: "direct main"').replace(/^sdks:$/m, `  zxing2:
     dependency: "direct main"
     description:
       name: zxing2
@@ -126,7 +148,7 @@ sdks:`);
   return { lock, ordinary, projected, vpnOwner };
 }
 
-test('CPF allows only its Material export, unused Cupertino removal and exact ordinary QR decoder', () => {
+test('CPF limits ordinary app dependency changes to the locked launcher interface and QR decoder', () => {
   const { lock, ordinary, projected, vpnOwner } = projectedLocks();
   checkResolution(ordinary.replaceAll('\n', '\r\n'));
   for (const mode of ['tunnel-lab', 'owner-lab', 'vpn-check']) {
@@ -134,7 +156,10 @@ test('CPF allows only its Material export, unused Cupertino removal and exact or
     assert.throws(() => checkResolution(ordinary, mode), /dependency change/);
   }
   assert.match(adapt('pubspec.yaml', source('pubspec.yaml'), { ordinary: true }), /^  zxing2: 0\.2\.4$/m);
-  assert.doesNotMatch(adapt('pubspec.yaml', source('pubspec.yaml')), /zxing2/);
+  assert.match(adapt('pubspec.yaml', source('pubspec.yaml'), { ordinary: true }), /^  url_launcher_platform_interface: 2\.3\.2$/m);
+  assert.doesNotMatch(adapt('pubspec.yaml', source('pubspec.yaml')), /zxing2|url_launcher_platform_interface/);
+  assert.throws(() => checkResolution(ordinary.replace('552f8a1e', '00000000')), /dependency change/);
+  assert.throws(() => checkResolution(ordinary.replace(/(url_launcher_platform_interface:\n    dependency: )"direct main"/, '$1transitive')), /dependency change/);
   assert.throws(() => checkResolution(projected), /dependency change/);
   assert.throws(() => checkResolution(ordinary.replace('2677c49', '0000000')), /dependency change/);
   checkResolution(vpnOwner, 'vpn-owner');
@@ -164,6 +189,7 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
     ['lib/core/ohos_resource_host.dart', 'ohos/flutter/ohos_resource_host.dart'],
     ['lib/common/ohos_network.dart', 'ohos/flutter/ohos_network.dart'],
     ['lib/common/ohos_profile_qr.dart', 'ohos/flutter/ohos_profile_qr.dart.in'],
+    ['lib/common/ohos_public_links.dart', 'ohos/flutter/ohos_public_links.dart.in'],
   ];
   mkdirSync(join(dir, 'lib/core'));
   writeFileSync(join(dir, memoryCard), adapt(memoryCard, source(memoryCard)));

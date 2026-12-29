@@ -1,0 +1,70 @@
+import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/common/dialog.dart';
+import 'package:fl_clash/ui/ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:url_launcher_platform_interface/method_channel_url_launcher.dart';
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+void registerHarmonyPublicLinks() {
+  UrlLauncherPlatform.instance = _HarmonyPublicLinks();
+}
+
+final class _HarmonyPublicLinks extends MethodChannelUrlLauncher {
+  static const _external = LaunchOptions(
+    mode: PreferredLaunchMode.externalApplication,
+  );
+
+  @override
+  Future<bool> supportsMode(PreferredLaunchMode mode) async =>
+      mode == PreferredLaunchMode.platformDefault || mode == _external.mode;
+
+  @override
+  Future<bool> supportsCloseForMode(PreferredLaunchMode mode) async => false;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    final l = currentAppLocalizations;
+    final unavailable = l.failedItem(l.externalLink, l.serviceUnavailable);
+    try {
+      if (options.webViewConfiguration.headers.isEmpty &&
+          await supportsMode(options.mode) &&
+          await super.launchUrl(url, _external)) {
+        return true;
+      }
+    } on PlatformException catch (error) {
+      if (error.code == 'no_handler' &&
+          rootNavigatorKey.currentContext != null) {
+        await _offerCopy(url, unavailable);
+        return false;
+      }
+    } on MissingPluginException {
+      // The engine can detach while the upstream prompt is visible.
+    }
+    dialogs.showBanner(unavailable, level: BannerLevel.error);
+    return false;
+  }
+
+  Future<void> _offerCopy(String url, String title) async {
+    final l = currentAppLocalizations;
+    final copy = await dialogs.showMessage(
+      title: title,
+      message: TextSpan(text: url),
+      confirmText: l.copyLink,
+    );
+    if (copy != true) return;
+    // Clipboard.setData uses OptionalMethodChannel, which reports a detached host as success.
+    const platform = SystemChannels.platform;
+    final clipboard = MethodChannel(platform.name, platform.codec);
+    try {
+      await clipboard.invokeMethod<void>('Clipboard.setData', {'text': url});
+    } catch (error) {
+      if (error is! PlatformException && error is! MissingPluginException) {
+        rethrow;
+      }
+      dialogs.showBanner(l.clipboardWriteFailed, level: BannerLevel.error);
+      return;
+    }
+    dialogs.showBanner(l.copySuccess);
+  }
+}

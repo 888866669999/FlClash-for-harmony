@@ -29,7 +29,7 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 | x86_64 模拟器 | `build/ohos-flutter/x64/FlClash-Flutter-x86_64-unsigned.hap` |
 | ARM64，安装前须另签名 | `build/ohos-flutter/arm64/FlClash-Flutter-arm64-v8a-unsigned.hap` |
 
-[脚本](build.ps1)调用 `flutter assemble`（`lib/main.dart`、`DEVELOPER=true`、Debug），安装同架构的本地 HAR，执行 Hvigor、ArkTS 检查和解包验收。只有包名、权限、设备、窗口、资源、原生资产和三份 ELF 均通过才替换同架构旧 HAP。默认清理本次构建副本，保留成品和校验过的 SQLite 压缩包。该目录仅作构建用途，不放手写文件。
+[脚本](build.ps1)调用 `flutter assemble`（`lib/main.dart`、`DEVELOPER=true`、Debug），安装同架构的本地 HAR，执行 Hvigor、ArkTS 检查和解包验收。只有包名、版本、权限、设备、窗口、资源、原生资产和三份 ELF 均通过才替换同架构旧 HAP。版本名与构建号须在根 `pubspec.yaml`、`AppScope/app.json5` 和最终 HAP 中一致。默认清理本次构建副本，保留成品和校验过的 SQLite 压缩包。该目录仅作构建用途，不放手写文件。
 
 ## 设备与输入
 
@@ -61,7 +61,7 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 - [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
 - [后端](ohos_backend.dart)通过 `concord_start`、`FfiFrameChannel`、`CoreClient` 与 `RpcCoreApi` 接入真实核心，校验协议 1、OHOS、非特权身份与会话代次。重连只重建会话。UI 与核心同进程，内存卡只计一次进程 RSS。
 - 普通包和 `-VpnOwnerCheck` 仅声明 `INTERNET` 与 `GET_NETWORK_INFO`：前者由 UI 进程观察默认网络，后者由扩展监听。两个模拟器实验包及 `-VpnCheck` 只声明 `INTERNET`。API 26 真机使用普通调试 Profile 安装含 `READ_PASTEBOARD` 的验收包时曾返回 `9568289`。保留系统文件选择入口；键盘输入不等于应用获准读取其他应用的剪贴板，跨应用粘贴导入仍待验证。
-- 普通包沿用上游启动时的资源检查。声明流程通过并完成初始化后，应用每 20 分钟按上游设置检查到期资源，已启用自动更新的订阅可能访问网络。没有后台准时执行保证，Android 专用的崩溃降级机制也未移植。实验及验收包不挂载这两个更新入口。应用自身更新与 VPN 自启仍关闭；VPN 按钮报告启动失败，不伪造已连接。用合成配置验证，不要导入个人订阅。
+- 普通包沿用上游启动时的资源检查。声明流程通过并完成初始化后，应用每 20 分钟按上游设置检查到期资源，已启用自动更新的订阅可能访问网络。没有后台准时执行保证，Android 专用的崩溃降级机制也未移植。实验及验收包不挂载这两个更新入口。VPN 自启仍关闭；VPN 按钮报告启动失败，不伪造已连接。用合成配置验证，不要导入个人订阅。
 - 保留上游 `CoreBackend` 与 FFI，只在鸿蒙后端协调启动、停止和重连。系统 VPN 必须由 `VpnExtensionAbility` 管理。核心放在哪个进程仍取决于真机验证，**同一产品不能同时运行两个 Concord**。见[进程边界](../research/flutter-migration.md#单核心与跨进程边界)。
 
 ## 网络与二维码导入
@@ -75,6 +75,14 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 
 1. **上游配置下载**：用定向端口转发连接主机回环 HTTP 服务。选取含 `flclash://install-config` 的二维码，导入后显示已用 1 MB；长按同步时服务返回 503，界面提示错误且保留 1 MB；再次同步后显示 3 MB。共三次请求，原配置始终选中。此路径由 [Dio](../../lib/models/profile.dart) 下载，不验证核心套接字。
 2. **Concord 规则集**：独立测试入口连接模拟器内的回环 HTTP 服务。不注册宿主时应用配置后检查远程规则集失败，服务端零请求；注册资源宿主后仍拒绝开启隧道，应用配置并检查规则集可读到 YAML 域名规则，首次请求一次，重建会话再应用后累计两次，缓存读取未额外请求。
+
+## 关于与版本检查
+
+普通包复用[关于页](../../lib/views/about.dart)和[更新动作](../../lib/providers/actions/update.dart)。自动检查沿用上游开关（默认开启），在通过声明、完成初始化且未进入降级模式后按所选渠道查询上游 GitHub 发布信息。关闭后仍能手动检查。实验和验收包不执行启动检查。**这里查的是上游版本，不代表该版本已有鸿蒙安装包。** 两种 OHOS 架构都没有自安装器，不自动下载、替换 HAP 或启动浏览器。
+
+点「前往」或「前往下载」后，[平台插件](ohos_public_links.dart.in)通过 [Stage 宿主](PublicLinks.ets)调用 `UIAbilityContext.openLink`。只允许上游「项目、内核、UI、Telegram」四个固定地址及该项目正式版和 `-pre.N`（含 `+M` 重构建）的发布页。带参数、片段、私密订阅或其他目标不交给系统。只有系统报告无匹配应用时才可二次确认复制，取消不写剪贴板。拒绝、通道失联和复制失败使用上游本地化提示，不回显系统错误。此通道与下面接收入站配置的通道独立。
+
+API 26 电脑模拟器验证了四个外链的原版确认框、取消和项目链接交接：系统浏览器取得焦点，回到同一进程后仍是原「关于」页。未据此判定远端网页加载成功。关闭自动检查后，覆盖安装并重启，开关仍为关；v0.9.7 下手动查询正式版、预览版均收到「当前应用已经是最新版了」。另在 [CPF 测试](../test/public_links_test.dart.in)用合成新版数据检查两种渠道、开关、重复请求、取消和确认，用通道替身覆盖无处理器和剪贴板失联。
 
 ## 外部配置链接
 
@@ -179,14 +187,14 @@ flutter test test/common/link_test.dart ohos/test/ohos_network_test.dart ohos/te
 ./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
 Push-Location build/ohos-flutter/x64
 try {
-    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart build/qr_test.dart test/common/link_test.dart
-    & $cpf --no-version-check test --no-pub build/desktop_test.dart build/qr_test.dart test/common/link_test.dart
+    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart build/qr_test.dart build/public_links_test.dart test/common/link_test.dart
+    & $cpf --no-version-check test --no-pub build/desktop_test.dart build/qr_test.dart build/public_links_test.dart test/common/link_test.dart
 } finally {
     Pop-Location
     & $node ohos/flutter/project.mjs clean x64
 }
 ```
 
-[project.mjs](project.mjs) 拷贝当前工作树的源码、资源和插件，不修改根仓库和子模块。按上游源码匹配次数应用平台补丁；缺少或重复锚点时停止。CPF 临时用 SDK Material 导出替代 `material_ui 1.12.0`，去掉其不再使用的 `cupertino_ui 1.1.7`。仅扩展持核测试入口直接导入 `material_ui`，该投影还校验其依赖类型为直接依赖。普通包单独加入 [zxing2 0.2.4](https://pub.dev/packages/zxing2)（BSD-3-Clause），版本与归档 SHA-256 在投影脚本中固定，构建前后核对整份锁文件。其余锁文件变化一律拒绝。投影关闭桌面 `native` 与 `setup` 构建项，单独校验 SQLite 映射。
+[project.mjs](project.mjs) 拷贝当前工作树的源码、资源和插件，不修改根仓库和子模块。按上游源码匹配次数应用平台补丁；缺少或重复锚点时停止。CPF 临时用 SDK Material 导出替代 `material_ui 1.12.0`，去掉其不再使用的 `cupertino_ui 1.1.7`。仅扩展持核测试入口直接导入 `material_ui`，该投影还校验其依赖类型为直接依赖。普通包将既有的 `url_launcher_platform_interface 2.3.2` 改列为直接依赖，不换版本或来源；单独加入 [zxing2 0.2.4](https://pub.dev/packages/zxing2)（BSD-3-Clause），版本与归档 SHA-256 在投影脚本中固定，构建前后核对整份锁文件。其余锁文件变化一律拒绝。投影关闭桌面 `native` 与 `setup` 构建项，单独校验 SQLite 映射。
 
 界面检查对比五个 UI 目录和三份响应式源文件；普通包本基线 257 份中 255 份逐字节一致，两个例外仅为内存卡同进程条件和添加配置菜单的二维码分流条件。实验投影不改二维码条件。更新上游时只维护确实需要的平台差异，不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
