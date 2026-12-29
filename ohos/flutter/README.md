@@ -66,6 +66,12 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 - **API 26 电脑模拟器**：使用 48 个合成节点，打开运行时配置搜索 `name`，从 1/53 跳到 2/53。编辑本地配置、逐层保存，覆盖安装后注释仍在。验证自动闭合、撤销与重做，错误 YAML 被拦截，放弃修改后原配置未被覆盖。删去测试注释后折叠节点保存，重开仍能折叠和展开。
 - **[CPF 主机测试](../test/editor_test.dart.in)**：320、800、1440 三种逻辑宽度分别从触控、桌面开始，来回切换，检查长按、补全、选区、焦点、草稿及撤销重做。另测 4 万行中英混排及 Emoji 的分段上传、GBK 和截断输入。这里使用 Windows 主机库，不代表平板真机的自由多窗、输入法或性能验收。
 
+### 系统字体
+
+普通包在[原版字体入口](../../plugins/native/rust/src/fonts/mod.rs)接入[鸿蒙字体读取](ohos_fonts.rs)。通过 NDK `native_drawing/drawing_font_mgr.h` 的 `OH_Drawing_FontMgr` 接口（API 12 起）枚举系统字体族，逐个复制有效的 UTF-8 名称并释放名称和管理器。跳过缺字占位族 `notdef`。排序、去重和隐藏项过滤沿用上游 `sort_families`，读取失败仍由[上游加载器](../../lib/common/system_fonts.dart)返回空列表。没有内置字体清单，也不读取系统字体文件。
+
+API 26 电脑模拟器：进入「工具 → 主题 → 字体」，[原版选择器](../../lib/views/font_family.dart)能预览不同字形，搜索 `CoND` 只匹配 `HarmonyOS-Sans-Condensed`。选中后退出应用，覆盖安装新包并冷启动，主题预览和勾选保留。搜索 `notdef` 无结果，清空搜索后选择「默认」，主题页和勾选均恢复。这台模拟器显示 9 个已安装字体族，不含「默认」；数量随系统变化，不能用固定数量验收真机。
+
 ## 开发包的边界
 
 - [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
@@ -193,6 +199,7 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 flutter pub get
 flutter analyze --no-fatal-infos
 flutter test test/plugins/code_forge test/pages/editor_test.dart test/pages/editor_load_test.dart test/pages/editor_keyboard_test.dart
+flutter test test/common/system_fonts_test.dart test/views/theme_test.dart
 flutter test test/common/link_test.dart ohos/test/ohos_network_test.dart ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
 & $node --test --test-concurrency=3 ohos/test/*.test.mjs
 ./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
@@ -200,7 +207,7 @@ $previousNative = $env:FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR
 $env:FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR = (Resolve-Path build/native_assets/windows).Path
 Push-Location build/ohos-flutter/x64
 try {
-    $tests = @('test/ohos_editor', 'build/desktop_test.dart', 'build/qr_test.dart', 'build/public_links_test.dart', 'test/common/link_test.dart')
+    $tests = @('test/ohos_native', 'build/desktop_test.dart', 'build/qr_test.dart', 'build/public_links_test.dart', 'test/common/link_test.dart')
     & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib plugins/code_forge/lib @tests
     & $cpf --no-version-check test --no-pub --concurrency=3 @tests
 } finally {

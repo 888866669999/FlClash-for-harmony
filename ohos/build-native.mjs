@@ -90,7 +90,10 @@ function buildFlutterNative(env, readelf) {
         '_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInner' + type);
     }
   }
-  checkElf(readelf, join(targetDir, target, 'release', library), library, ['libc.so'], { exports: symbols, exact: true });
+  const fonts = ['Create', 'Destroy', 'GetFamilyCount', 'GetFamilyName', 'DestroyFamilyName'];
+  checkElf(readelf, join(targetDir, target, 'release', library), library, ['libc.so', 'libnative_drawing.so'], {
+    exports: symbols, imports: fonts.map(name => 'OH_Drawing_FontMgr' + name), exact: true,
+  });
 }
 
 function build() {

@@ -26,7 +26,8 @@
 6. 同步 [协议列表](../../lib/common/protocol.dart)、[链接通道](../../lib/common/link.dart) 或应用启动流程时，对照 [鸿蒙入口](../flutter/ProfileLinkEntry.ets)和打包后清单。回归[冷启动、热启动、取消与确认导入](../flutter/README.md#外部配置链接)，检查所有实验和验收包均不注册链接。不要复制上游的地址解析或确认界面。另测扫码取消、错误、多码、透明图和反色图，检查扫码结果仍走上游解析及配置动作。网络变更须验证初始值、切网、断网和旧引擎解绑；使用本地回环服务验证普通包核心能取规则集，不能以 UI 收到网络事件代替。
 
 7. 上游发版时核对 `pubspec.yaml`、`AppScope/app.json5` 和清单的版本名与构建号。[关于页](../../lib/views/about.dart)、仓库名、发布标签或 `url_launcher` 契约变化时，复核[原生允许列表](../flutter/PublicLinks.ets)和[确认、取消、无处理器回退](../test/public_links_test.dart.in)。启动检查必须在声明通过后，遵守开关且不能触发安装。若上游增加鸿蒙资产，先复核分发签名和安装路径，再改两种 OHOS ABI 不提供自安装器的断言。
-8. 升级 `plugins/native` 或 `code_forge` 时，以插件自己的 Rust pin 和 `Cargo.lock` 重建，不能套用 Concord 的版本。检查 Cargo 和各模块的 Linux / OHOS 分支、IPC 与热键的无服务实现。`checkInputs` 核对 FRB 装载名、版本和两端生成哈希；`checkEditor` 对比入口、插件源、绑定和锁，拒绝未登记的变化。检查双 ABI `libnative.so` 的 SONAME、依赖和九个入口（含两种 Rope 句柄的增减引用），重跑[主机和模拟器用例](../flutter/README.md#配置编辑器)。实验和验收投影不应包含插件 Rust 源、OHOS 输入补丁或装载此库。
+8. 升级 `plugins/native` 或 `code_forge` 时，以插件自己的 Rust pin 和 `Cargo.lock` 重建，不能套用 Concord 的版本。检查 Cargo 和各模块的 Linux / OHOS 分支、IPC 与热键的无服务实现。`checkInputs` 核对 FRB 装载名、版本和两端生成哈希；`checkEditor` 对比入口、插件源、绑定和锁，拒绝未登记的变化。检查双 ABI `libnative.so` 的 SONAME、依赖和九个入口（含两种 Rope 句柄的增减引用），重跑[主机和模拟器用例](../flutter/README.md#配置编辑器)。实验和验收投影不应包含插件 Rust 源、`code_forge` 的输入补丁或装载此库。
+9. 核对[系统字体](../flutter/README.md#系统字体)：`system_families` 仅在 `target_env = "ohos"` 时调用鸿蒙管理器，保留原 `sort_families` 和 FRB 接口。两种 ABI 的 `libnative.so` 只依赖 `libc.so` 和系统的 `libnative_drawing.so`，后者不进 HAP。核对 `OH_Drawing_FontMgr` 的 `Create`、`GetFamilyCount`、`GetFamilyName`、`DestroyFamilyName`、`Destroy` 五个强导入。主机测读取失败、预览和选择；在设备上测系统列表、搜索、退出后重开及恢复默认。上游自带 OHOS 实现时先核对等价性，再撤掉投影分支和本地读取器。
 
 调研开始时 `ohos/` 整体未跟踪，根仓库和两个子模块只有一层历史，子模块的 detached HEAD 与 gitlink 一致。未跟踪文件不在 `git diff` 或远端备份内，首次纳入或后续新增文件时都要显式检查。
 

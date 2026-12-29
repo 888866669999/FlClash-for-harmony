@@ -223,8 +223,22 @@ test('only ordinary startup loads FRB; OHOS is neither GTK Linux nor Android fon
   }
   const fonts = project('plugins/native/rust/src/fonts/mod.rs');
   assert.ok(fonts.includes('#[cfg(target_os = "android")]\n    let families = android::families()?;'));
-  assert.ok(fonts.includes('let families = Vec::<String>::new();'));
   assert.ok(project('plugins/code_forge/pubspec.yaml').includes('prism_ui:\n    path: ../prism_ui'));
+});
+
+test('OHOS enumerates system families without bypassing the upstream font picker or sort', () => {
+  const path = 'plugins/native/rust/src/fonts/mod.rs';
+  const upstream = source(path);
+  const fonts = adapt(path, upstream, { ordinary: true });
+  assert.ok(fonts.includes('#[cfg(target_env = "ohos")]\n    let families = ohos::families()?;'));
+  assert.ok(fonts.includes('#[cfg(not(any(\n        target_env = "ohos",'));
+  const sort = upstream.indexOf('    Ok(sort_families(families))');
+  assert.notEqual(sort, -1);
+  assert.ok(fonts.endsWith(upstream.slice(sort)));
+  for (const file of ['lib/common/system_fonts.dart', 'lib/views/font_family.dart', 'lib/views/theme.dart',
+    'plugins/native/rust/src/api/fonts.rs']) {
+    assert.equal(adapt(file, source(file), { ordinary: true }), source(file));
+  }
 });
 
 test('editor parity covers unmodified bindings, Rust sources, lock, input hooks and engine', t => {
@@ -271,6 +285,7 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
   }
   writeFileSync(lock, ordinary);
   projectEditor(dir, true);
+  adapters.push(['plugins/native/rust/ohos_fonts.rs', 'ohos/flutter/ohos_fonts.rs']);
   writeFileSync(join(dir, addProfile), adapt(addProfile, source(addProfile), { ordinary: true }));
   for (const [dest, from] of adapters) {
     assert.throws(() => verifyProjection(dir), /Unexpected ordinary app source/);
@@ -346,7 +361,8 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   mkdirSync(join(output, 'x64/build'), { recursive: true });
   mkdirSync(join(output, 'arm64/build'), { recursive: true });
   mkdirSync(join(output, 'x64/test/common'), { recursive: true });
-  mkdirSync(join(output, 'x64/test/ohos_editor'), { recursive: true });
+  mkdirSync(join(output, 'x64/test/ohos_native/views'), { recursive: true });
+  writeFileSync(join(output, 'x64/test/ohos_native/views/theme_test.dart'), 'scratch');
   const projectedTest = join(output, 'x64/test/common/link_test.dart');
   writeFileSync(projectedTest, 'scratch');
   const keep = ['x64/test/common/unrelated.dart', 'x64/FlClash-Flutter-x86_64-unsigned.hap', 'x64/FlClash-TunnelLab-x86_64-unsigned.hap',
@@ -359,7 +375,7 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(join(output, 'x64/build')), false);
   assert.equal(existsSync(projectedTest), false);
-  assert.equal(existsSync(join(output, 'x64/test/ohos_editor')), false);
+  assert.equal(existsSync(join(output, 'x64/test/ohos_native')), false);
   for (const name of keep) assert.equal(readFileSync(join(output, name), 'utf8'), 'safe');
 });
 

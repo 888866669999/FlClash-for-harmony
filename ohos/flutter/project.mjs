@@ -16,14 +16,24 @@ const memoryEdits = {
 };
 const addProfile = 'lib/views/profiles/add.dart';
 const rust = 'plugins/native/rust';
-const editorTests = 'test/ohos_editor';
+const nativeTests = 'test/ohos_native';
 const bridgeVersion = '2.13.0';
 const desktopLinux = count => ['target_os = "linux"', 'all(target_os = "linux", not(target_env = "ohos"))', count];
 const noDesktopService = count => ['target_os = "android"', 'any(target_os = "android", target_env = "ohos")', count];
 const nativeEdits = {
   [`${rust}/Cargo.toml`]: [desktopLinux(1), noDesktopService(2)],
   [`${rust}/src/app_icon/mod.rs`]: [desktopLinux(4)],
-  [`${rust}/src/fonts/mod.rs`]: [desktopLinux(3)],
+  [`${rust}/src/fonts/mod.rs`]: [
+    desktopLinux(3),
+    ['mod linux;', `mod linux;
+#[cfg(target_env = "ohos")]
+#[path = "../../ohos_fonts.rs"]
+mod ohos;`],
+    ['    #[cfg(not(any(', `    #[cfg(target_env = "ohos")]
+    let families = ohos::families()?;
+    #[cfg(not(any(
+        target_env = "ohos",`],
+  ],
   [`${rust}/src/hotkey/mod.rs`]: [noDesktopService(6)],
   [`${rust}/src/ipc/mod.rs`]: [noDesktopService(8)],
   [`${rust}/src/launch/mod.rs`]: [desktopLinux(4)],
@@ -39,6 +49,7 @@ const ordinarySources = {
   'lib/common/ohos_network.dart': 'ohos/flutter/ohos_network.dart',
   'lib/common/ohos_profile_qr.dart': 'ohos/flutter/ohos_profile_qr.dart.in',
   'lib/common/ohos_public_links.dart': 'ohos/flutter/ohos_public_links.dart.in',
+  [`${rust}/ohos_fonts.rs`]: 'ohos/flutter/ohos_fonts.rs',
 };
 const checkUpdate = 'unawaited(_container.read(updateActionProvider.notifier).checkUpdate());';
 const updateResources = 'unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());';
@@ -418,7 +429,7 @@ function checkPath(path) {
 function clean(out) {
   const tests = checkPath(join(out, 'test'));
   const common = checkPath(join(tests, 'common'));
-  rmSync(checkPath(join(out, editorTests)), { recursive: true, force: true, maxRetries: 3 });
+  rmSync(checkPath(join(out, nativeTests)), { recursive: true, force: true, maxRetries: 3 });
   rmSync(checkPath(join(common, 'link_test.dart')), { force: true });
   for (const name of scratch) {
     rmSync(checkPath(join(out, name)), { recursive: true, force: true, maxRetries: 3 });
@@ -471,10 +482,10 @@ function project(out, mode, device) {
     copy('test/common/link_test.dart');
     for (const file of ['plugins/code_forge', 'helpers/host_scaffold.dart', 'helpers/glyph_finders.dart',
       'helpers/test_app.dart', 'helpers/test_profiles.dart', 'pages/editor_test.dart', 'pages/editor_load_test.dart',
-      'pages/editor_keyboard_test.dart']) {
-      cpSync(join(root, 'test', file), join(out, editorTests, file), { recursive: true });
+      'pages/editor_keyboard_test.dart', 'common/system_fonts_test.dart', 'views/theme_test.dart']) {
+      cpSync(join(root, 'test', file), join(out, nativeTests, file), { recursive: true });
     }
-    write(join(out, editorTests, 'editor_test.dart'), read('ohos/test/editor_test.dart.in'));
+    write(join(out, nativeTests, 'editor_test.dart'), read('ohos/test/editor_test.dart.in'));
     for (const [dest, source] of Object.entries(ordinarySources)) write(join(out, dest), read(source));
     write(join(out, 'build/qr_test.dart'), read('ohos/test/qr_test.dart.in'));
     write(join(out, 'build/public_links_test.dart'), read('ohos/test/public_links_test.dart.in'));
