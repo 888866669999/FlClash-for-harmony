@@ -139,6 +139,16 @@ const editorEdits = {
 const desktopCase = ['final desktop = switch (defaultTargetPlatform) {',
   'final desktop = switch (defaultTargetPlatform) {\n      TargetPlatform.ohos => harmonyDesktop.value,'];
 
+const logCaller = `  Future<bool> exportLogs() async {
+    final logString = await encodeLogsTask(value.list);
+    final tempFilePath = await appPath.tempFilePath;
+    final file = File(tempFilePath);
+    await file.safeWriteAsString(logString);
+    bool res = false;
+    res = await picker.saveFileWithPath(logFileName, tempFilePath) != null;
+    return res;
+  }`;
+
 // Each edit has an upstream anchor and a required match count. Never patch the checkout.
 export const edits = {
   ...editorEdits,
@@ -252,6 +262,13 @@ export const edits = {
     ['      return Listener(\n        onPointerDown: (event) {', `      list = Listener(
         onPointerDown: (event) {
           if (isDesktopPlatform) return;`],
+  ],
+  'lib/providers/app.dart': [
+    ["import 'dart:io';", ordinary => ordinary ? "import 'dart:convert';" : "import 'dart:io';"],
+    [logCaller, ordinary => ordinary ? `  Future<bool> exportLogs() async {
+    final bytes = utf8.encode(await encodeLogsTask(value.list));
+    return await picker.saveFile(logFileName, bytes) != null;
+  }` : logCaller],
   ],
   'lib/common/picker.dart': [
     ["import 'path.dart';", ordinary => ordinary ? "import 'ohos_profile_qr.dart';\nimport 'path.dart';" : "import 'path.dart';"],
@@ -520,7 +537,7 @@ export function checkFrontend(out, ordinary = false) {
   const paths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
     'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
   checkSources(out, ordinary, paths, file =>
-    Object.hasOwn(memoryEdits, file) || file === recordFeed || (ordinary && (file === addProfile || file === backupView)));
+    Object.hasOwn(memoryEdits, file) || file === recordFeed || (ordinary && (file === addProfile || file === backupView || file === 'lib/providers/app.dart')));
   checkSources(out, ordinary, Object.keys(backupEdits).filter(file => file !== backupView), () => ordinary);
   const input = ['plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
     'lib/application.dart', 'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
@@ -613,6 +630,7 @@ function project(out, mode) {
     write(join(out, nativeTests, 'editor_test.dart'), read('ohos/test/editor_test.dart.in'));
     write(join(out, nativeTests, 'backup_bytes_test.dart'), read('ohos/test/backup_bytes_test.dart.in'));
     write(join(out, nativeTests, 'input_test.dart'), read('ohos/test/input_test.dart.in'));
+    write(join(out, nativeTests, 'log_export_test.dart'), read('ohos/test/log_export_test.dart.in'));
     write(join(out, 'build/qr_test.dart'), read('ohos/test/qr_test.dart.in'));
     write(join(out, 'build/public_links_test.dart'), read('ohos/test/public_links_test.dart.in'));
   }

@@ -1,0 +1,108 @@
+// Keep the synthetic AppPath binding out of shared test isolates.
+@TestOn('vm')
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:fl_clash/common/ohos_picker.dart';
+import 'package:fl_clash/common/path.dart' show logFileName;
+import 'package:fl_clash/enum/enum.dart' show LogLevel;
+import 'package:fl_clash/models/common.dart' show Log;
+import 'package:fl_clash/providers/app.dart' show logsProvider;
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'helpers/app_paths.dart';
+
+final class _TestDirectory extends Fake implements Directory {
+  _TestDirectory(this._readPath);
+
+  final String Function() _readPath;
+
+  @override
+  String get path => _readPath();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const documents = MethodChannel('org.flclash.harmony/documents');
+  const entries = [
+    Log(dateTime: '2026-01-02 03:04:05', payload: '第一行 café 🧭'),
+    Log(
+      logLevel: LogLevel.warning,
+      dateTime: '2026-01-02 03:04:06',
+      payload: 'second line',
+    ),
+  ];
+
+  Future<void> checkExport(Object? response, Matcher outcome) async {
+    final attempts = <String>[];
+    Never reject(String operation) {
+      attempts.add(operation);
+      throw StateError('Unexpected log export I/O: $operation');
+    }
+
+    // rebind resolves the directory eagerly; only the path read is forbidden.
+    await useAppPaths(
+      _TestDirectory(() => 'synthetic-downloads'),
+      temp: _TestDirectory(() => reject('temporary path')),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    container.listen(logsProvider, (_, _) {});
+    final logs = container.read(logsProvider.notifier);
+    for (final entry in entries) {
+      logs.add(entry);
+    }
+
+    final previous = FilePickerPlatform.instance;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+    registerHarmonyPicker();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    addTearDown(() => messenger.setMockMethodCallHandler(documents, null));
+    messenger.setMockMethodCallHandler(documents, (call) async {
+      calls.add(call);
+      if (response is PlatformException) throw response;
+      return response;
+    });
+
+    final nameBefore = logFileName;
+    final result = IOOverrides.runZoned(
+      logs.exportLogs,
+      createFile: (_) => reject('File'),
+      createDirectory: (_) => reject('Directory'),
+      getSystemTempDirectory: () => reject('Directory.systemTemp'),
+    );
+    await expectLater(result, outcome);
+    expect(attempts, isEmpty);
+    expect(calls.map((call) => call.method), ['save']);
+    final bytes = utf8.encode(entries.join('\n'));
+    expect(calls.single.arguments, {
+      'name': anyOf(nameBefore, logFileName),
+      'bytes': allOf(isA<Uint8List>(), orderedEquals(bytes)),
+    });
+  }
+
+  test('exports ordered UTF-8 logs once without a temporary file', () async {
+    // A file URI would trigger the desktop host's own write fallback.
+    await checkExport('document:///synthetic.log', completion(isTrue));
+  });
+
+  test('cancelling the document save returns false without retry', () async {
+    await checkExport(null, completion(isFalse));
+  });
+
+  test('a document save error propagates without retry or fallback', () async {
+    await checkExport(
+      PlatformException(code: 'document'),
+      throwsA(
+        isA<PlatformException>().having((e) => e.code, 'code', 'document'),
+      ),
+    );
+  });
+}

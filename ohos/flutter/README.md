@@ -249,4 +249,6 @@ Windows 下先完成根 Flutter 测试，再用 CPF 跑投影。两者并发可�
 
 [project.mjs](project.mjs) 拷贝当前工作树的源码、资源和插件，不修改根仓库和子模块。按上游源码匹配次数应用平台补丁；缺少或重复锚点时停止。CPF 临时用 SDK Material 导出替代 `material_ui 1.12.0`，去掉其不再使用的 `cupertino_ui 1.1.7`。仅扩展持核测试入口直接导入 `material_ui`，该投影还校验其依赖类型为直接依赖。普通包将既有的 `url_launcher_platform_interface 2.3.2` 改列为直接依赖，不换版本或来源；单独加入 [zxing2 0.2.4](https://pub.dev/packages/zxing2)（BSD-3-Clause），版本与归档 SHA-256 在投影脚本中固定，构建前后核对整份锁文件。其余锁文件变化一律拒绝。投影关闭桌面 `native` 与 `setup` 构建项，单独校验 SQLite 映射。
 
-界面检查对比五个 UI 目录和三份响应式源文件；普通包本基线 257 份中 251 份逐字节一致。六个例外为内存卡及两种编辑布局的同进程判断、[记录列表](../../lib/features/connection/record_feed.dart)的输入事件、添加配置菜单的二维码分流条件和无路径文档的备份恢复入口。实验投影不改后两项。另检查 Prism 的 `lib`、着色器、依赖声明、备份动作、解压入口、应用管理栈及上游的 `app_manager.dart` 和 `theme_manager.dart`。只有已登记的适配可与源文件不同。两个包共享同一份 `harmonyDesktop`，应用侧仅重新导出 Prism 的定义。更新上游时只维护确实需要的平台差异，不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
+界面检查对比五个 UI 目录和三份响应式源文件；普通包本基线 257 份中 250 份逐字节一致。七个例外为内存卡及两种编辑布局的同进程判断、[记录列表](../../lib/features/connection/record_feed.dart)的输入事件、添加配置菜单的二维码分流条件、无路径文档的备份恢复入口和视图状态文件内的日志导出。实验投影不改后三项。另检查 Prism 的 `lib`、着色器、依赖声明、备份动作、解压入口、应用管理栈及上游的 `app_manager.dart` 和 `theme_manager.dart`。只有已登记的适配可与源文件不同。两个包共享同一份 `harmonyDesktop`，应用侧仅重新导出 Prism 的定义。更新上游时只维护确实需要的平台差异，不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
+
+普通包的日志由上游任务生成文本，经 UTF-8 编码后直接交给系统文档通道，不在应用目录写入明文临时日志。取消保存不生成文件，错误仍按原调用链上报；备份归档与恢复目录的生命周期仍由上游 BackupAction 管理。

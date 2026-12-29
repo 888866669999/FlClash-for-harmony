@@ -23,6 +23,22 @@ const sharedUiEdits = [...memoryFiles, recordFeed];
 const responsive = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart'];
 const source = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
 
+test('ordinary log export only swaps the file transfer for UTF-8 bytes', () => {
+  const file = 'lib/providers/app.dart';
+  const before = source(file);
+  const body = adapt(file, before, { ordinary: true });
+  assert.equal(adapt(file, before), before);
+  const start = before.indexOf('  Future<bool> exportLogs() async {');
+  const end = before.indexOf('\n  }', start);
+  assert.ok(start > 0 && end > start);
+  assert.equal(body, before.slice(0, start).replace("import 'dart:io';", "import 'dart:convert';") +
+    `  Future<bool> exportLogs() async {
+    final bytes = utf8.encode(await encodeLogsTask(value.list));
+    return await picker.saveFile(logFileName, bytes) != null;` + before.slice(end));
+  assert.throws(() => adapt(file, before.replace('logFileName, tempFilePath', 'logFileName, otherPath'),
+    { ordinary: true }), /expected 1 occurrences/);
+});
+
 test('the upstream entrypoint and pages only adapt process, feed input, local restore and QR dispatch', () => {
   checkInputs();
   for (const path of Object.keys(edits)) {
@@ -337,7 +353,7 @@ for (const [mode, files] of Object.entries(modes)) {
     put(dir, 'pubspec.lock', !mode ? ordinary : mode === 'vpn-owner' ? vpnOwner : projected);
     projectEditor(dir, !mode);
     if (!mode) {
-      for (const path of ['lib/application.dart', addProfile, ...Object.keys(backupEdits)]) {
+      for (const path of ['lib/application.dart', addProfile, 'lib/providers/app.dart', ...Object.keys(backupEdits)]) {
         put(dir, path, adapt(path, source(path), { ordinary: true }));
       }
     }
@@ -385,7 +401,8 @@ test('frontend gate detects a changed page and an extra file in a disposable pro
     writeFileSync(join(dir, file), expected);
   }
   checkFrontend(dir);
-  for (const path of Object.keys(backupEdits)) {
+  const ordinaryOnly = ['lib/providers/app.dart', ...Object.keys(backupEdits)];
+  for (const path of ordinaryOnly) {
     writeFileSync(join(dir, path), adapt(path, source(path), { ordinary: true }));
   }
   assert.throws(() => checkFrontend(dir, true), /Frontend differs.*add.dart/);
@@ -397,15 +414,15 @@ test('frontend gate detects a changed page and an extra file in a disposable pro
   assert.throws(() => checkFrontend(dir, true), /Frontend differs.*application.dart/);
   writeFileSync(join(dir, application), adapt(application, source(application), { ordinary: true }));
   checkFrontend(dir, true);
-  writeFileSync(join(dir, application), adapt(application, source(application)));
-  for (const path of Object.keys(backupEdits)) {
+  for (const path of ordinaryOnly) {
     const file = join(dir, path);
     const expected = readFileSync(file);
     cpSync(join(root, path), file);
     assert.throws(() => checkFrontend(dir, true), /Frontend differs/);
     writeFileSync(file, expected);
   }
-  for (const path of Object.keys(backupEdits)) cpSync(join(root, path), join(dir, path));
+  writeFileSync(join(dir, application), adapt(application, source(application)));
+  for (const path of ordinaryOnly) cpSync(join(root, path), join(dir, path));
   assert.throws(() => checkFrontend(dir), /Frontend differs.*add.dart/);
   cpSync(join(root, addProfile), join(dir, addProfile));
   for (const path of responsive) {
@@ -451,8 +468,10 @@ test('desktop mode selects Prism input, never overrides upstream breakpoints, na
   const projected = path => adapt(path, source(path));
   assert.match(projected('lib/main.dart'), /await harmonyWindow\.initialize\(\);[^]*await bootstrap\.init\(/);
   for (const path of responsive) {
-    assert.ok(!(path in edits));
     assert.equal(projected(path), source(path));
+    if (path !== 'lib/providers/app.dart') {
+      assert.equal(adapt(path, source(path), { ordinary: true }), source(path));
+    }
   }
   assert.match(projected('lib/manager/theme_manager.dart'), /desktop: ref.watch\(harmonyDesktopProvider\)/);
   assert.doesNotMatch(projected('lib/common/system.dart'), /harmonyDesktop|harmonyWindow/);
