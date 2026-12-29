@@ -5,17 +5,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { adapt, checkFrontend, checkInputs, checkResolution, edits, profileLinkSkill } from '../flutter/project.mjs';
+import { adapt, checkFrontend, checkInputs, checkResolution, edits, profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const memoryCard = 'lib/views/dashboard/widgets/memory_info.dart';
+const addProfile = 'lib/views/profiles/add.dart';
 const responsive = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart'];
 const source = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
 
-test('the upstream entrypoint and pages are reused except for the local FFI process flag', () => {
+test('the upstream entrypoint and pages are reused with only process and QR dispatch exceptions', () => {
   checkInputs();
   for (const path of Object.keys(edits)) {
-    if (path !== memoryCard) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
+    if (path !== memoryCard && path !== addProfile) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
     assert.doesNotMatch(path, /(?:generated\/|\.g\.dart$|\.freezed\.dart$)/);
   }
   const main = adapt('lib/main.dart', source('lib/main.dart'));
@@ -56,11 +57,39 @@ test('link schemes, channel, parser and confirmation stay aligned with the upstr
   assert.ok(dart.includes("MethodChannel('$packageName/link')"));
   assert.equal(adapt(file, dart), dart.replace('Platform.isAndroid', "(Platform.isAndroid || Platform.operatingSystem == 'ohos')"));
   const app = source('lib/application.dart');
-  const ordinary = adapt('lib/application.dart', app, { profileLinks: true });
-  assert.match(ordinary, /await bootstrap\.attach\(\);[^]*if \(mounted && ref\.read\(initProvider\)\) _initLink\(\);/);
+  const ordinary = adapt('lib/application.dart', app, { ordinary: true });
+  assert.match(ordinary, /await bootstrap\.attach\(\);[^]*if \(mounted && ref\.read\(initProvider\)\) \{\s*_autoUpdateProfilesTask\(\);\s*_initLink\(\);/);
   assert.equal(ordinary.split('_initLink();').length, 2);
   assert.doesNotMatch(adapt('lib/application.dart', app), /ref\.read\(initProvider\)\) _initLink/);
-  assert.equal(ordinary.split('void _initLink()')[1], app.split('void _initLink()')[1]);
+  const handlers = text => text.slice(text.indexOf('  void _initLink()'), text.indexOf('  Future<void> _handleConnectivityChanged'));
+  assert.equal(handlers(ordinary), handlers(app));
+});
+
+test('only ordinary projections wire platform events and restore guarded updates', () => {
+  const project = path => adapt(path, source(path), { ordinary: true });
+  const app = project('lib/application.dart');
+  assert.match(app, /ConnectivityManager\(\s*connectivityStream: harmonyNetworkChanges\(\),\s*readSsid: \(\) async => null,\s*onConnectivityChanged: onConnectivityChanged,/);
+  assert.match(app, /if \(system.isDesktop \|\| system.isOhos\) \{\s*debouncer.call\(\s*FunctionTag.networkChange,/);
+  assert.match(app, /debouncer.cancel\(FunctionTag.networkChange\)/);
+  assert.match(app, /reportNetworkChange,\s*args: \[state.uplink\],\s*duration: const Duration\(milliseconds: 200\)/);
+  assert.doesNotMatch(adapt('lib/application.dart', source('lib/application.dart')), /harmonyNetworkChanges/);
+  const boot = project('lib/bootstrap.dart');
+  assert.match(boot, /if \(!_bootDecision.isDegraded\) \{\s*unawaited\(.*\.autoUpdate\(\)/);
+  assert.match(boot, /if \(!system.isOhos\) unawaited\(.*checkUpdate\(\)/);
+  assert.equal(project(addProfile), source(addProfile).replace('if (system.isDesktop)', 'if (system.isDesktop || system.isOhos)'));
+  assert.equal(adapt(addProfile, source(addProfile)), source(addProfile));
+  assert.match(project('lib/common/picker.dart'), /if \(system.isOhos\) return pickHarmonyProfileQr\(\);/);
+  assert.doesNotMatch(adapt('lib/common/picker.dart', source('lib/common/picker.dart')), /pickHarmonyProfileQr/);
+});
+
+test('only the ordinary controller installs a resource host, never a VPN or tunnel fixture', () => {
+  const path = 'lib/core/controller.dart';
+  const regular = adapt(path, source(path), { ordinary: true });
+  assert.match(regular, /import 'ohos_resource_host\.dart';/);
+  assert.match(regular, /system\.isOhos \? HarmonyBackend\(resourceHost: installResourceHost\)/);
+  const lab = adapt(path, source(path));
+  assert.doesNotMatch(lab, /resourceHost|installResourceHost|ohos_resource_host/);
+  assert.match(lab, /system\.isOhos \? HarmonyBackend\(\)/);
 });
 
 test('changed or duplicate upstream anchors stop the projection with the file name', () => {
@@ -74,7 +103,7 @@ test('changed or duplicate upstream anchors stop the projection with the file na
   }
 });
 
-test('only the CPF material export and its unused cupertino dependency may change', () => {
+function projectedLocks() {
   const lock = source('pubspec.lock');
   const resolved = lock.replace(/  cupertino_ui:\n[^]*?version: "1\.1\.7"\n/, '');
   const projected = resolved.replace(/  material_ui:\n[^]*?version: "1\.12\.0"/, `  material_ui:
@@ -84,29 +113,95 @@ test('only the CPF material export and its unused cupertino dependency may chang
       relative: true
     source: path
     version: "1.12.0+cpf"`);
-  checkResolution(projected.replaceAll('\n', '\r\n'));
+  const ordinary = projected.replace(/^sdks:$/m, `  zxing2:
+    dependency: "direct main"
+    description:
+      name: zxing2
+      sha256: "2677c49a3b9ca9457cb1d294fd4bd5041cac6aab8cdb07b216ba4e98945c684f"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.2.4"
+sdks:`);
   const vpnOwner = projected.replace('material_ui:\n    dependency: "direct overridden"', 'material_ui:\n    dependency: "direct main"');
-  checkResolution(vpnOwner, true);
+  return { lock, ordinary, projected, vpnOwner };
+}
+
+test('CPF allows only its Material export, unused Cupertino removal and exact ordinary QR decoder', () => {
+  const { lock, ordinary, projected, vpnOwner } = projectedLocks();
+  checkResolution(ordinary.replaceAll('\n', '\r\n'));
+  for (const mode of ['tunnel-lab', 'owner-lab', 'vpn-check']) {
+    checkResolution(projected, mode);
+    assert.throws(() => checkResolution(ordinary, mode), /dependency change/);
+  }
+  assert.match(adapt('pubspec.yaml', source('pubspec.yaml'), { ordinary: true }), /^  zxing2: 0\.2\.4$/m);
+  assert.doesNotMatch(adapt('pubspec.yaml', source('pubspec.yaml')), /zxing2/);
+  assert.throws(() => checkResolution(projected), /dependency change/);
+  assert.throws(() => checkResolution(ordinary.replace('2677c49', '0000000')), /dependency change/);
+  checkResolution(vpnOwner, 'vpn-owner');
   assert.throws(() => checkResolution(vpnOwner), /dependency change/);
-  assert.throws(() => checkResolution(projected, true), /dependency change/);
+  assert.throws(() => checkResolution(projected, 'vpn-owner'), /dependency change/);
   assert.throws(() => checkResolution(lock), /dependency change/);
-  assert.throws(() => checkResolution(projected.replace('cpf_material', 'other')), /dependency change/);
-  assert.throws(() => checkResolution(projected.replace('3.9.3', '3.9.4')), /dependency change/);
-  assert.throws(() => checkResolution(projected.replace('sha256:', 'different:')), /dependency change/);
+  assert.throws(() => checkResolution(ordinary.replace('cpf_material', 'other')), /dependency change/);
+  assert.throws(() => checkResolution(ordinary.replace('3.9.3', '3.9.4')), /dependency change/);
+  assert.throws(() => checkResolution(ordinary.replace('sha256:', 'different:')), /dependency change/);
 });
 
-test('frontend gate detects a changed page and an extra file in a disposable projection', t => {
+function projectedFrontend(t) {
   const dir = mkdtempSync(join(tmpdir(), 'flutter-ohos-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ['pages', 'views', 'widgets', 'ui', 'features']) {
     cpSync(join(root, 'lib', name), join(dir, 'lib', name), { recursive: true });
   }
   for (const path of responsive) cpSync(join(root, path), join(dir, path));
+  return dir;
+}
+
+test('VPN projections reject even one ordinary app adapter and ordinary builds require exact copies', t => {
+  const dir = projectedFrontend(t);
+  const { projected, ordinary, vpnOwner } = projectedLocks();
+  const lock = join(dir, 'pubspec.lock');
+  const adapters = [
+    ['lib/core/ohos_resource_host.dart', 'ohos/flutter/ohos_resource_host.dart'],
+    ['lib/common/ohos_network.dart', 'ohos/flutter/ohos_network.dart'],
+    ['lib/common/ohos_profile_qr.dart', 'ohos/flutter/ohos_profile_qr.dart.in'],
+  ];
+  mkdirSync(join(dir, 'lib/core'));
+  writeFileSync(join(dir, memoryCard), adapt(memoryCard, source(memoryCard)));
+  for (const [mode, content] of [['vpn-check', projected], ['vpn-owner', vpnOwner]]) {
+    writeFileSync(lock, content);
+    verifyProjection(dir, mode);
+    for (const [dest, from] of adapters) {
+      writeFileSync(join(dir, dest), source(from));
+      assert.throws(() => verifyProjection(dir, mode), /Unexpected ordinary app source/);
+      rmSync(join(dir, dest));
+    }
+  }
+  writeFileSync(lock, ordinary);
+  writeFileSync(join(dir, addProfile), adapt(addProfile, source(addProfile), { ordinary: true }));
+  for (const [dest, from] of adapters) {
+    assert.throws(() => verifyProjection(dir), /Unexpected ordinary app source/);
+    writeFileSync(join(dir, dest), 'changed');
+    assert.throws(() => verifyProjection(dir), /Unexpected ordinary app source/);
+    writeFileSync(join(dir, dest), source(from));
+  }
+  verifyProjection(dir);
+});
+
+test('frontend gate detects a changed page and an extra file in a disposable projection', t => {
+  const dir = projectedFrontend(t);
   assert.throws(() => checkFrontend(dir), /Frontend differs.*memory_info.dart/);
   writeFileSync(join(dir, memoryCard), adapt(memoryCard, source(memoryCard)) + 'changed');
   assert.throws(() => checkFrontend(dir), /Frontend differs.*memory_info.dart/);
   writeFileSync(join(dir, memoryCard), adapt(memoryCard, source(memoryCard)));
   checkFrontend(dir);
+  assert.throws(() => checkFrontend(dir, true), /Frontend differs.*add.dart/);
+  const qr = adapt(addProfile, source(addProfile), { ordinary: true });
+  writeFileSync(join(dir, addProfile), qr + 'changed');
+  assert.throws(() => checkFrontend(dir, true), /Frontend differs.*add.dart/);
+  writeFileSync(join(dir, addProfile), qr);
+  checkFrontend(dir, true);
+  assert.throws(() => checkFrontend(dir), /Frontend differs.*add.dart/);
+  cpSync(join(root, addProfile), join(dir, addProfile));
   for (const path of responsive) {
     writeFileSync(join(dir, path), 'changed');
     assert.throws(() => checkFrontend(dir), /Frontend differs/);

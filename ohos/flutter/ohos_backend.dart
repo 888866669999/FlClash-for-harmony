@@ -12,20 +12,23 @@ import 'package:fl_clash/core/core.dart';
 
 import 'ohos_tunnel.dart';
 
-Future<void> _startLocalCore() => Isolate.run(() {
-  if (!developerBuild || Platform.operatingSystem != 'ohos') {
-    throw UnsupportedError('Not an offline HarmonyOS developer build');
-  }
-  final library = DynamicLibrary.open('libconcord.so');
-  final start = library.lookupFunction<Int32 Function(), int Function()>(
-    'concord_start',
-  );
-  if (start() != 0) throw StateError('Concord startup failed');
-});
+Future<void> _startLocalCore(void Function(DynamicLibrary)? resourceHost) =>
+    Isolate.run(() {
+      if (!developerBuild || Platform.operatingSystem != 'ohos') {
+        throw UnsupportedError('Not a HarmonyOS developer build');
+      }
+      final library = DynamicLibrary.open('libconcord.so');
+      final start = library.lookupFunction<Int32 Function(), int Function()>(
+        'concord_start',
+      );
+      if (start() != 0) throw StateError('Concord startup failed');
+      resourceHost?.call(library);
+    });
 
 final class HarmonyBackend extends CoreBackend {
   final SessionFrameChannel _channel;
   final Future<void> Function() _start;
+  final bool _resourcesOnly;
   final _crashes = StreamController<String>.broadcast();
   late final StreamSubscription<ChannelEvent> _events;
   late final _client = CoreClient(_channel);
@@ -38,9 +41,13 @@ final class HarmonyBackend extends CoreBackend {
   Future<void> _tail = Future.value();
   Future<CoreLifecycleResult>? _closing;
 
-  HarmonyBackend({SessionFrameChannel? channel, Future<void> Function()? start})
-    : _channel = channel ?? FfiFrameChannel(),
-      _start = start ?? _startLocalCore {
+  HarmonyBackend({
+    SessionFrameChannel? channel,
+    Future<void> Function()? start,
+    void Function(DynamicLibrary)? resourceHost,
+  }) : _channel = channel ?? FfiFrameChannel(),
+       _resourcesOnly = resourceHost != null,
+       _start = start ?? (() => _startLocalCore(resourceHost)) {
     _events = _channel.events.listen((event) {
       if (event is ChannelDisconnected && event.generation == _active) {
         _active = null;
@@ -92,6 +99,9 @@ final class HarmonyBackend extends CoreBackend {
   }
 
   Future<void> startTunnel(TunnelPort port) {
+    if (_resourcesOnly) {
+      return Future.error(UnsupportedError('Resource host cannot start a VPN'));
+    }
     if (_closing != null) return Future.error(StateError('Core closed'));
     final current = captureTunnelIntent();
     final generation = _active;

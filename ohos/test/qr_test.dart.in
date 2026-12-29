@@ -1,0 +1,143 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/common/exception.dart';
+import 'package:fl_clash/common/ohos_input.dart';
+import 'package:fl_clash/common/ohos_profile_qr.dart';
+import 'package:fl_clash/ui/qr_matrix.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Future<Uint8List> _png(String data, {bool dark = false, int scale = 8}) async {
+  final matrix = QrMatrix.encode(data)!;
+  final side = (matrix.size + 8) * scale;
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  if (dark) canvas.drawColor(const ui.Color(0xff000000), ui.BlendMode.src);
+  final paint = ui.Paint()..color = ui.Color(dark ? 0xffffffff : 0xff000000);
+  canvas.scale(scale.toDouble());
+  for (var y = 0; y < matrix.size; y++) {
+    for (var x = 0; x < matrix.size; x++) {
+      if (matrix.isDark(y, x)) {
+        canvas.drawRect(ui.Rect.fromLTWH(x + 4.0, y + 4.0, 1, 1), paint);
+      }
+    }
+  }
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(side, side);
+  picture.dispose();
+  try {
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return Uint8List.sublistView(data!);
+  } finally {
+    image.dispose();
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const qr = MethodChannel('org.flclash.harmony/profile-qr');
+  setUp(() => loadAppLocalizations(const ui.Locale('en')));
+  tearDown(() {
+    messenger.setMockMethodCallHandler(qr, null);
+    harmonyDesktop.value = false;
+  });
+
+  test(
+    'QR dispatch follows live window mode and the upstream link parser',
+    () async {
+      final modes = <Object?>[];
+      final results = <Object?>[
+        null,
+        [],
+        ['not a profile'],
+        [
+          'ignore',
+          'flclash://install-config?url=https%3A%2F%2Fexample.invalid%2Ftest',
+        ],
+        ['  https://example.invalid/direct  '],
+      ];
+      messenger.setMockMethodCallHandler(qr, (call) async {
+        expect(call.method, 'pick');
+        modes.add(call.arguments);
+        return results.removeAt(0);
+      });
+      expect(await pickHarmonyProfileQr(), isNull);
+      for (var n = 0; n < 2; n++) {
+        await expectLater(
+          pickHarmonyProfileQr(),
+          throwsA(isA<MessageException>()),
+        );
+      }
+      harmonyDesktop.value = true;
+      expect(await pickHarmonyProfileQr(), 'https://example.invalid/test');
+      harmonyDesktop.value = false;
+      expect(await pickHarmonyProfileQr(), 'https://example.invalid/direct');
+      expect(modes, [false, false, false, true, false]);
+    },
+  );
+
+  test(
+    'decode real upstream QR images, inverted and downscaled, locally',
+    () async {
+      const url = 'https://example.invalid/mobile?item=7&key=sample';
+      final results = [
+        await _png(url),
+        await _png(url, dark: true),
+        await _png(
+          'flclash://install-config?url=${Uri.encodeComponent(url)}',
+          scale: 44,
+        ),
+      ];
+      messenger.setMockMethodCallHandler(qr, (_) async => results.removeAt(0));
+      for (var i = 0; i < 3; i++) {
+        expect(await pickHarmonyProfileQr(), url);
+      }
+    },
+  );
+  test(
+    'corrupt files, unsupported values and native failures stay localized',
+    () async {
+      final bad = <Object>[
+        Uint8List(0),
+        Uint8List.fromList([2, 3, 1]),
+        await _png('not a link'),
+        false,
+      ];
+      messenger.setMockMethodCallHandler(qr, (_) async {
+        if (bad.isEmpty) {
+          throw PlatformException(code: 'qr', message: 'private');
+        }
+        return bad.removeAt(0);
+      });
+      for (var i = 0; i < 5; i++) {
+        await expectLater(
+          pickHarmonyProfileQr(),
+          throwsA(
+            isA<MessageException>().having(
+              (e) => e.message,
+              'message',
+              currentAppLocalizations.pleaseUploadValidQrcode,
+            ),
+          ),
+        );
+      }
+    },
+  );
+  test('only one picker remains active through cancellation', () async {
+    final pending = Completer<Object?>();
+    var requests = 0;
+    messenger.setMockMethodCallHandler(qr, (_) async {
+      requests++;
+      return pending.future;
+    });
+    final first = pickHarmonyProfileQr();
+    expect(await pickHarmonyProfileQr(), isNull);
+    pending.complete();
+    expect(await first, isNull);
+    expect(requests, 1);
+  });
+}

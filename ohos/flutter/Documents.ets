@@ -22,7 +22,7 @@ export class Documents implements MethodCallHandler {
       return;
     }
     this.busy = true;
-    const request: Promise<Object | null> = call.method === 'open' ? this.open() : this.save(call);
+    const request: Promise<Object | null> = call.method === 'open' ? Documents.pick(this.context) : this.save(call);
     request.then((value: Object | null) => {
       this.busy = false;
       result.success(value);
@@ -32,16 +32,28 @@ export class Documents implements MethodCallHandler {
     });
   }
 
-  private async open(): Promise<Map<string, Object> | null> {
+  static async pick(context: common.UIAbilityContext, imageOnly: boolean = false): Promise<Map<string, Object> | null> {
     try {
       const options = new picker.DocumentSelectOptions();
       options.maxSelectNumber = 1;
       options.selectMode = picker.DocumentSelectMode.FILE;
-      const uris = await new picker.DocumentViewPicker(this.context).select(options);
+      if (imageOnly) options.fileSuffixFilters = ['.png,.jpg,.jpeg,.webp,.bmp,.gif'];
+      const uris = await new picker.DocumentViewPicker(context).select(options);
       if (uris.length === 0) return null;
-      const selected = new fileUri.FileUri(uris[0]);
-      if (uris.length !== 1 || selected.isRemoteUri()) throw new Error('source');
-      const file = await fs.open(uris[0], fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW | fs.OpenMode.NONBLOCK);
+      if (uris.length !== 1) throw new Error('source');
+      const data = new Map<string, Object>();
+      data.set('bytes', await Documents.readSelected(uris[0]));
+      if (!imageOnly) data.set('name', new fileUri.FileUri(uris[0]).name);
+      return data;
+    } catch {
+      throw new Error('open');
+    }
+  }
+
+  static async readSelected(uri: string): Promise<Uint8Array> {
+    try {
+      if (new fileUri.FileUri(uri).isRemoteUri()) throw new Error('source');
+      const file = await fs.open(uri, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW | fs.OpenMode.NONBLOCK);
       try {
         const info = await fs.stat(file.fd);
         if (!info.isFile() || info.size < 0 || info.size > LIMIT) throw new Error('size');
@@ -55,15 +67,12 @@ export class Documents implements MethodCallHandler {
           offset += count;
         }
         if (await fs.read(file.fd, new ArrayBuffer(1)) !== 0) throw new Error('changed');
-        const data = new Map<string, Object>();
-        data.set('name', selected.name);
-        data.set('bytes', new Uint8Array(buffer));
-        return data;
+        return new Uint8Array(buffer);
       } finally {
         await fs.close(file);
       }
     } catch {
-      throw new Error('open');
+      throw new Error('read');
     }
   }
 

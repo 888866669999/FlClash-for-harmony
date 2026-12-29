@@ -10,6 +10,7 @@ const harmonyMethods = {
   'config.apply',
   'config.general',
   'core.stats',
+  'network.update',
   'engine.state',
   'engine.start',
   'engine.stop',

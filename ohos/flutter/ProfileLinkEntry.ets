@@ -1,5 +1,7 @@
 import { AbilityConstant, Want } from '@kit.AbilityKit';
-import { FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
+import { EventChannel, FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
+import { NetworkEvents } from './NetworkEvents';
+import { ProfileQr } from './ProfileQr';
 import SharedEntry from './SharedEntry';
 
 class ProfileLinks implements MethodCallHandler {
@@ -64,6 +66,9 @@ class ProfileLinks implements MethodCallHandler {
 }
 
 export default class EntryAbility extends SharedEntry {
+  private engine?: FlutterEngine;
+  private network?: NetworkEvents;
+  private qr?: MethodChannel;
   private readonly links: ProfileLinks = new ProfileLinks();
 
   onCreate(want: Want, launch: AbilityConstant.LaunchParam): void {
@@ -77,12 +82,35 @@ export default class EntryAbility extends SharedEntry {
   }
 
   configureFlutterEngine(engine: FlutterEngine): void {
+    this.unbind();
     super.configureFlutterEngine(engine);
+    this.engine = engine;
     this.links.attach(engine);
+    const messenger = engine.getDartExecutor().getBinaryMessenger();
+    this.network = new NetworkEvents();
+    new EventChannel(messenger, 'org.flclash.harmony/network').setStreamHandler(this.network);
+    this.qr = new MethodChannel(messenger, 'org.flclash.harmony/profile-qr');
+    this.qr.setMethodCallHandler(new ProfileQr(this.context));
+  }
+
+  onForeground(): void {
+    super.onForeground();
+    this.network?.foreground();
+  }
+
+  private unbind(): void {
+    if (!this.engine) return;
+    this.network?.detach();
+    this.network = undefined;
+    this.engine.getDartExecutor().getBinaryMessenger().setMessageHandler('org.flclash.harmony/network', null);
+    this.qr?.setMethodCallHandler(null);
+    this.qr = undefined;
+    this.links.detach(this.engine);
+    this.engine = undefined;
   }
 
   cleanUpFlutterEngine(engine: FlutterEngine): void {
-    this.links.detach(engine);
+    if (this.engine === engine) this.unbind();
     super.cleanUpFlutterEngine(engine);
   }
 }

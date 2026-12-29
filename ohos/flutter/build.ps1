@@ -23,7 +23,11 @@ $arch = if ($Abi -eq 'x86_64') { 'x86_64' } else { 'aarch64' }
 $mode = @()
 $bundle = 'org.flclash.harmony.flutterlab'
 $devices = '2in1,phone,tablet'
-$permissions = 'ohos.permission.INTERNET'
+$permissions = if ($OwnerLab -or $TunnelLab -or $VpnCheck) {
+    'ohos.permission.INTERNET'
+} else {
+    'ohos.permission.GET_NETWORK_INFO,ohos.permission.INTERNET'
+}
 $libraries = @('libflutter.so', 'libconcord.so', 'libflclash_sqlite3.so')
 $entry = 'lib/main.dart'
 $artifactName = "FlClash-Flutter-$Abi-unsigned.hap"
@@ -37,7 +41,6 @@ if ($VpnOwnerCheck) {
     if ($target -ne 'arm64') { throw 'The VPN owner check requires an ARM64 device.' }
     $mode += 'vpn-owner'
     $bundle = 'org.flclash.harmony.vpncheck'
-    $permissions = 'ohos.permission.GET_NETWORK_INFO,ohos.permission.INTERNET'
     $entry = 'lib/vpn_owner.dart'
     $artifactName = 'FlClash-VpnOwnerCheck-arm64-v8a-unsigned.hap'
 }
@@ -200,6 +203,8 @@ try {
     Set-Location -LiteralPath $work
     & "$cpf/bin/flutter.bat" --no-version-check pub get @pubArgs
     if ($LASTEXITCODE) { throw 'Flutter dependencies failed.' }
+    & $node "$PSScriptRoot/project.mjs" verify $target @mode
+    if ($LASTEXITCODE) { throw 'Flutter projection verification failed.' }
     $defines = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('DEVELOPER=true'))
     & "$cpf/bin/flutter.bat" --no-version-check assemble "-dTargetPlatform=ohos-$target" "-dTargetFile=$entry" `
         -dBuildMode=debug "-dDartDefines=$defines" --output=build/ohos debug_ohos_application

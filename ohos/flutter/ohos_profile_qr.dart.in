@@ -1,0 +1,105 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/common/exception.dart';
+import 'package:fl_clash/common/link.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:zxing2/qrcode.dart';
+
+import 'ohos_input.dart';
+
+const _qr = MethodChannel('org.flclash.harmony/profile-qr');
+bool _picking = false;
+
+Future<String?> pickHarmonyProfileQr() async {
+  if (_picking) return null;
+  _picking = true;
+  try {
+    final value = await _qr.invokeMethod<Object>('pick', harmonyDesktop.value);
+    if (value == null) return null;
+    final Iterable<String?> values = switch (value) {
+      Uint8List bytes => [await _decodeImage(bytes)],
+      List<Object?> strings => strings.whereType<String>(),
+      _ => const <String>[],
+    };
+    final url = profileUrlFromQrCodes(values);
+    if (url != null) return url;
+  } on Exception {
+    throw _invalidCode();
+  } finally {
+    _picking = false;
+  }
+  throw _invalidCode();
+}
+
+MessageException _invalidCode() =>
+    MessageException(currentAppLocalizations.pleaseUploadValidQrcode);
+
+typedef _Frame = ({int width, int height, ByteData rgba});
+
+Future<String?> _decodeImage(Uint8List bytes) async {
+  if (bytes.isEmpty || bytes.length > 32 * 1024 * 1024) return null;
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  ui.ImageDescriptor? descriptor;
+  ui.Codec? codec;
+  ui.Image? image;
+  final _Frame frame;
+  try {
+    descriptor = await ui.ImageDescriptor.encoded(buffer);
+    final width = descriptor.width;
+    final height = descriptor.height;
+    if (width < 21 || height < 21 || width * height > 32000000) return null;
+    final longest = width > height ? width : height;
+    final scale = longest > 2048 ? 2048 / longest : 1.0;
+    final w = (width * scale).round();
+    final h = (height * scale).round();
+    if (w < 21 || h < 21) return null;
+    codec = await descriptor.instantiateCodec(targetWidth: w, targetHeight: h);
+    image = (await codec.getNextFrame()).image;
+    if (image.width != w || image.height != h) return null;
+    final rgba = await image.toByteData();
+    if (rgba == null || rgba.lengthInBytes != 4 * w * h) return null;
+    frame = (width: w, height: h, rgba: rgba);
+  } finally {
+    image?.dispose();
+    codec?.dispose();
+    descriptor?.dispose();
+    buffer.dispose();
+  }
+  return compute(_readQr, frame);
+}
+
+String? _readQr(_Frame frame) {
+  final (:width, :height, :rgba) = frame;
+  final bytes = Uint8List.sublistView(rgba);
+  final grey = Int8List(width * height);
+  for (var i = 0; i < grey.length; i++) {
+    final j = i * 4;
+    // rawRgba is premultiplied; composite transparent margins on white.
+    grey[i] =
+        255 -
+        bytes[j + 3] +
+        ((bytes[j] + 2 * bytes[j + 1] + bytes[j + 2]) >> 2);
+  }
+  final source = RGBLuminanceSource.crop(
+    grey,
+    width,
+    height,
+    0,
+    0,
+    width,
+    height,
+  );
+  final hints = DecodeHints()..put(DecodeHintType.tryHarder);
+  for (final pixels in [source, source.invert()]) {
+    try {
+      final bitmap = BinaryBitmap(HybridBinarizer(pixels));
+      return QRCodeReader().decode(bitmap, hints: hints).text;
+    } on ReaderException {
+      continue;
+    }
+  }
+  return null;
+}

@@ -4,7 +4,7 @@
 
 **已经选定共享客户端路线。** 不再把上游页面翻译成 ArkUI。Stage 宿主加载上游 `lib/main.dart`，经 `bootstrap`、`Application` 进入原版界面，复用状态、路由、布局和 `prism_ui`。鸿蒙侧只补平台入口和不兼容的能力，原生诊断包不参与渲染。
 
-- [投影脚本](../flutter/project.mjs)仅改临时构建目录。同步时比对五个 UI 目录和三份导航/布局文件。当前 257 个文件中 256 个字节一致，内存卡仅增加同进程条件，不改布局。它们不是 257 个已验收功能。
+- [投影脚本](../flutter/project.mjs)仅改临时构建目录。同步时比对五个 UI 目录和三份导航/布局文件。当前普通包 257 个文件中 255 个逐字节一致，仅改内存卡同进程条件和添加配置菜单的二维码分流条件，不改布局。它们不是 257 个已验收功能。
 - [窗口桥](../flutter/EntryAbility.ets)把 `TYPE_2IN1` 和系统自由多窗状态交给 Prism 选择输入交互，不用屏幕尺寸猜设备。桌面窄窗也按上游使用底栏。普通浮窗不等于进入系统自由多窗。
 - 路径、包信息、单文件选择与保存接入 Stage。偏好用上游 `AtomicFilePreferencesStore`。SQLite 由鸿蒙 NDK 编译。Material 暂用 CPF SDK 导出，需继续做渲染和输入对照。
 - [本地后端](../flutter/ohos_backend.dart)在独立开发包内使用上游 FFI。另一个[跨进程实验包](../flutter/README.md#跨进程实验包)验证同一核心与隔离对端的本机收发。两包都没有 VPN 扩展，原生诊断包的真机结果不计作共享客户端联网验收。
@@ -50,7 +50,7 @@
 | `url_launcher 6.3.3` | [社区主包 6.3.2](https://gitcode.com/CPF-Flutter/flutter_packages/blob/da84860027e1ebfff08798b8ee1d9f2cc29a6fca/packages/url_launcher/url_launcher/pubspec.yaml) 低于根下限；有 OHOS 实现 | 公共帮助链接只由 UI 使用受限 Intent/Want；无处理器可回退。禁止把私密订阅交外部浏览器。 |
 | `dynamic_color 2.1.0` | [实际为仓内 path 包](../../plugins/dynamic_color/pubspec.yaml)，不能只查 pub.dev | 先固定设计色与明暗主题，后验证系统取色、对比度和自定义主题。无动态色不阻塞网络。 |
 | `image_picker 1.2.4` | [社区主包 1.2.3](https://gitcode.com/CPF-Flutter/flutter_packages/blob/da84860027e1ebfff08798b8ee1d9f2cc29a6fca/packages/image_picker/image_picker/pubspec.yaml) 低于根下限，引用 `oh-3.44.9-dev` | 后置。UI 进程调系统照片选择能力，仅处理用户选择的内容，验证取消、临时 URI 和权限。 |
-| `mobile_scanner 7.5.0` | 已锁包无 OHOS 注册；camera 插件不等于整套扫码实现 | 后置。单独评估系统扫码能力与授权；始终只在 UI 进程，扩展不能加载相机模块。离线文件/文本导入保持独立。 |
+| `mobile_scanner 7.5.0` | 已锁包无 OHOS 注册；camera 插件不等于整套扫码实现 | 普通包在 UI 进程接 [ScanKit 和系统选图](../flutter/ProfileQr.ets)，无 ScanKit 的电脑通过本地选图与 zxing2 离线解码。复用上游链接解析，系统扫码页及相册仍待真机验证；扩展不加载相机模块。 |
 
 即使主包替换能编译，也要比对 `platform_interface` 版本、插件注册、嵌套 Git ref、传递依赖与许可证。只在隔离模块固定已核对的提交，不在根 `dependency_overrides` 降级或使用长期浮动分支。社区[第三方库目录](https://gitcode.com/CPF-Flutter/docs/blob/6f96fba14ab957f03ea4a7ee7c607a0a1e55851a/ThirdpartyLibrarites.md)用于发现候选，不是本项目验收记录。
 

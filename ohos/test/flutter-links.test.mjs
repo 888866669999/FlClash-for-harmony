@@ -11,7 +11,20 @@ const action = 'ohos.want.action.viewData';
 function harness() {
   const sends = [];
   const calls = [];
+  const channels = [];
+  class NetworkEvents {
+    foreground() { this.active = true; }
+    detach() { this.closed = true; }
+  }
+  class EventChannel {
+    constructor(messenger, name) {
+      assert.equal(name, 'org.flclash.harmony/network');
+      this.messenger = messenger;
+    }
+    setStreamHandler(handler) { this.messenger.network = handler; }
+  }
   class SharedEntry {
+    onForeground() {}
     onCreate() { calls.push('create'); }
     onNewWant() { calls.push('want'); }
     configureFlutterEngine() { calls.push('attach'); }
@@ -20,6 +33,10 @@ function harness() {
   let channel;
   class MethodChannel {
     constructor(messenger, name) {
+      if (name === 'org.flclash.harmony/profile-qr') {
+        messenger.qr = this;
+        return;
+      }
       assert.equal(name, 'com.follow.clash/link');
       channel = this;
     }
@@ -31,18 +48,31 @@ function harness() {
   }
   const out = {};
   load(out, name => ({
-    '@ohos/flutter_ohos': { MethodChannel },
+    '@ohos/flutter_ohos': { MethodChannel, EventChannel },
+    './NetworkEvents': { NetworkEvents },
+    './ProfileQr': { ProfileQr: class {} },
     '@kit.AbilityKit': { AbilityConstant: { LaunchReason: { START_ABILITY: 1 } } },
     './SharedEntry': { default: SharedEntry },
   })[name]);
   const app = new out.default();
-  const engine = { getDartExecutor: () => ({ getBinaryMessenger: () => ({}) }) };
+  function createEngine() {
+    const messenger = {
+      setMessageHandler(name, handler) {
+        assert.equal(name, 'org.flclash.harmony/network');
+        assert.equal(handler, null);
+        this.removed = true;
+      },
+    };
+    channels.push(messenger);
+    return { getDartExecutor: () => ({ getBinaryMessenger: () => messenger }) };
+  }
+  const engine = createEngine();
   return {
-    calls, sends,
+    calls, sends, channels, foreground: () => app.onForeground(),
     start: (uri, launchReason = 1) => app.onCreate({ action, uri }, { launchReason }),
     receive: (uri, verb = action, launchReason = 1) => app.onNewWant({ uri, action: verb }, { launchReason }),
     attach: () => app.configureFlutterEngine(engine),
-    replace: () => app.configureFlutterEngine({ ...engine }),
+    replace: () => app.configureFlutterEngine(createEngine()),
     cleanupOld: () => app.cleanUpFlutterEngine(engine),
     detach() { app.cleanUpFlutterEngine(engine); assert.equal(channel.handler, null); },
     take(method = 'takeLinks') {
@@ -124,4 +154,20 @@ test('pending links are bounded without collapsing independent user requests', (
   for (let i = 0; i < 10; i++) h.receive(hot);
   h.attach();
   assert.deepEqual(h.take(), [cold, ...Array(7).fill(hot)]);
+});
+
+test('only the current engine receives foreground refreshes and owns QR and network channels', () => {
+  const h = harness();
+  h.attach();
+  h.replace();
+  h.cleanupOld();
+  h.foreground();
+  const [old, current] = h.channels;
+  assert.equal(old.network.closed, true);
+  assert.equal(old.network.active, undefined);
+  assert.equal(old.removed, true);
+  assert.equal(old.qr.handler, null);
+  assert.equal(current.network.active, true);
+  assert.equal(current.removed, undefined);
+  assert.ok(current.qr.handler);
 });

@@ -195,7 +195,7 @@ test('window failure preserves PC identity and keeps the Flutter lifecycle intac
 });
 
 function documents({ source = new Uint8Array(), size = source.length, local = true,
-  regular = true, select, save, fault } = {}) {
+  regular = true, select, save, fault, imageOnly = false } = {}) {
   const uri = 'file://docs/fixture.yaml';
   const events = [];
   const written = [];
@@ -204,6 +204,7 @@ function documents({ source = new Uint8Array(), size = source.length, local = tr
   class DocumentViewPicker {
     select(options) {
       assert.deepEqual([options.maxSelectNumber, options.selectMode], [1, 'file']);
+      assert.deepEqual(options.fileSuffixFilters, imageOnly ? ['.png,.jpg,.jpeg,.webp,.bmp,.gif'] : undefined);
       events.push('select');
       return select ? select() : [uri];
     }
@@ -268,7 +269,7 @@ function documents({ source = new Uint8Array(), size = source.length, local = tr
       notImplemented: () => resolve({ code: 'unsupported' }),
     });
   });
-  return { call, events, written, chunks, uri };
+  return { call, events, written, chunks, uri, image: () => out.Documents.pick({}, true) };
 }
 
 test('document picker handles short reads and writes without dropping or duplicating bytes', async () => {
@@ -285,6 +286,17 @@ test('document picker handles short reads and writes without dropping or duplica
   assert.deepEqual(writer.events, ['save', 'open:7', 'sync', 'close']);
   assert.deepEqual(Buffer.concat(writer.written), Buffer.from(source));
   for (const { chunks } of [reader, writer]) assert.equal(Math.max(...chunks), 256 * 1024);
+});
+
+test('QR document picker restricts extensions, omits the name and enforces the same read guards', async () => {
+  const source = new Uint8Array([1, 2, 3]);
+  const docs = documents({ source, imageOnly: true });
+  assert.deepEqual(await docs.image(), new Map([['bytes', source]]));
+  assert.deepEqual(docs.events, ['select', 'open:6', 'close']);
+  assert.equal(await documents({ imageOnly: true, select: () => [] }).image(), null);
+  for (const bad of [{ local: false }, { size: 32 * 1024 * 1024 + 1 }, { regular: false }]) {
+    await assert.rejects(documents({ ...bad, imageOnly: true }).image(), /open/);
+  }
 });
 
 test('picker cancellation releases the single request slot, without opening a file', async () => {

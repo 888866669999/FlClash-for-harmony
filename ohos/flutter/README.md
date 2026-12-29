@@ -54,13 +54,27 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 
 用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试，未在 MatePad 上运行本包。
 
+**窗口恢复未通过**：API 26 电脑模拟器在同一进程最小化后回到前台，曾出现内容区全黑或图标黑块。此时仍可收到生命周期和网络事件。回归需对比恢复前后画面，包括侧栏图标、选中标记和操作区，不能只检查日志或等待窗口缩放后再截图。尚未确认真机是否受影响。
+
 ## 开发包的边界
 
 - [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
 - [后端](ohos_backend.dart)通过 `concord_start`、`FfiFrameChannel`、`CoreClient` 与 `RpcCoreApi` 接入真实核心，校验协议 1、OHOS、非特权身份与会话代次。重连只重建会话。UI 与核心同进程，内存卡只计一次进程 RSS。
-- 普通包、两种模拟器实验包及 `-VpnCheck` 只声明 `INTERNET`。仅 `-VpnOwnerCheck` 还声明 `GET_NETWORK_INFO`，用于扩展网络监听。API 26 真机使用普通调试 Profile 安装含 `READ_PASTEBOARD` 的验收包时曾返回 `9568289`。保留系统文件选择入口；键盘输入不等于应用获准读取其他应用的剪贴板，跨应用粘贴导入仍待验证。
-- 本包跳过应用更新、启动及定时资源更新和 VPN 自启；原版网络检测等仍可能访问网络。用合成配置验证，不要导入个人订阅。VPN 按钮报告启动失败，不伪造已连接。看到扫码、系统集成或 Tailscale 入口不代表可用。
+- 普通包和 `-VpnOwnerCheck` 仅声明 `INTERNET` 与 `GET_NETWORK_INFO`：前者由 UI 进程观察默认网络，后者由扩展监听。两个模拟器实验包及 `-VpnCheck` 只声明 `INTERNET`。API 26 真机使用普通调试 Profile 安装含 `READ_PASTEBOARD` 的验收包时曾返回 `9568289`。保留系统文件选择入口；键盘输入不等于应用获准读取其他应用的剪贴板，跨应用粘贴导入仍待验证。
+- 普通包沿用上游启动时的资源检查。声明流程通过并完成初始化后，应用每 20 分钟按上游设置检查到期资源，已启用自动更新的订阅可能访问网络。没有后台准时执行保证，Android 专用的崩溃降级机制也未移植。实验及验收包不挂载这两个更新入口。应用自身更新与 VPN 自启仍关闭；VPN 按钮报告启动失败，不伪造已连接。用合成配置验证，不要导入个人订阅。
 - 保留上游 `CoreBackend` 与 FFI，只在鸿蒙后端协调启动、停止和重连。系统 VPN 必须由 `VpnExtensionAbility` 管理。核心放在哪个进程仍取决于真机验证，**同一产品不能同时运行两个 Concord**。见[进程边界](../research/flutter-migration.md#单核心与跨进程边界)。
+
+## 网络与二维码导入
+
+- 普通包的 [NetworkEvents](NetworkEvents.ets) 在启动、网络回调和回前台时复核默认网络。仅发送 Wi-Fi、VPN 网络是否存在和用于比较的上行标识，不取 SSID，不推断 VPN 归属，不改系统 DNS。复用上游 ConnectivityManager 与 200 ms 去抖。读取失败有限重试，不当作断网。
+- [普通包资源宿主](ohos_resource_host.dart) 在同进程核心启动后、建会话前注册。此包没有 VPN 扩展；资源套接字按系统路由出站，不绑定物理网络，禁止此后端启动隧道。不得把无回调的宿主带入 VPN 包。扩展持核时须使用真实保护回调，并重新验证资源下载和切网。
+- 配置页仍用上游添加菜单、链接解析与导入动作。[扫码入口](ProfileQr.ets) 在触控模式优先调用系统 ScanKit，可从相册选图；桌面模式或默认扫码不可用时选图识别。无 ScanKit 或相册选择器不支持（801）时用文件选择器。对已选照片解码返回 801 时直接复用这张照片，不再弹选择器。[Dart 离线解码器](ohos_profile_qr.dart.in) 处理一张本地图片，输入上限 32 MiB、3200 万像素，解码长边最多 2048 像素。取消无操作，无有效内容使用上游提示。不申请相机或全图库权限。识别订阅地址后的下载仍需联网。
+- API 26 电脑模拟器无 ScanKit：已验取消、空白 PNG 提示、合成分享码导入和同一窗口 700×1586 → 1459×1459 → 2090×1394 物理像素下的选择保持。触控系统相机、相册和真实网络切换另验，不代表手机扫描页面已与上游一致。
+
+两条下载路径分别在 API 26 电脑模拟器使用合成数据验证，未测公网订阅或系统隧道：
+
+1. **上游配置下载**：用定向端口转发连接主机回环 HTTP 服务。选取含 `flclash://install-config` 的二维码，导入后显示已用 1 MB；长按同步时服务返回 503，界面提示错误且保留 1 MB；再次同步后显示 3 MB。共三次请求，原配置始终选中。此路径由 [Dio](../../lib/models/profile.dart) 下载，不验证核心套接字。
+2. **Concord 规则集**：独立测试入口连接模拟器内的回环 HTTP 服务。不注册宿主时应用配置后检查远程规则集失败，服务端零请求；注册资源宿主后仍拒绝开启隧道，应用配置并检查规则集可读到 YAML 域名规则，首次请求一次，重建会话再应用后累计两次，缓存读取未额外请求。
 
 ## 外部配置链接
 
@@ -160,19 +174,19 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 ```powershell
 flutter pub get
 flutter analyze --no-fatal-infos
-flutter test test/common/link_test.dart ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
+flutter test test/common/link_test.dart ohos/test/ohos_network_test.dart ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
 & $node --test --test-concurrency=3 ohos/test/*.test.mjs
 ./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
 Push-Location build/ohos-flutter/x64
 try {
-    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart test/common/link_test.dart
-    & $cpf --no-version-check test --no-pub build/desktop_test.dart test/common/link_test.dart
+    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart build/qr_test.dart test/common/link_test.dart
+    & $cpf --no-version-check test --no-pub build/desktop_test.dart build/qr_test.dart test/common/link_test.dart
 } finally {
     Pop-Location
     & $node ohos/flutter/project.mjs clean x64
 }
 ```
 
-[project.mjs](project.mjs) 拷贝当前工作树的源码、资源和插件，不修改根仓库和子模块。按上游源码匹配次数应用平台补丁；缺少或重复锚点时停止。CPF 临时用 SDK Material 导出替代 `material_ui 1.12.0`，去掉其不再使用的 `cupertino_ui 1.1.7`。仅扩展持核测试入口直接导入 `material_ui`，该投影还校验其依赖类型为直接依赖。其余锁文件变化一律拒绝。投影关闭桌面 `native` 与 `setup` 构建项，单独校验 SQLite 映射。
+[project.mjs](project.mjs) 拷贝当前工作树的源码、资源和插件，不修改根仓库和子模块。按上游源码匹配次数应用平台补丁；缺少或重复锚点时停止。CPF 临时用 SDK Material 导出替代 `material_ui 1.12.0`，去掉其不再使用的 `cupertino_ui 1.1.7`。仅扩展持核测试入口直接导入 `material_ui`，该投影还校验其依赖类型为直接依赖。普通包单独加入 [zxing2 0.2.4](https://pub.dev/packages/zxing2)（BSD-3-Clause），版本与归档 SHA-256 在投影脚本中固定，构建前后核对整份锁文件。其余锁文件变化一律拒绝。投影关闭桌面 `native` 与 `setup` 构建项，单独校验 SQLite 映射。
 
-界面检查对比五个 UI 目录和三份响应式源文件；本基线 257 份中 256 份逐字节一致，唯一例外是内存卡同进程判断。更新上游时只维护确实需要的平台差异，不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
+界面检查对比五个 UI 目录和三份响应式源文件；普通包本基线 257 份中 255 份逐字节一致，两个例外仅为内存卡同进程条件和添加配置菜单的二维码分流条件。实验投影不改二维码条件。更新上游时只维护确实需要的平台差异，不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。

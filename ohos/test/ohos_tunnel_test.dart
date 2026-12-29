@@ -24,7 +24,7 @@ const _stopSteps = ['tun.stop', 'engine.stop', 'stopped', 'release'];
 
 final class _Fixture implements TunnelPort {
   final channel = TestSessionChannel();
-  late final backend = HarmonyBackend(channel: channel, start: noopStart);
+  late final HarmonyBackend backend;
   final steps = <String>[];
   final failures = <String>{};
   final entered = Completer<void>();
@@ -34,6 +34,14 @@ final class _Fixture implements TunnelPort {
   var handle = 71;
   var _state = 'initial';
   var _sub = 0;
+
+  _Fixture({bool resourcesOnly = false}) {
+    backend = HarmonyBackend(
+      channel: channel,
+      start: noopStart,
+      resourceHost: resourcesOnly ? (_) => fail('unexpected FFI call') : null,
+    );
+  }
 
   Future<void> open() async {
     channel.inner.sentListener = _respond;
@@ -127,6 +135,21 @@ void main() {
   setUp(() {
     loadAppLocalizations(const Locale('en'));
   });
+
+  test(
+    'a resource-only session cannot start a tunnel, even after restart',
+    () async {
+      final f = _Fixture(resourcesOnly: true);
+      addTearDown(f.backend.close);
+      await f.open();
+      await expectLater(f.backend.startTunnel(f), throwsUnsupportedError);
+      await f.backend.restart();
+      await expectLater(f.backend.startTunnel(f), throwsUnsupportedError);
+      expect(f.channel.helloCount, 2);
+      expect(f.channel.inner.calls('engine.start'), isEmpty);
+      expect(f.steps, isEmpty);
+    },
+  );
 
   test(
     'uses the returned parameters and rejects two concurrent owners',
