@@ -66,7 +66,7 @@ export function serve(params: string, exit: (ok: boolean) => void): void {
     throw new Error('Invalid owner launch');
   }
   const service: LocalService = new LocalService(directory, parts[1], parts[2], () => {
-    exit(service.close());
+    service.close().then(exit);
   }, (lease: Lease) => new EngineCheck(lease.active, lease, hold).run(directory), false);
   hilog.info(0, 'OwnerLab', 'owner.ready');
 }

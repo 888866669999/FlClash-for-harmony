@@ -35,6 +35,8 @@ export class TunnelCoordinator {
   private target?: boolean;
   private immediate: boolean = false;
   private busy: boolean = false;
+  private shutdownTask?: Promise<void>;
+  private finishShutdown?: () => void;
   private wanted: boolean = false;
   private timer: number = -1;
   private wake?: () => void;
@@ -103,7 +105,7 @@ export class TunnelCoordinator {
   }
 
   start(): void {
-    if (this.phase === Phase.Unknown || this.wanted) {
+    if (this.shutdownTask || this.phase === Phase.Unknown || this.wanted) {
       return;
     }
     this.wanted = true;
@@ -131,6 +133,19 @@ export class TunnelCoordinator {
     if (this.active(this.generation)) {
       this.release(Fault.None);
     }
+  }
+
+  shutdown(): Promise<void> {
+    if (!this.shutdownTask) {
+      this.shutdownTask = new Promise<void>((resolve) => {
+        this.finishShutdown = resolve;
+      });
+      this.stop();
+      if (this.settled || this.phase === Phase.Unknown) {
+        this.finishShutdown?.();
+      }
+    }
+    return this.shutdownTask;
   }
 
   private active(generation: number): boolean {
@@ -208,6 +223,7 @@ export class TunnelCoordinator {
         this.begin();
       }
     }
+    this.finishShutdown?.();
   }
 
   private limit(duration: number, fault: Fault): void {
@@ -261,6 +277,7 @@ export class TunnelCoordinator {
     this.fault = Fault.Cleanup;
     this.move(Phase.Unknown);
     this.interrupt();
+    this.finishShutdown?.();
   }
 
   private async waitForCheck(): Promise<boolean> {

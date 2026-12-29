@@ -143,6 +143,9 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
       return;
     }
     this.release();
+    if (this.service) {
+      await this.service.close();
+    }
     try {
       await this.tunnel?.destroy();
     } catch {
@@ -161,7 +164,6 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
 
   private release(): void {
     this.closed = true;
-    this.service?.close();
     clearTimeout(this.watchdog);
     this.channel?.close();
     this.channel = undefined;
@@ -173,6 +175,7 @@ export default class CoreVpnExtensionAbility extends VpnExtensionAbility {
     }
     hilog.info(0, 'CoreProbe', 'extension.destroyed');
     this.release();
+    this.service?.close();
     this.tunnel?.destroy().catch(() => hilog.warn(0, 'CoreProbe', 'extension.cleanup_failed'));
   }
 }

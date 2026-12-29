@@ -436,21 +436,37 @@ test('an unconfirmed release blocks the next start, even after the endpoint vani
   assert.equal(x.timers.size, 0);
 });
 
-for (const failure of ['unknown', 'markFailure', 'clearFailure', 'destroy', 'none']) {
+for (const failure of ['unknown', 'markFailure', 'clearFailure', 'none', 'destroy', 'destroyTimeout', 'destroyUnknown', 'destroyNoReceipt']) {
   test(`a new controller only sees absence after confirmed cleanup: ${failure}`, async () => {
-    const x = setup({ [failure]: true });
+    const confirmed = failure === 'none' || failure === 'destroy';
+    const gate = Promise.withResolvers();
+    const x = setup({
+      markFailure: failure === 'markFailure',
+      clearFailure: failure === 'clearFailure' || failure === 'destroyNoReceipt',
+      unknown: failure === 'unknown' || failure === 'destroyUnknown',
+      release: gate.promise,
+    });
     await x.start();
     x.ui.hide();
-    if (failure === 'destroy') x.destroy(); else x.ui.stop();
+    if (failure.startsWith('destroy')) {
+      x.destroy();
+      await x.advance(failure === 'destroyTimeout' ? 5001 : 200);
+      assert.equal(x.stats.closes, failure === 'destroyTimeout' ? 1 : 0);
+      assert.equal(x.stats.releases, 0);
+    } else {
+      x.ui.stop();
+    }
+    gate.resolve();
     await x.advance(11000);
     assert.equal(x.stats.closes, 1);
     assert.equal(x.stats.runs, failure === 'markFailure' ? 0 : 1);
+    assert.equal(x.stats.releases, x.stats.runs);
     const next = x.page();
     await x.advance(3000);
-    assert.equal(x.state(), failure === 'none' ? 'Idle' : 'ServiceLost');
+    assert.equal(x.state(), confirmed ? 'Idle' : 'ServiceLost');
     next.start();
     await x.advance(150);
-    assert.equal(x.stats.starts, failure === 'none' ? 2 : 1);
+    assert.equal(x.stats.starts, confirmed ? 2 : 1);
   });
 }
 
