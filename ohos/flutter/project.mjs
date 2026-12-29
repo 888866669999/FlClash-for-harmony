@@ -183,11 +183,11 @@ export function checkInputs() {
   }
 }
 
-export function checkResolution(resolved) {
+export function checkResolution(resolved, vpnOwner = false) {
   const expected = read('pubspec.lock')
     .replace(/^  cupertino_ui:\n(?:    .*\n)+/m, '')
     .replace(/^  material_ui:\n(?:    .*\n)+/m, `  material_ui:
-    dependency: "direct overridden"
+    dependency: "${vpnOwner ? 'direct main' : 'direct overridden'}"
     description:
       path: cpf_material
       relative: true
@@ -272,7 +272,15 @@ function project(out, mode, device) {
     write(join(out, `lib/common/${name}.dart`), read(`ohos/flutter/${name}.dart`));
   }
   if (device) device.prepareDevice(read, (name, content) => write(join(out, name), content), adapt);
-  if (mode === 'owner-lab') write(join(out, 'lib/owner_lab.dart'), read('ohos/test/owner/main.dart.in'));
+  if (mode === 'owner-lab' || mode === 'vpn-owner') {
+    write(join(out, 'lib/owner_lab.dart'), read('ohos/test/owner/main.dart.in'));
+    if (mode === 'vpn-owner') {
+      const spec = adapt('pubspec.yaml', read('pubspec.yaml'));
+      if (!/^dependencies:$/m.test(spec) || /^  material_ui:/m.test(spec)) throw new Error('Review VPN owner dependencies');
+      write(join(out, 'pubspec.yaml'), spec.replace(/^dependencies:$/m, 'dependencies:\n  material_ui: 1.12.0'));
+      write(join(out, 'lib/vpn_owner.dart'), read('ohos/test/owner/vpn.dart.in'));
+    }
+  }
   if (mode === 'tunnel-lab') write(join(out, 'lib/tunnel_lab.dart'), read('ohos/test/tunnel/main.dart.in'));
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
   if (profileLinks) copy('test/common/link_test.dart');
@@ -304,11 +312,13 @@ export function profileLinkSkill() {
 
 async function host(out, target, mode, device) {
   const lab = mode === 'tunnel-lab';
-  const owner = mode === 'owner-lab';
+  const vpnOwner = mode === 'vpn-owner';
+  const owner = mode === 'owner-lab' || vpnOwner;
+  if (vpnOwner !== existsSync(join(out, 'lib/vpn_owner.dart'))) throw new Error('Mismatched VPN owner projection');
   if (owner !== existsSync(join(out, 'lib/owner_lab.dart'))) throw new Error('Mismatched owner lab projection');
   if (Boolean(device) !== existsSync(join(out, 'lib/core/system_check.dart'))) throw new Error('Mismatched device VPN projection');
   if (lab !== existsSync(join(out, 'lib/tunnel_lab.dart'))) throw new Error('Mismatched tunnel lab projection');
-  checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'));
+  checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'), vpnOwner);
   checkFrontend(out);
   const dir = join(out, 'ohos');
   const assets = join(out, 'build/ohos/flutter_assets');
@@ -330,7 +340,7 @@ async function host(out, target, mode, device) {
     device.deviceHost(copy, (name, content) => write(join(dir, name), content), dependencies);
   } else if (owner) {
     const { ownerHost } = await import('../test/owner/project.mjs');
-    ownerHost(copy, (name, content) => write(join(dir, name), content), dependencies);
+    ownerHost(copy, (name, content) => write(join(dir, name), content), dependencies, vpnOwner);
   } else if (lab) {
     for (const name of ['EntryAbility', 'TunnelPeer']) {
       copy(`ohos/test/tunnel/${name}.ets`, `${main}/ets/entryability/${name}.ets`);
@@ -350,13 +360,15 @@ async function host(out, target, mode, device) {
   copy('assets/images/icon.png', `${main}/resources/base/media/glyph.png`);
   const bundle = JSON.parse(read('ohos/AppScope/app.json5'));
   const [id, label] = {
+    'vpn-owner': ['vpncheck', 'VPN Owner'],
     'vpn-check': ['vpncheck', 'VPN Check'], 'owner-lab': ['ownerlab', 'Owner Lab'],
     'tunnel-lab': ['tunnellab', 'Tunnel Lab'], '': ['flutterlab', 'Flutter Dev'],
   }[mode];
   bundle.app.bundleName = 'org.flclash.harmony.' + id;
   const module = JSON.parse(read(`ohos/${main}/module.json5`));
-  if (!device) delete module.module.extensionAbilities;
-  if (lab || owner) module.module.deviceTypes = ['2in1'];
+  if (!device && !vpnOwner) delete module.module.extensionAbilities;
+  if (vpnOwner) module.module.requestPermissions.push({ name: 'ohos.permission.GET_NETWORK_INFO' });
+  if (lab || mode === 'owner-lab') module.module.deviceTypes = ['2in1'];
   if (!mode) module.module.abilities[0].skills.push(profileLinkSkill());
   write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
   write(join(dir, `${main}/module.json5`), JSON.stringify(module));
@@ -375,7 +387,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   if (process.argv.length > 5) throw new Error('Select only one projection mode');
   if (mode === 'vpn-check' && target !== 'arm64') throw new Error('Expected arm64 for the VPN device check');
   const device = mode === 'vpn-check' ? await import('../test/vpn/project.mjs') : undefined;
-  if (mode && !device && (!['owner-lab', 'tunnel-lab'].includes(mode) || target !== 'x64')) {
+  if (mode === 'vpn-owner' && target !== 'arm64') throw new Error('Expected arm64 for the VPN owner');
+  if (mode && !device && mode !== 'vpn-owner' && (!['owner-lab', 'tunnel-lab'].includes(mode) || target !== 'x64')) {
     throw new Error('Expected x64 for the isolated simulator labs');
   }
   if (!['x64', 'arm64'].includes(target)) throw new Error('Expected x64 or arm64');

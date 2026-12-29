@@ -59,6 +59,14 @@ final class _OwnerStatus {
   final bool endpointAbsent;
 }
 
+Future<String> inspectOwner() async {
+  try {
+    return await _channel.invokeMethod<String>('inspect') ?? 'unknown';
+  } catch (_) {
+    return 'unknown';
+  }
+}
+
 Future<_OwnerStatus> _status(String method) async {
   final String? raw = await _channel.invokeMethod<String>(method);
   return _OwnerStatus.parse(raw);
@@ -73,11 +81,21 @@ Future<void> _safeReport(String stage) async {
   } catch (_) {}
 }
 
-Future<void> _run() async {
-  var stage = 'start';
+Future<bool> runOwnerCheck({
+  bool recover = false,
+  bool exitClient = false,
+}) async {
+  var stage = recover ? 'recover' : 'start';
   try {
-    var state = await _status('start');
-    await _report('start.ok');
+    var state = recover ? await _status('recover') : await _status('start');
+    if (recover &&
+        (state.phase != 'running' ||
+            state.generation != 1 ||
+            !state.sameInstance ||
+            state.checks < 1)) {
+      throw StateError('No active owner');
+    }
+    await _report('$stage.ok');
     stage = 'running';
     final runningDeadline = DateTime.now().add(_runningTimeout);
     while (state.phase != 'running' ||
@@ -106,6 +124,10 @@ Future<void> _run() async {
     stage = 'disconnect';
     await _channel.invokeMethod<void>('disconnect');
     await _report('disconnect.ok');
+    if (exitClient && !recover) {
+      await _channel.invokeMethod<void>('exitClient');
+      throw StateError('Client exit failed');
+    }
     await Future<void>.delayed(const Duration(milliseconds: 5800));
 
     stage = 'attach';
@@ -160,6 +182,7 @@ Future<void> _run() async {
     }
     await _report('cleanup.ok');
     await _report('PASS');
+    return true;
   } catch (error, stack) {
     final line = RegExp(
       r'owner_lab\.dart:(\d+)',
@@ -175,6 +198,7 @@ Future<void> _run() async {
       await _channel.invokeMethod<void>('disconnect');
     } catch (_) {}
     await _safeReport(failure);
+    return false;
   }
 }
 
@@ -186,5 +210,5 @@ void main() {
       child: Center(child: Text('OwnerLab')),
     ),
   );
-  unawaited(_run());
+  unawaited(runOwnerCheck());
 }

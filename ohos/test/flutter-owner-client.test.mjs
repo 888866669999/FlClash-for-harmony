@@ -202,7 +202,7 @@ function host(options = {}) {
   const messenger = {};
   let channel;
   let active;
-  let serverState;
+  let serverState = options.runningServer;
   const control = {
     exchangeControl(directory, raw) {
       if (!serverState) {
@@ -217,7 +217,7 @@ function host(options = {}) {
     },
   };
   class FlutterAbility {
-    context = { filesDir };
+    context = { filesDir, applicationInfo: { name: 'org.flclash.harmony.ownerlab' } };
     configureFlutterEngine() { lifecycle.push('configure'); }
     cleanUpFlutterEngine() { lifecycle.push('cleanup'); }
   }
@@ -245,12 +245,14 @@ function host(options = {}) {
     },
   };
   const owner = loadOwner(control, util);
+  const child = evaluate(new URL('./owner/ChildLauncher.ets', import.meta.url), {
+    '@kit.AbilityKit': { childProcessManager }, './CoreOwner': {},
+  });
   const entry = evaluate(entryUrl, {
-    '@kit.AbilityKit': { childProcessManager },
-    '@kit.ArkTS': { util },
+    './OwnerLauncher': child,
+    '@kit.ArkTS': { util, process: { ProcessManager: class { exit() { throw new Error('unexpected exit'); } } } },
     '@kit.PerformanceAnalysisKit': { hilog: { info: (...args) => logs.push(args) } },
     '@ohos/flutter_ohos': { FlutterAbility, MethodChannel },
-    './CoreOwner': {},
     '../service/TunnelSnapshot': snapshot,
     './OwnerLink': owner,
   });
@@ -278,7 +280,7 @@ function host(options = {}) {
     lifecycle,
     channel,
     get server() { return serverState; },
-    get app() { return active; },
+    reopen: () => active.configureFlutterEngine(engine),
     cleanup: () => active.cleanUpFlutterEngine(engine),
   };
 }
@@ -310,7 +312,7 @@ function secrets(h) {
 }
 
 test('EntryAbility shells out to the referenced child and keeps the client library isolated', () => {
-  const entry = readFileSync(entryUrl, 'utf8');
+  const entry = readFileSync(entryUrl, 'utf8') + readFileSync(new URL('./owner/ChildLauncher.ets', import.meta.url), 'utf8');
   const link = readFileSync(linkUrl, 'utf8');
   const native = readFileSync(new URL('./owner/client.cpp', import.meta.url), 'utf8');
   const types = readFileSync(new URL('./owner/types/index.d.ts', import.meta.url), 'utf8');
@@ -547,7 +549,51 @@ test('Flutter engine teardown while discovery is pending invalidates the launch'
   const h = host({ preflight: gate.promise });
   const attempt = h.invoke('start');
   h.cleanup();
+  h.reopen();
   gate.resolve('absent');
   assert.equal((await attempt).ok, false);
   assert.equal(h.starts.length, 0);
+  assert.equal((await h.invoke('inspect')).value, 'absent');
+});
+
+test('cold recovery cannot take control of a replacement instance', async () => {
+  const live = server(randomUUID(), randomUUID(), { tamperAttach: true });
+  live.coord.start(); live.coord.requestTraffic(); live.coord.requestTraffic();
+  const h = host({ runningServer: live });
+  assert.equal((await h.invoke('inspect')).value, 'running');
+  assert.equal((await h.invoke('recover')).ok, false);
+  assert.equal((await h.invoke('stop')).ok, false);
+  assert.deepEqual(live.frames.map(f => f.op), ['Attach', 'Attach']);
+});
+
+test('reopened UI resumes the running instance without Start, a new child or a saved ticket', async () => {
+  const previous = server(randomUUID(), randomUUID(), { linger: 0 });
+  previous.coord.start();
+  previous.coord.requestTraffic();
+  previous.coord.requestTraffic();
+  previous.coord.beat();
+  const h = host({ runningServer: previous });
+  assert.equal((await h.invoke('inspect')).value, 'running');
+  assert.equal(parseView(await h.invoke('recover')).checks, 2);
+  assert.equal((await h.invoke('start')).ok, false);
+  assert.equal((await h.invoke('recover')).ok, false);
+  assert.equal((await h.invoke('exitClient')).ok, false);
+  assert.equal((await h.invoke('disconnect')).ok, true);
+  previous.coord.beat();
+  assert.equal(parseView(await h.invoke('attach')).checks, 3);
+  assert.equal(parseView(await h.invoke('stop')).phase, 'stopping');
+  assert.equal(parseView(await h.invoke('cleanup')).endpointAbsent, true);
+  assert.equal(h.starts.length, 0);
+  assert.equal(previous.frames.filter(f => f.op === 'Start' || f.ticket).length, 0);
+  assert.equal(previous.frames.filter(f => f.op === 'Stop').length, 1);
+});
+
+test('recover never creates an owner when no live generation exists', async () => {
+  for (const options of [{}, { preflight: '' }, { runningServer: server(randomUUID(), randomUUID()) }]) {
+    const h = host(options);
+    assert.equal((await h.invoke('recover')).ok, false);
+    assert.equal((await h.invoke('exitClient')).ok, false);
+    assert.equal((await h.invoke('start')).ok, false);
+    assert.deepEqual(h.starts, []);
+  }
 });

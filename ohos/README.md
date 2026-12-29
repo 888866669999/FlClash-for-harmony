@@ -5,9 +5,11 @@
 | 要验证的内容 | 构建入口 | 能力边界 |
 | --- | --- | --- |
 | 原版页面、代理组、本地文件、手机 / 平板 / 电脑与自由多窗 | [Flutter Developer](flutter/README.md) · `flutter/build.ps1` | 独立包 `org.flclash.harmony.flutterlab`，在 UI 进程运行 Concord；已构建两种架构，在三种模拟器验证。**没有 VPN 扩展**。 |
+| 原版仪表盘触发系统 TUN 验收 | [VPN Check](flutter/README.md#arm64-系统隧道验收) · `flutter/build.ps1 -Abi arm64-v8a -VpnCheck` | UI 持有 Concord，扩展交付描述符。仅验证本应用单地址。 |
+| VPN 扩展独占内核、控制端重连及停止 | [VPN Owner Check](flutter/README.md#arm64-扩展持核验收) · `flutter/build.ps1 -Abi arm64-v8a -VpnOwnerCheck` | 与上一行共用调试包名，不能并装。独立测试页，不是普通版；退出 UI 后的保活与回收未通过。 |
 | 原生 VPN 生命周期、套接字保护、限时本机隧道 | [原生诊断包](#构建未签名开发包) · `build-hap.ps1` | 保留已有 ArkUI 和 `VpnExtensionAbility`，通过 C++ Node-API 对接 Concord。下方 R1–R4 真机记录属于这条路径。 |
 
-电脑或系统自由多窗使用桌面交互；导航和代理列数保留[上游布局](../lib/common/layout.dart)的窗口宽度规则。小窗也可以显示底栏。两种构建不共享授权、配置或运行状态；都不是日常代理包。
+电脑或系统自由多窗使用桌面交互；导航和代理列数保留[上游布局](../lib/common/layout.dart)的窗口宽度规则。小窗也可以显示底栏。普通版和原生诊断包不共享授权、配置或运行状态。以上都不是日常代理包。
 
 ## 原生诊断包：本地配置与服务验证
 

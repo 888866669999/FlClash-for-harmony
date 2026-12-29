@@ -1,16 +1,14 @@
-import { childProcessManager } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
+import { process, util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   FlutterAbility, FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult
 } from '@ohos/flutter_ohos';
-import './CoreOwner';
+import { OwnerLauncher } from './OwnerLauncher';
 import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { OwnerLink } from './OwnerLink';
 
-const resultStage = /^(PASS|(start|running|disconnect|attach|checks|stop|cleanup)\.ok|FAIL\.close)$/;
-const failedStage = /^FAIL\.(start|running|disconnect|attach|checks|stop|cleanup|close)\.(StateError|TimeoutException|PlatformException|Error)\.[0-9]{1,5}(\.[0-9]{1,5})?$/;
-const CHILD = 'entry/ets/entryability/CoreOwner.ets';
+const resultStage = /^(PASS|(start|recover|running|disconnect|attach|checks|stop|cleanup)\.ok|FAIL\.close)$/;
+const failedStage = /^FAIL\.(start|recover|running|disconnect|attach|checks|stop|cleanup|close)\.(StateError|TimeoutException|PlatformException|Error)\.[0-9]{1,5}(\.[0-9]{1,5})?$/;
 const START_TIMEOUT_MS = 10000;
 const RETRY_MS = 100;
 
@@ -30,28 +28,81 @@ function pause(ms: number): Promise<void> {
   });
 }
 
-export default class EntryAbility extends FlutterAbility implements MethodCallHandler {
+export default class EntryAbility extends FlutterAbility {
+  private engine?: FlutterEngine;
   private channel?: MethodChannel;
-  private started: boolean = false;
-  private expected: string = '';
-  private link?: OwnerLink;
+  private session?: OwnerSession;
 
   configureFlutterEngine(engine: FlutterEngine): void {
+    this.detach();
     super.configureFlutterEngine(engine);
     const messenger = engine.getDartExecutor().getBinaryMessenger();
+    this.engine = engine;
+    this.session = new OwnerSession(this.context.filesDir, this.context.applicationInfo.name);
     this.channel = new MethodChannel(messenger, 'org.flclash.harmony/ownerLab');
-    this.channel.setMethodCallHandler(this);
+    this.channel.setMethodCallHandler(this.session);
   }
 
   cleanUpFlutterEngine(engine: FlutterEngine): void {
-    this.channel?.setMethodCallHandler(null);
-    this.channel = undefined;
-    this.disconnect();
-    this.expected = '';
+    if (engine === this.engine) {
+      this.detach();
+    }
     super.cleanUpFlutterEngine(engine);
   }
 
+  private detach(): void {
+    this.channel?.setMethodCallHandler(null);
+    this.channel = undefined;
+    this.engine = undefined;
+    this.session?.dispose();
+    this.session = undefined;
+  }
+}
+
+class OwnerSession implements MethodCallHandler {
+  private readonly directory: string;
+  private readonly bundle: string;
+  private closed: boolean = false;
+  private inspecting: boolean = false;
+  private observed?: TunnelSnapshot;
+  private started: boolean = false;
+  private readonly launcher: OwnerLauncher = new OwnerLauncher();
+  private expected: string = '';
+  private link?: OwnerLink;
+  private allowExit: boolean = false;
+
+  constructor(directory: string, bundle: string) {
+    this.directory = directory;
+    this.bundle = bundle;
+  }
+
+  dispose(): void {
+    this.closed = true;
+    this.launcher.dispose();
+    this.disconnect();
+    this.observed = undefined;
+  }
+
+  private async inspect(): Promise<string> {
+    this.observed = undefined;
+    this.inspecting = true;
+    try {
+      const probe = await OwnerLink.inspect(this.directory);
+      if (this.closed) {
+        throw new Error('Owner detached');
+      }
+      this.observed = probe.snapshot;
+      return probe.status;
+    } finally {
+      this.inspecting = false;
+    }
+  }
+
   onMethodCall(call: MethodCall, result: MethodResult): void {
+    if (this.closed || this.inspecting) {
+      result.error('session', 'Owner session unavailable', null);
+      return;
+    }
     if (call.method === 'report') {
       const stage = String(call.argument('stage'));
       if (resultStage.test(stage) || failedStage.test(stage)) {
@@ -60,21 +111,42 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
       result.success(null);
       return;
     }
-    if (call.method === 'start') {
+    if (call.method === 'inspect' && !this.started) {
+      this.run(result, 'inspect', () => this.inspect());
+      return;
+    }
+    if (call.method === 'start' || call.method === 'recover') {
       if (this.started) {
-        result.error('start', 'Owner already started', null);
+        result.error(call.method, 'Owner already started', null);
         return;
       }
       this.started = true;
-      this.run(result, 'start', () => this.start());
+      if (call.method === 'recover') {
+        this.run(result, 'recover', () => this.attach(true));
+      } else {
+        this.run(result, 'start', () => this.start());
+      }
+      return;
+    }
+    if (call.method === 'exitClient') {
+      if (!this.allowExit || this.link || !this.expected || this.closed ||
+        this.bundle !== 'org.flclash.harmony.vpncheck') {
+        result.error('exit', 'Owner client exit unavailable', null);
+        return;
+      }
+      this.allowExit = false;
+      hilog.info(0, 'OwnerLab', 'client.exiting');
+      new process.ProcessManager().exit(0);
       return;
     }
     if (call.method === 'disconnect') {
+      this.allowExit = this.link?.state().phase === Phase.Running;
       this.disconnect();
       result.success(null);
       return;
     }
     if (call.method === 'attach') {
+      this.allowExit = false;
       this.run(result, 'attach', () => this.attach());
       return;
     }
@@ -102,33 +174,24 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   }
 
   private async start(): Promise<string> {
-    if (!childProcessManager.isArkChildProcessSupported()) {
-      throw new Error('Owner child unsupported');
-    }
-    await OwnerLink.requireAbsent(this.context.filesDir);
-    if (!this.channel) {
-      throw new Error('Child launch cancelled');
+    await OwnerLink.requireAbsent(this.directory);
+    if (this.closed) {
+      throw new Error('Owner launch cancelled');
     }
     const instance = util.generateRandomUUID(false);
     const ticket = util.generateRandomUUID(false);
     if (!instance || !ticket) {
       throw new Error('Owner start unavailable');
     }
-    try {
-      await childProcessManager.startArkChildProcess(CHILD, {
-        entryParams: this.context.filesDir + '|' + instance + '|' + ticket
-      });
-    } catch {
-      throw new Error('Child launch failed');
-    }
-    if (!this.channel) {
+    await this.launcher.launch(this.bundle, this.directory, instance, ticket);
+    if (this.closed) {
       throw new Error('Owner detached');
     }
     this.expected = instance;
     const deadline = Date.now() + START_TIMEOUT_MS;
     let link: OwnerLink | undefined;
-    while (!link && this.channel && Date.now() < deadline) {
-      const candidate = new OwnerLink(this.context.filesDir, instance, ticket);
+    while (!link && !this.closed && Date.now() < deadline) {
+      const candidate = new OwnerLink(this.directory, instance, ticket);
       let attached: TunnelSnapshot | undefined;
       try {
         attached = await candidate.attach();
@@ -136,7 +199,7 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
         candidate.dispose();
         throw new Error('Owner attach failed');
       }
-      if (!this.channel) {
+      if (this.closed) {
         candidate.dispose();
         throw new Error('Owner detached');
       }
@@ -157,7 +220,7 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     const owner: OwnerLink = link;
     try {
       const started = await owner.start();
-      if (started.generation !== 1 || !this.channel) {
+      if (started.generation !== 1 || this.closed) {
         throw new Error('Owner start unconfirmed');
       }
       const result = this.summary(owner, false);
@@ -169,14 +232,16 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     }
   }
 
-  private async attach(): Promise<string> {
-    if (!this.expected || this.link) {
+  private async attach(recover: boolean = false): Promise<string> {
+    const baseline = recover ? this.observed : undefined;
+    const instance = recover ? baseline?.instance : this.expected;
+    if (!instance || this.link || this.closed) {
       throw new Error('Owner attach unavailable');
     }
-    const link = new OwnerLink(this.context.filesDir, this.expected);
+    const link = new OwnerLink(this.directory, instance);
     let attached: TunnelSnapshot | undefined;
     try {
-      attached = await link.attach();
+      attached = await link.attach(baseline);
     } catch {
       link.dispose();
       throw new Error('Owner attach failed');
@@ -184,6 +249,14 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     if (!attached || attached.generation !== 1 || attached.phase !== Phase.Running || attached.checks < 1) {
       link.dispose();
       throw new Error('Owner not running');
+    }
+    if (this.closed || this.link || attached.errorCode !== Fault.None) {
+      link.dispose();
+      throw new Error('Stale owner attach');
+    }
+    if (recover) {
+      this.expected = instance;
+      this.observed = undefined;
     }
     const summary = this.summary(link, false);
     this.link = link;

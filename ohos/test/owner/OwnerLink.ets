@@ -12,6 +12,11 @@ function pause(ms: number): Promise<void> {
   });
 }
 
+export interface OwnerInspection {
+  status: string;
+  snapshot?: TunnelSnapshot;
+}
+
 export class OwnerLink {
   private readonly directory: string;
   private readonly expected: string;
@@ -40,7 +45,7 @@ export class OwnerLink {
     this.stopped = undefined;
   }
 
-  private async exchange(op: Operation, ticket: string = ''): Promise<TunnelSnapshot | undefined> {
+  private async exchange(op: Operation, ticket: string = '', baseline?: TunnelSnapshot): Promise<TunnelSnapshot | undefined> {
     const previous = this.current;
     const id = util.generateRandomUUID(false);
     const frame = request(id, op, previous?.instance ?? '', previous?.generation ?? 0, ticket);
@@ -51,24 +56,40 @@ export class OwnerLink {
     if (raw === 'absent' || !raw) {
       return undefined;
     }
-    const next = response(raw, id, this.expected, previous);
+    const next = response(raw, id, this.expected, previous ?? baseline);
     this.current = next;
     return next;
   }
 
-  static async requireAbsent(directory: string): Promise<void> {
+  static async inspect(directory: string): Promise<OwnerInspection> {
     const id = util.generateRandomUUID(false);
     const frame = request(id, Operation.Attach, '', 0, '');
-    if (await client.exchangeControl(directory, frame) !== 'absent') {
+    try {
+      const raw: string = await client.exchangeControl(directory, frame);
+      if (raw === 'absent') {
+        return { status: 'absent' };
+      }
+      const state = response(raw, id, '');
+      if (state.phase === Phase.Running && state.generation === 1 && state.checks > 0) {
+        return { status: 'running', snapshot: state };
+      }
+    } catch {
+      return { status: 'unknown' };
+    }
+    return { status: 'unknown' };
+  }
+
+  static async requireAbsent(directory: string): Promise<void> {
+    if ((await OwnerLink.inspect(directory)).status !== 'absent') {
       throw new Error('Existing or uncertain owner');
     }
   }
 
-  async attach(): Promise<TunnelSnapshot | undefined> {
+  async attach(baseline?: TunnelSnapshot): Promise<TunnelSnapshot | undefined> {
     if (this.closed || this.current) {
       throw new Error('Owner already attached');
     }
-    return this.exchange(Operation.Attach);
+    return this.exchange(Operation.Attach, '', baseline);
   }
 
   async start(): Promise<TunnelSnapshot> {

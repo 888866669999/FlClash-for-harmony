@@ -5,6 +5,7 @@ param(
     [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'x86_64',
     [switch]$Offline,
     [switch]$OwnerLab,
+    [switch]$VpnOwnerCheck,
     [switch]$TunnelLab,
     [switch]$VpnCheck,
     [switch]$KeepWork
@@ -26,15 +27,25 @@ $permissions = 'ohos.permission.INTERNET'
 $libraries = @('libflutter.so', 'libconcord.so', 'libflclash_sqlite3.so')
 $entry = 'lib/main.dart'
 $artifactName = "FlClash-Flutter-$Abi-unsigned.hap"
-if ([int]$OwnerLab.IsPresent + [int]$VpnCheck.IsPresent + [int]$TunnelLab.IsPresent -gt 1) {
+$isolated = $OwnerLab -or $VpnOwnerCheck
+$hasExtension = $VpnOwnerCheck -or $VpnCheck
+if ([int]$VpnOwnerCheck.IsPresent + [int]$OwnerLab.IsPresent + [int]$VpnCheck.IsPresent + [int]$TunnelLab.IsPresent -gt 1) {
     throw 'Select only one test package.'
+}
+if ($isolated) { $libraries += @('libflclash_bridge.so', 'libflclash_client.so') }
+if ($VpnOwnerCheck) {
+    if ($target -ne 'arm64') { throw 'The VPN owner check requires an ARM64 device.' }
+    $mode += 'vpn-owner'
+    $bundle = 'org.flclash.harmony.vpncheck'
+    $permissions = 'ohos.permission.GET_NETWORK_INFO,ohos.permission.INTERNET'
+    $entry = 'lib/vpn_owner.dart'
+    $artifactName = 'FlClash-VpnOwnerCheck-arm64-v8a-unsigned.hap'
 }
 if ($OwnerLab) {
     if ($target -ne 'x64') { throw 'Use the x86_64 simulator alone for the owner lab.' }
     $mode += 'owner-lab'
     $bundle = 'org.flclash.harmony.ownerlab'
     $devices = '2in1'
-    $libraries += @('libflclash_bridge.so', 'libflclash_client.so')
     $entry = 'lib/owner_lab.dart'
     $artifactName = 'FlClash-OwnerLab-x86_64-unsigned.hap'
 }
@@ -103,7 +114,7 @@ function Test-FlutterHap($path) {
         $ability = $module.abilities[0]
         if ($manifest.app.bundleName -cne $bundle -or $manifest.app.debug -ne $true -or
             $manifest.app.compileSdkVersion -ne $sdk.version -or $api.compatible -ne 26 -or $api.target -ne 26 -or
-            $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -ne [int]$VpnCheck.IsPresent -or
+            $module.abilities.Count -ne 1 -or $ability.name -cne 'EntryAbility' -or $module.extensionAbilities.Count -ne [int]$hasExtension -or
             (($module.requestPermissions.name | Sort-Object) -join ',') -cne $permissions -or
             (($module.deviceTypes | Sort-Object) -join ',') -cne $devices -or
             (($ability.supportWindowMode | Sort-Object) -join ',') -cne 'floating,fullscreen,split' -or
@@ -126,7 +137,7 @@ function Test-FlutterHap($path) {
             ($links[0].uris.host -join ',') -cne 'install-config,install-config,install-config') {
             throw 'Incorrect profile link handlers.'
         }
-        if ($VpnCheck) {
+        if ($hasExtension) {
             $vpn = $module.extensionAbilities[0]
             if ($vpn.type -cne 'vpn' -or $vpn.name -cne 'CoreVpnExtensionAbility' -or $vpn.exported -ne $false -or
                 $vpn.srcEntry -cne './ets/extension/CoreVpnExtensionAbility.ets') { throw 'Incorrect device VPN extension.' }
@@ -147,7 +158,7 @@ function Test-FlutterHap($path) {
                     [BitConverter]::ToUInt16($header, 16) -ne 3 -or
                     [BitConverter]::ToUInt16($header, 18) -ne $machine) { throw "Wrong ELF: $name" }
             } finally { $stream.Dispose() }
-            if ($OwnerLab -and $name -ne 'libflutter.so') {
+            if ($isolated -and $name -ne 'libflutter.so') {
                 $stream = $entry.Open()
                 try {
                     $packed = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
@@ -177,8 +188,8 @@ try {
     $env:OHOS_SDK_NATIVE = "$cli/sdk/default/openharmony/native"
     $env:PATH = "$cpf/bin;$cli/bin;$cli/tool/node;$cli/tool/jre/bin;$cli/sdk/default/openharmony/toolchains;" + $env:PATH
     $env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
-    $env:FLCLASH_SERVICE_LAB = if ($OwnerLab) { '1' } else { '0' }
-    $env:FLCLASH_CONCORD_ONLY = if ($OwnerLab) { '0' } else { '1' }
+    $env:FLCLASH_SERVICE_LAB = if ($isolated) { '1' } else { '0' }
+    $env:FLCLASH_CONCORD_ONLY = if ($isolated) { '0' } else { '1' }
     $pubArgs = @()
     if ($Offline) { $pubArgs += '--offline'; $env:CARGO_NET_OFFLINE = 'true' }
     & $node "$PSScriptRoot/project.mjs" project $target @mode
@@ -201,7 +212,7 @@ try {
     Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libconcord.so" -Destination $libs
     if ($mode.Count) {
         $bridge = $libraries[-1]
-        $sources = if ($OwnerLab) {
+        $sources = if ($isolated) {
             Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libflclash_bridge.so" -Destination $libs
             @("$repo/ohos/native/control_bridge.cpp", "$repo/ohos/test/owner/client.cpp")
         } elseif ($VpnCheck) {
@@ -211,7 +222,7 @@ try {
             @("$repo/ohos/native/packet_probe.cpp", "$repo/ohos/test/tunnel/peer.cpp",
               "$repo/ohos/test/tunnel/loopback_host.cpp", "$repo/ohos/test/tunnel/descriptors.cpp")
         }
-        if (!$OwnerLab) { $sources += "$repo/ohos/native/proxy_probe.cpp" }
+        if (!$isolated) { $sources += "$repo/ohos/native/proxy_probe.cpp" }
         $ndk = $env:OHOS_SDK_NATIVE
         & "$ndk/llvm/bin/clang.exe" "--target=$arch-linux-ohos" "--sysroot=$ndk/sysroot" -D__MUSL__ -DFLCLASH_SERVICE_LAB=1 `
             -std=c++17 -fexceptions -fvisibility=hidden -Wall -Wextra -Werror -fPIC -O2 -shared `
@@ -224,7 +235,7 @@ try {
         $needed = foreach ($line in $dynamic) {
             if ($line -match '\(NEEDED\).*?\[([^\]]+)\]') { $Matches[1] }
         }
-        if ($OwnerLab) {
+        if ($isolated) {
             $bytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$libs/$bridge"))
             if (!($dynamic -match '\bnapi_module_register\b') -or !($dynamic -match '\bdl_iterate_phdr\b') -or
                 !$bytes.Contains('exchangeControl') -or

@@ -1,0 +1,114 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'owner_lab.dart' show inspectOwner, runOwnerCheck;
+
+void main() {
+  runApp(const MaterialApp(home: _Check()));
+}
+
+class _Check extends StatefulWidget {
+  const _Check();
+
+  @override
+  State<_Check> createState() => _CheckState();
+}
+
+class _CheckState extends State<_Check> {
+  String? _owner;
+  bool _started = false;
+  bool? _passed;
+
+  @override
+  void initState() {
+    super.initState();
+    _inspect();
+  }
+
+  Future<void> _inspect() async {
+    if (_owner != null) setState(() => _owner = null);
+    final owner = await inspectOwner();
+    if (mounted) setState(() => _owner = owner);
+  }
+
+  Future<void> _start({bool recover = false, bool exitClient = false}) async {
+    if (_started || _owner != (recover ? 'running' : 'absent')) return;
+    setState(() => _started = true);
+    final passed = await runOwnerCheck(
+      recover: recover,
+      exitClient: exitClient,
+    );
+    if (mounted) setState(() => _passed = passed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh =
+        WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'zh';
+    final label = switch (_passed) {
+      true => zh ? '已验证重连和停止回执' : 'Reconnect and stop receipt verified',
+      false =>
+        zh ? '未通过，请检查系统 VPN 状态' : 'Check failed. Inspect system VPN status.',
+      null => zh ? '正在验证，请稍候…' : 'Checking…',
+    };
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'FlClash · VPN Owner',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  zh
+                      ? '仅测试本应用到 192.0.2.2 的流量。已有 VPN 可能断开。测试结束后自动停止。'
+                      : 'Only this app to 192.0.2.2. May disconnect another VPN. Stops after the check.',
+                ),
+                const SizedBox(height: 24),
+                if (_started) Text(label),
+                if (!_started && _owner == null)
+                  Text(zh ? '正在检查现有服务…' : 'Checking for an existing service…'),
+                if (!_started && _owner == 'absent')
+                  FilledButton(
+                    onPressed: () => _start(),
+                    child: Text(zh ? '开始验证' : 'Start check'),
+                  ),
+                if (!_started && _owner == 'absent')
+                  TextButton(
+                    onPressed: () => _start(exitClient: true),
+                    child: Text(
+                      zh
+                          ? '启动并退出测试界面（最多运行 60 秒）'
+                          : 'Start and exit this UI (up to 60 seconds)',
+                    ),
+                  ),
+                if (!_started && _owner == 'unknown')
+                  Text(
+                    zh
+                        ? '无法确认上次服务已清理，已阻止启动。请先核对系统 VPN 状态。'
+                        : 'Previous cleanup is unconfirmed. Start blocked. Check system VPN status.',
+                  ),
+                if (!_started && _owner == 'running')
+                  TextButton(
+                    onPressed: () => _start(recover: true),
+                    child: Text(
+                      zh ? '接回并停止现有测试' : 'Resume and stop existing check',
+                    ),
+                  ),
+                if (!_started && _owner != null && _owner != 'absent')
+                  TextButton(
+                    onPressed: _inspect,
+                    child: Text(zh ? '重新检查' : 'Check again'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

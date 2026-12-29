@@ -86,7 +86,7 @@
 
 **真机准入**：将实验对端换为 `VpnExtensionAbility`，仅在扩展内创建和销毁系统连接；先用本包的单地址路由验证 TUN 交付、逐套接字 `protect`、授权撤销和回收。核对后台冻结、进程退出、切换网络及迟到回执。未通过不得启用共享客户端的连接按钮，也不能在保护失败时改走直连。`Developer` 的 [setup](../../lib/providers/actions/setup.dart) 还会跳过监听，不能只移除启动拦截就报告已连接。
 
-**对照路线**：若真机不能可靠地在主进程运行核心，将唯一的 Concord 迁入扩展，移除本地核心入口和内存条件，并验证受控会话重连。下图只描述该备选方案：
+**扩展持核路线**：[ARM64 持核验收](../flutter/README.md#arm64-扩展持核验收)已在独立测试界面验证：同一扩展可跨控制端离线继续收发，接回后能主动停止。退出 UI 进程则观察到系统销毁扩展，未取得完整回执。两种情况不能合并验收。下图是普通版的目标边界，不是已接入的功能：
 
 ```text
 上游 Dart 页面 → 现有 Provider → CoreBackend
@@ -99,6 +99,8 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 ```
 
 [FlutterPage](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterPage.ets) / [FlutterEntry](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterEntry.ets) 是宿主嵌入入口；[MethodChannel](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/plugin/common/MethodChannel.ets) 和 [EventChannel](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/plugin/common/EventChannel.ets) 解决 Flutter 与宿主的通信，**不解决** UI 与 VPN 扩展不同进程的问题。
+
+切换普通版前先确认未授权和未连接时的本地配置操作不依赖运行中的 VPN。上游页面仍调用原来的 `CoreBackend` 和 `CoreClient`，在鸿蒙侧替换会话通道，不把扩展的控制快照冒充完整 RPC 响应。接回必须校验刚检查的实例、代次和序号，控制端不得重放启动。主动退出须等清理回执；系统强制回收时，先以受支持的系统能力确认旧 VPN 清理，不能仅凭进程消失清除未确认标记。满足以上条件后再移除普通版的本地 FFI 启动入口和同进程内存条件，禁止并行持有两份核心。
 
 建议 DTO 统一 `schemaVersion`、`instance`、`generation`、`seq`、`requestId`、`revision`，ID 使用稳定字符串。命令回执仅表示被接收，最终状态依快照。遇到旧代消息丢弃，缺口主动重取，未知枚举降级到“未知”而不是“已连接”。引擎销毁取消 UI 订阅，不停止隧道；返回导航由一层决定，避免两端同时 pop。状态推送不包含 FD、签名材料、原始订阅地址或核心 IPC 令牌。
 

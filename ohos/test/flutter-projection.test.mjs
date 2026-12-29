@@ -85,6 +85,10 @@ test('only the CPF material export and its unused cupertino dependency may chang
     source: path
     version: "1.12.0+cpf"`);
   checkResolution(projected.replaceAll('\n', '\r\n'));
+  const vpnOwner = projected.replace('material_ui:\n    dependency: "direct overridden"', 'material_ui:\n    dependency: "direct main"');
+  checkResolution(vpnOwner, true);
+  assert.throws(() => checkResolution(vpnOwner), /dependency change/);
+  assert.throws(() => checkResolution(projected, true), /dependency change/);
   assert.throws(() => checkResolution(lock), /dependency change/);
   assert.throws(() => checkResolution(projected.replace('cpf_material', 'other')), /dependency change/);
   assert.throws(() => checkResolution(projected.replace('3.9.3', '3.9.4')), /dependency change/);
@@ -181,6 +185,10 @@ test('the tunnel lab requires an isolated x64 projection and a matching host', t
   mkdirSync(device, { recursive: true });
   writeFileSync(join(device, 'system_check.dart'), 'device');
   rejects(['host', 'arm64'], /Mismatched device VPN projection/);
+  rejects(['project', 'x64', 'vpn-owner'], /Expected arm64/);
+  rejects(['host', 'arm64', 'vpn-owner'], /Mismatched VPN owner projection/);
+  writeFileSync(join(device, '../vpn_owner.dart'), 'vpn-owner');
+  rejects(['host', 'arm64', 'vpn-check'], /Mismatched VPN owner projection/);
   rejects(['project', 'arm64', 'owner-lab'], /Expected x64/);
   rejects(['project', 'x64', 'owner-lab', 'tunnel-lab'], /only one projection mode/);
   rejects(['host', 'x64', 'owner-lab'], /Mismatched owner lab projection/);
