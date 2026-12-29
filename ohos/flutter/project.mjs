@@ -105,6 +105,10 @@ export const edits = {
   [memoryCard]: [
     ['widget.coreInProcess ?? system.isAndroid;', 'widget.coreInProcess ?? (system.isAndroid || system.isOhos);'],
   ],
+  'lib/manager/app_manager.dart': [
+    windowImport,
+    ['AnimatedVisibility.sidebar(', 'HarmonySidebar('],
+  ],
   'lib/manager/theme_manager.dart': [
     windowImport,
     ['  final inputs = (', '  final inputs = (\n    desktop: ref.watch(harmonyDesktopProvider),'],

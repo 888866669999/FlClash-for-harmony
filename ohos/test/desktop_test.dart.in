@@ -13,6 +13,8 @@ import 'package:fl_clash/views/dashboard/dashboard.dart';
 import 'package:fl_clash/views/dashboard/flow.dart';
 import 'package:fl_clash/views/dashboard/widgets/widgets.dart';
 import 'package:fl_clash/views/navigation.dart';
+import 'package:fl_clash/views/proxies/card.dart';
+import 'package:fl_clash/views/proxies/proxies.dart';
 import 'package:fl_clash/widgets/widgets.dart'
     show FloatingNavigationBar, NavigationSidebar;
 import 'package:flutter/foundation.dart';
@@ -22,6 +24,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prism_ui/ohos_input.dart';
 import 'package:prism_ui/scroll_behavior.dart';
+import 'package:prism_ui/selection_mark.dart' show SelectionBadge;
 import 'package:prism_ui/text_selection_controls.dart';
 import 'package:prism_ui/theme_data.dart';
 
@@ -41,6 +44,123 @@ void main() {
     _resizeDashboard,
     variant: TargetPlatformVariant.only(TargetPlatform.ohos),
   );
+  testWidgets(
+    'the desktop proxy tab keeps its selection and adapts its grid and actions',
+    _resizeProxies,
+    variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+  );
+}
+
+Future<void> _resizeProxies(WidgetTester tester) async {
+  harmonyDesktop.value = true;
+  addTearDown(() => harmonyDesktop.value = false);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final profile = Profile.normal().copyWith(
+    currentGroupName: 'Selector',
+    selectedMap: {'Selector': 'Lab 4'},
+  );
+  final groups = [
+    Group(
+      name: 'Selector',
+      type: GroupType.Selector,
+      hidden: false,
+      now: 'Lab 4',
+      all: List.generate(24, (i) => Proxy(name: 'Lab $i', type: 'Direct')),
+    ),
+  ];
+  final container = ProviderContainer(
+    overrides: [
+      initProvider.overrideWithBuild((_, _) => true),
+      profilesProvider.overrideWith(() => TestProfiles([profile])),
+      currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+      currentGroupsStateProvider.overrideWithValue(GroupsState(value: groups)),
+      groupsProvider.overrideWithValue(groups),
+      proxiesStyleSettingProvider.overrideWithBuild(
+        (_, _) => const ProxiesStyleProps(
+          type: ProxiesType.tab,
+          layout: ProxiesLayout.standard,
+        ),
+      ),
+      currentPageLabelProvider.overrideWithBuild((_, _) => PageLabel.proxies),
+      navigationItemsStateProvider.overrideWithValue(
+        NavigationItemsState(
+          value: navigation.getItems(hasProxies: true, trafficStatistics: true),
+        ),
+      ),
+    ],
+  );
+  addTearDown(container.dispose);
+  globalState.container = container;
+  final page = find.byType(ProxiesView);
+  final cards = find.byType(ProxyCard);
+  Object? mounted;
+  for (final (size, columns, destinations) in const [
+    (Size(368, 834), 2, 4),
+    (Size(800, 780), 3, 6),
+    (Size(1100, 500), 4, 6),
+    (Size(1707, 1043), 6, 6),
+    (Size(320, 697), 2, 4),
+    (Size(1707, 1043), 6, 6),
+  ]) {
+    tester.view.physicalSize = size;
+    if (mounted != null) await tester.pump();
+    container.read(viewSizeProvider.notifier).value = size;
+    if (mounted == null) {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TestApp(child: HomePage()),
+        ),
+      );
+    }
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: '$size');
+    mounted ??= tester.state(page);
+    expect(tester.state(page), same(mounted));
+    final nav = container.read(navigationStateProvider);
+    expect(nav.pageLabel, PageLabel.proxies);
+    expect(nav.navigationItems, hasLength(destinations));
+    expect(
+      find.byType(FloatingNavigationBar),
+      destinations == 4 ? findsOneWidget : findsNothing,
+    );
+    expect(
+      find.byType(NavigationSidebar),
+      destinations == 6 ? findsOneWidget : findsNothing,
+    );
+    if (destinations == 6) {
+      final sidebar = tester.widget<NavigationSidebar>(
+        find.byType(NavigationSidebar),
+      );
+      expect(sidebar.expanded, size.width > 840);
+    }
+    expect(find.byTooltip('Scroll to selected'), findsOneWidget);
+    expect(
+      find.byTooltip('Delay test'),
+      destinations == 6 ? findsOneWidget : findsNothing,
+    );
+    final first = tester.getRect(cards.first);
+    expect(
+      tester.getRect(cards.at(columns - 1)).top,
+      first.top,
+      reason: '$size',
+    );
+    expect(
+      tester.getRect(cards.at(columns)).top,
+      greaterThan(first.top),
+      reason: '$size',
+    );
+    final selected = find.ancestor(
+      of: find.byType(SelectionBadge),
+      matching: cards,
+    );
+    expect(tester.widget<ProxyCard>(selected).proxy.name, 'Lab 4');
+  }
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump(const Duration(seconds: 5));
 }
 
 Future<void> _resizeDashboard(WidgetTester tester) async {
