@@ -3,7 +3,17 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const memoryCard = 'lib/views/dashboard/widgets/memory_info.dart';
+const memoryEdits = {
+  'lib/views/dashboard/widgets/memory_info.dart': [
+    ['widget.coreInProcess ?? system.isAndroid;', 'widget.coreInProcess ?? SupportPlatform.currentPlatform.coreInProcess;'],
+  ],
+  'lib/views/dashboard/dashboard.dart': [
+    ['platform != SupportPlatform.Android', '!platform.coreInProcess'],
+  ],
+  'lib/views/dashboard/flow.dart': [
+    ['widget.platform != SupportPlatform.Android', '!widget.platform.coreInProcess'],
+  ],
+};
 const addProfile = 'lib/views/profiles/add.dart';
 const ordinarySources = {
   'lib/core/ohos_resource_host.dart': 'ohos/flutter/ohos_resource_host.dart',
@@ -96,7 +106,10 @@ export const edits = {
   ],
   'lib/common/path.dart': [['      getDownloadsDirectory;', '      system.isOhos ? () async => null : getDownloadsDirectory;']],
   'lib/enum/enum.dart': [
-    ['  Android;', '  Android,\n  HarmonyOS;'],
+    ['  Android;', `  Android,
+  HarmonyOS;
+
+  bool get coreInProcess => this == Android || this == HarmonyOS;`],
     ['    } else if (system.isAndroid) {', `    } else if (system.isOhos) {
       return SupportPlatform.HarmonyOS;
     } else if (system.isAndroid) {`],
@@ -139,9 +152,7 @@ export const edits = {
       ? '    if (system.isOhos) debouncer.cancel(FunctionTag.networkChange);\n    linkManager.destroy();'
       : '    linkManager.destroy();'],
   ],
-  [memoryCard]: [
-    ['widget.coreInProcess ?? system.isAndroid;', 'widget.coreInProcess ?? (system.isAndroid || system.isOhos);'],
-  ],
+  ...memoryEdits,
   'lib/manager/app_manager.dart': [
     windowImport,
     ['AnimatedVisibility.sidebar(', 'HarmonySidebar('],
@@ -271,7 +282,7 @@ ${next}
 export function checkFrontend(out, ordinary = false) {
   function compare(path) {
     const file = path.replaceAll('\\', '/');
-    const expected = file === memoryCard || (ordinary && file === addProfile)
+    const expected = Object.hasOwn(memoryEdits, file) || (ordinary && file === addProfile)
       ? Buffer.from(adapt(file, read(file), { ordinary }))
       : readFileSync(join(root, path));
     if (!expected.equals(readFileSync(join(out, path)))) {

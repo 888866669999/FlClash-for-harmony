@@ -8,7 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { adapt, checkBundleVersion, checkFrontend, checkInputs, checkResolution, edits, profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const memoryCard = 'lib/views/dashboard/widgets/memory_info.dart';
+const memoryFiles = [
+  'lib/views/dashboard/widgets/memory_info.dart',
+  'lib/views/dashboard/dashboard.dart',
+  'lib/views/dashboard/flow.dart',
+];
 const addProfile = 'lib/views/profiles/add.dart';
 const responsive = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart'];
 const source = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
@@ -16,7 +20,7 @@ const source = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n',
 test('the upstream entrypoint and pages are reused with only process and QR dispatch exceptions', () => {
   checkInputs();
   for (const path of Object.keys(edits)) {
-    if (path !== memoryCard && path !== addProfile) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
+    if (!memoryFiles.includes(path) && path !== addProfile) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
     assert.doesNotMatch(path, /(?:generated\/|\.g\.dart$|\.freezed\.dart$)/);
   }
   const main = adapt('lib/main.dart', source('lib/main.dart'));
@@ -34,9 +38,18 @@ test('OS checks work on both the CPF host tester and the device runtime', () => 
   }
 });
 
-test('only the in-process flag changes in the dashboard so FFI RSS is not counted twice', () => {
-  assert.equal(adapt(memoryCard, source(memoryCard)), source(memoryCard).replace(
-    'widget.coreInProcess ?? system.isAndroid;', 'widget.coreInProcess ?? (system.isAndroid || system.isOhos);'));
+test('only the process check changes for RSS and both memory editor layouts', () => {
+  const [card, grid, flow] = memoryFiles;
+  const types = 'lib/enum/enum.dart';
+  assert.match(adapt(types, source(types)), /bool get coreInProcess => this == Android \|\| this == HarmonyOS;/);
+  for (const ordinary of [true, false]) {
+    assert.equal(adapt(card, source(card), { ordinary }), source(card).replace(
+      'widget.coreInProcess ?? system.isAndroid;', 'widget.coreInProcess ?? SupportPlatform.currentPlatform.coreInProcess;'));
+    for (const [file, variable] of [[grid, 'platform'], [flow, 'widget.platform']]) {
+      assert.equal(adapt(file, source(file), { ordinary }), source(file).replace(
+        variable + ' != SupportPlatform.Android', '!' + variable + '.coreInProcess'));
+    }
+  }
 });
 
 test('the lab skips both boot and recurring resource updates', () => {
@@ -178,6 +191,7 @@ function projectedFrontend(t) {
     cpSync(join(root, 'lib', name), join(dir, 'lib', name), { recursive: true });
   }
   for (const path of responsive) cpSync(join(root, path), join(dir, path));
+  for (const file of memoryFiles) writeFileSync(join(dir, file), adapt(file, source(file)));
   return dir;
 }
 
@@ -192,7 +206,6 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
     ['lib/common/ohos_public_links.dart', 'ohos/flutter/ohos_public_links.dart.in'],
   ];
   mkdirSync(join(dir, 'lib/core'));
-  writeFileSync(join(dir, memoryCard), adapt(memoryCard, source(memoryCard)));
   for (const [mode, content] of [['vpn-check', projected], ['vpn-owner', vpnOwner]]) {
     writeFileSync(lock, content);
     verifyProjection(dir, mode);
@@ -215,10 +228,14 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
 
 test('frontend gate detects a changed page and an extra file in a disposable projection', t => {
   const dir = projectedFrontend(t);
-  assert.throws(() => checkFrontend(dir), /Frontend differs.*memory_info.dart/);
-  writeFileSync(join(dir, memoryCard), adapt(memoryCard, source(memoryCard)) + 'changed');
-  assert.throws(() => checkFrontend(dir), /Frontend differs.*memory_info.dart/);
-  writeFileSync(join(dir, memoryCard), adapt(memoryCard, source(memoryCard)));
+  for (const file of memoryFiles) {
+    const expected = adapt(file, source(file));
+    for (const content of [source(file), expected + 'changed']) {
+      writeFileSync(join(dir, file), content);
+      assert.throws(() => checkFrontend(dir), /Frontend differs/);
+    }
+    writeFileSync(join(dir, file), expected);
+  }
   checkFrontend(dir);
   assert.throws(() => checkFrontend(dir, true), /Frontend differs.*add.dart/);
   const qr = adapt(addProfile, source(addProfile), { ordinary: true });
@@ -233,8 +250,8 @@ test('frontend gate detects a changed page and an extra file in a disposable pro
     assert.throws(() => checkFrontend(dir), /Frontend differs/);
     cpSync(join(root, path), join(dir, path));
   }
-  writeFileSync(join(dir, 'lib/views/dashboard/dashboard.dart'), 'changed');
-  assert.throws(() => checkFrontend(dir), /Frontend differs.*dashboard.dart/);
+  writeFileSync(join(dir, 'lib/views/dashboard/status_settings.dart'), 'changed');
+  assert.throws(() => checkFrontend(dir), /Frontend differs.*status_settings.dart/);
   writeFileSync(join(dir, 'lib/views/extra.dart'), 'extra');
   assert.throws(() => checkFrontend(dir), /Unexpected file count/);
 });

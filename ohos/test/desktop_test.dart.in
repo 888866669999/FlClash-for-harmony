@@ -11,6 +11,8 @@ import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/dashboard/dashboard.dart';
 import 'package:fl_clash/views/dashboard/flow.dart';
+import 'package:fl_clash/views/dashboard/slot_sheet.dart';
+import 'package:fl_clash/views/dashboard/status_settings.dart';
 import 'package:fl_clash/views/dashboard/widgets/current_outbound_toggle.dart';
 import 'package:fl_clash/views/dashboard/widgets/widgets.dart';
 import 'package:fl_clash/views/navigation.dart';
@@ -56,11 +58,108 @@ void main() {
     _resizeDashboard,
     variant: TargetPlatformVariant.only(TargetPlatform.ohos),
   );
+  for (final (platform, desktop) in const [
+    (SupportPlatform.HarmonyOS, false),
+    (SupportPlatform.HarmonyOS, true),
+    (SupportPlatform.Android, false),
+    (SupportPlatform.Windows, true),
+  ]) {
+    for (final width in [320.0, 800.0, 1440.0]) {
+      testWidgets(
+        'memory editor at $width on $platform (desktop input: $desktop)',
+        (tester) => _editMemory(tester, platform, desktop, width),
+        variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+      );
+    }
+  }
   testWidgets(
     'the desktop proxy tab keeps its selection and adapts its grid and actions',
     _resizeProxies,
     variant: TargetPlatformVariant.only(TargetPlatform.ohos),
   );
+}
+
+Future<void> _editMemory(
+  WidgetTester tester,
+  SupportPlatform platform,
+  bool desktop,
+  double width,
+) async {
+  harmonyDesktop.value = desktop;
+  addTearDown(() => harmonyDesktop.value = false);
+  final size = Size(width, 920);
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size;
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final container = _dashboardContainer();
+  container.read(viewSizeProvider.notifier).value = size;
+  container
+      .read(appSettingProvider.notifier)
+      .update(
+        (s) => s.copyWith(
+          trafficStatistics: false,
+          dashboardWidgets: const [
+            DashboardWidget.currentOutbound,
+            DashboardWidget.memoryInfo,
+          ],
+        ),
+      );
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: TestApp(child: DashboardView(platform: platform)),
+    ),
+  );
+  await tester.pump();
+  Future<void> tap(Finder target) async {
+    if (target.hitTestable().evaluate().isEmpty) {
+      await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
+      await tester.pump();
+    }
+    expect(target.hitTestable(), findsOneWidget);
+    await tester.tap(target);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(tester.takeException(), isNull);
+  }
+
+  await tap(find.byTooltip('Edit'));
+  final wide = width >= 860;
+  final action = find.byTooltip(
+    wide ? 'Replace Memory info' : 'Remove Memory info',
+  );
+  expect(find.byType(MemoryInfo), findsOneWidget);
+  expect(find.byType(StatusSettingsBadge), findsOneWidget);
+  expect(
+    find.byType(MemorySettingsBadge),
+    platform == SupportPlatform.Windows ? findsOneWidget : findsNothing,
+  );
+  await tap(action);
+  if (wide) {
+    final sheet = find.byType(DashboardSlotSheet);
+    await tap(
+      find.descendant(
+        of: sheet,
+        matching: find.bySemanticsLabel('Traffic usage'),
+      ),
+    );
+    expect(sheet, findsNothing);
+    expect(
+      container.read(appSettingProvider).dashboardSlots.last,
+      DashboardWidget.usageToday,
+    );
+  } else {
+    expect(container.read(appSettingProvider).dashboardWidgets, [
+      DashboardWidget.currentOutbound,
+    ]);
+  }
+  await tap(find.byTooltip('Done'));
+  expect(find.byType(MemoryInfo), findsNothing);
+  expect(container.read(appSettingProvider).memoryTrend, isFalse);
+  await tester.pumpWidget(const SizedBox.shrink());
+  await tester.pump(const Duration(seconds: 5));
 }
 
 Future<void> _resizeProxies(WidgetTester tester) async {
