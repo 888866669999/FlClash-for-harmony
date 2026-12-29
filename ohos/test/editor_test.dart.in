@@ -1,0 +1,97 @@
+import 'dart:convert';
+
+import 'package:code_forge/code_forge.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:native/native.dart';
+import 'package:prism_ui/ohos_input.dart';
+
+import 'plugins/code_forge/support.dart';
+
+void main() {
+  setUpAll(initEditorNative);
+
+  test(
+    'multi-chunk UTF-8 uploads and charset conversions use native',
+    () async {
+      final text = 'name: 测试🧪\n' * 40000;
+      final document = await CodeForgeDocument.fromUtf8(utf8.encode(text));
+      final controller = CodeForgeController()..load(document);
+      document.dispose();
+      addTearDown(controller.dispose);
+      expect(controller.lineCount, 40001);
+      expect(utf8.decode(await controller.readBytes()) == text, isTrue);
+      final converted = await transcodeCharset(
+        bytes: [0xc4, 0xe3, 0xba, 0xc3],
+        label: 'GBK',
+        lossy: false,
+      );
+      expect(utf8.decode(converted!), '你好');
+      expect(
+        await transcodeCharset(bytes: [0xc4], label: 'GBK', lossy: false),
+        isNull,
+      );
+    },
+  );
+
+  for (final width in [320.0, 800.0, 1440.0]) {
+    for (final desktop in [false, true]) {
+      testWidgets(
+        'open editor follows free windows at $width (desktop: $desktop)',
+        (tester) => _switchInput(tester, width, desktop),
+        variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+      );
+    }
+  }
+}
+
+Future<void> _switchInput(
+  WidgetTester tester,
+  double width,
+  bool desktop,
+) async {
+  harmonyDesktop.value = desktop;
+  addTearDown(() => harmonyDesktop.value = false);
+  const original = 'abcdefghijklmnopqrstuvwxyz\nmode: rule';
+  final controller = CodeForgeController()..text = original;
+  var menus = 0;
+  await pumpEditor(
+    tester,
+    controller,
+    size: Size(width, 500),
+    onContextMenu: (_, _) => menus++,
+  );
+  final point =
+      tester.getTopLeft(find.byType(CodeForge)) + const Offset(124, 18);
+  await focusEditor(tester);
+  controller.selection = TextSelection.collapsed(offset: controller.length);
+  await typeText(tester, controller, '1');
+  final focus = controller.focusNode;
+  final undo = controller.undoController!;
+  for (final pointer in [desktop, !desktop, desktop]) {
+    final selection = controller.selection;
+    harmonyDesktop.value = pointer;
+    await settle(tester);
+    expect(controller.text, '${original}1');
+    expect(controller.selection, selection);
+    expect(controller.focusNode, same(focus));
+    expect(focus!.hasFocus, isTrue);
+    expect(controller.undoController, same(undo));
+    final before = menus;
+    await tester.longPressAt(point);
+    await settle(tester);
+    expect(menus - before, pointer ? 0 : 1);
+    expect(controller.selection.isCollapsed, pointer);
+    controller.suggestionsNotifier.value = [
+      const CodeForgeSuggestion(label: 'rule'),
+    ];
+    expect(controller.selectedSuggestionNotifier.value, pointer ? 0 : isNull);
+    controller.suggestionsNotifier.value = null;
+  }
+  expect(undo.undo(), isTrue);
+  expect(controller.text, original);
+  expect(undo.redo(), isTrue);
+  expect(controller.text, '${original}1');
+  await tester.pumpWidget(const SizedBox.shrink());
+  controller.dispose();
+}

@@ -29,7 +29,7 @@ function readPin(file, pattern) {
   return value;
 }
 
-function checkElf(readelf, file, soname, dependencies, { exports = [], imports = [] }) {
+function checkElf(readelf, file, soname, dependencies, { exports = [], imports = [], exact = false }) {
   const bytes = readFileSync(file);
   if (soname === bridge) {
     if (!bytes.includes('exportProfile\0')) throw new Error('Missing profile export for ' + abi);
@@ -60,6 +60,7 @@ function checkElf(readelf, file, soname, dependencies, { exports = [], imports =
   for (const dependency of dependencies) {
     if (!needed.has(dependency)) throw new Error(soname + ' does not link ' + dependency);
   }
+  if (exact && needed.size !== dependencies.length) throw new Error(soname + ' links unexpected libraries: ' + [...needed]);
   for (const symbol of exports) {
     if (!defined.has(symbol)) throw new Error(soname + ' does not export ' + symbol);
   }
@@ -67,6 +68,29 @@ function checkElf(readelf, file, soname, dependencies, { exports = [], imports =
     if (!imported.has(symbol)) throw new Error(soname + ' does not import ' + symbol);
   }
   console.log(soname + ': ELF64 ' + arch + '; needs ' + [...needed].join(', '));
+}
+
+function buildFlutterNative(env, readelf) {
+  const rust = readPin('plugins/native/rust/rust-toolchain.toml', /^channel\s*=\s*"(\d+\.\d+\.\d+)"/m);
+  const work = join(root, 'build/ohos-flutter', arch === 'aarch64' ? 'arm64' : 'x64');
+  const targetDir = join(work, 'build/native');
+  const library = 'libnative.so';
+  const flags = [env.CARGO_ENCODED_RUSTFLAGS, '-Clink-arg=-Wl,-soname,' + library,
+    '-Clink-arg=-Wl,-z,defs', '-Clink-arg=-Wl,-z,max-page-size=16384'];
+  execFileSync('cargo.exe', ['+' + rust, 'rustc', '--locked', '--lib', '--release', '--crate-type', 'cdylib',
+    '--target', target, '--target-dir', targetDir], {
+    cwd: join(work, 'plugins/native/rust'), stdio: 'inherit',
+    env: { ...env, RUSTUP_TOOLCHAIN: rust, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') },
+  });
+  const symbols = ['frb_get_rust_content_hash', 'frb_init_frb_dart_api_dl', 'store_dart_post_cobject',
+    'frb_pde_ffi_dispatcher_primary', 'frb_pde_ffi_dispatcher_sync'];
+  for (const operation of ['increment', 'decrement']) {
+    for (const type of ['RopeBridge', 'RopeUpload']) {
+      symbols.push('frbgen_native_rust_arc_' + operation +
+        '_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInner' + type);
+    }
+  }
+  checkElf(readelf, join(targetDir, target, 'release', library), library, ['libc.so'], { exports: symbols, exact: true });
 }
 
 function build() {
@@ -146,6 +170,7 @@ function build() {
     execFileSync(strip, ['--strip-unneeded', '-o', staged, raw], { stdio: 'inherit' });
     checkElf(readelf, staged, library, ['libhilog_ndk.z.so'], { exports: exportsNeeded });
     if (process.env.FLCLASH_CONCORD_ONLY === '1') {
+      if (process.env.FLCLASH_FLUTTER_NATIVE === '1') buildFlutterNative(env, readelf);
       renameSync(staged, join(out, library));
       return;
     }

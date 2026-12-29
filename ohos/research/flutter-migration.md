@@ -71,6 +71,8 @@ Windows 上的 2in1 Emulator 26.0.1.200（API 26）最小化后恢复，曾出�
 
 **实现**：[投影](../flutter/project.mjs)只在 OHOS 副本关闭 `native` 与 `setup` 的桌面构建项，保留其他钩子；`sqlite3` 指向交叉编译的 `libflclash_sqlite3.so`。组装前后检查 `NativeAssetsManifest.json` 的目标、库名与最终 ELF；根工程的桌面构建保持原状。
 
+普通包另用 [native 插件自己的工具链](../../plugins/native/rust/rust-toolchain.toml)和原 `Cargo.lock` 将上游 Rust 库编成 OHOS `cdylib`。只在副本中把 Linux 桌面实现限定为 `not(target_env = "ohos")`，IPC 和全局热键走无桌面服务的分支，不把字体或网络改走 Android。原版 `flutter_rust_bridge` 2.13.0 已能装载 OHOS 的 `libnative.so`，不重新生成绑定，不另写编辑器或通道。`code_forge` 跟随 Prism 的自由多窗模式调整手势和补全，文字、折叠、选区和历史仍由原来的控制器管理。
+
 ## 4. 按文件拆分迁移，而不是把 `isAndroid` 改成 `isMobile`
 
 | 切面 | 上游入口 | 对接方法与不能跳过的检查 |
@@ -122,6 +124,7 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 | --- | --- | --- |
 | 构建 | 固定 CPF、引擎与 HAR，API 26 双 ABI Debug；清单、SQLite 原生资产、Concord 导出和 ELF 检查 | 完整配置路径 Release/AOT、依赖许可证与正式分发 |
 | 页面与交互 | 手机、平板、电脑模拟器；同一代理页缩放、切页、选中保持、文件往返；仪表盘缩放与回宽、共享卡片在两种平台参数下的几何对照 | [窄窗首轮变形复查](../flutter/README.md#设备与输入)、MatePad 上共享客户端、自由多窗动态切换、键鼠与输入法、无障碍、真机玻璃和掉帧 |
+| [编辑器](../flutter/README.md#配置编辑器) | 两种 ABI 的 FRB 库；电脑模拟器的运行时配置搜索、本地编辑、折叠、校验失败、撤销重做和覆盖安装；主机六种窗口输入组合与分段 UTF-8 | MatePad 上的输入法组合、长按选区与自由多窗中途切换、大文件峰值内存 |
 | 服务 | 本地核心握手和配置处理；[跨进程实验](../flutter/README.md#跨进程实验包)验证描述符交付与取消；共享验收包已在真机完成单应用、单地址系统 TUN 收发与回收 | 复测首次授权与撤销、后台冻结和切网；在接入常驻服务之前验证进程死亡重连、路由回滚、DNS 与真实出站 |
 | 维护 | 实际依赖锁、界面差异和锚点负例；保留独立诊断包 | 目标上游版本双 ABI 重建、冷启动和稳态/峰值 RSS、120 Hz 帧预算、升级与回退 |
 

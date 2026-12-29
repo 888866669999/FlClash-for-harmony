@@ -6,11 +6,13 @@
 
 ## 构建
 
-从仓库根目录使用 PowerShell 7。先按[原生工具准备](../README.md#构建未签名开发包)检出含子模块的工作树，准备 Windows x64、MSVC、Git、Rust 1.100.0 的两个 OHOS 目标，以及华为 Command Line Tools 26.0.1.450（SDK 26.0.1.130 / API 26）。不需要先构建诊断包。
+从仓库根目录使用 PowerShell 7。先按[原生工具准备](../README.md#构建未签名开发包)检出含子模块的工作树，准备 Windows x64、MSVC、Git、[Concord 的 Rust 1.100.0](../../concord/rust-toolchain.toml) 的两个 OHOS 目标，以及华为 Command Line Tools 26.0.1.450（SDK 26.0.1.130 / API 26）。普通包还需要 [native 插件的 Rust 1.99.0](../../plugins/native/rust/rust-toolchain.toml)，两者独立锁定。不需要先构建诊断包。
 
 使用独立的 [CPF-Flutter 3.50.0+ohos-0.0.1-pre](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9)，Dart 3.14.0，引擎与 HAR 固定为 `d55dc4bdf08dd31de6cb88fd8e56c8bccea7656b`。根项目仍用其自身的 Flutter 3.50.3，**不要在根目录运行 CPF 的 `pub get` 或 `create`**。以下路径以仓库旁的工具目录为例；已有 SDK 时跳过克隆。
 
 ```powershell
+rustup toolchain install 1.99.0 --profile minimal
+rustup target add --toolchain 1.99.0 x86_64-unknown-linux-ohos aarch64-unknown-linux-ohos
 $env:HARMONY_CLI_HOME = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 $env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
 git clone --depth 1 --branch 3.50.0+ohos-0.0.1-pre --single-branch $env:FLUTTER_GIT_URL ../cpf-sdk-350
@@ -29,7 +31,7 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 | x86_64 模拟器 | `build/ohos-flutter/x64/FlClash-Flutter-x86_64-unsigned.hap` |
 | ARM64，安装前须另签名 | `build/ohos-flutter/arm64/FlClash-Flutter-arm64-v8a-unsigned.hap` |
 
-[脚本](build.ps1)调用 `flutter assemble`（`lib/main.dart`、`DEVELOPER=true`、Debug），安装同架构的本地 HAR，执行 Hvigor、ArkTS 检查和解包验收。只有包名、版本、权限、设备、窗口、资源、原生资产和三份 ELF 均通过才替换同架构旧 HAP。版本名与构建号须在根 `pubspec.yaml`、`AppScope/app.json5` 和最终 HAP 中一致。默认清理本次构建副本，保留成品和校验过的 SQLite 压缩包。该目录仅作构建用途，不放手写文件。
+[脚本](build.ps1)调用 `flutter assemble`（`lib/main.dart`、`DEVELOPER=true`、Debug），安装同架构的本地 HAR，执行 Hvigor、ArkTS 检查和解包验收。只有包名、版本、权限、设备、窗口、资源、原生资产和四份 ELF（Flutter、Concord、SQLite、`libnative.so`）均通过才替换同架构旧 HAP。除引擎外还逐库比对打包前后的 SHA-256。版本名与构建号须在根 `pubspec.yaml`、`AppScope/app.json5` 和最终 HAP 中一致。默认清理本次构建副本，保留成品和校验过的 SQLite 压缩包。该目录仅作构建用途，不放手写文件。
 
 ## 设备与输入
 
@@ -56,6 +58,13 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试，未在 MatePad 上运行本包。
 
 **窗口恢复未通过**：API 26 电脑模拟器在同一进程最小化后回到前台，曾出现内容区全黑或图标黑块。此时仍可收到生命周期和网络事件。回归需对比恢复前后画面，包括侧栏图标、选中标记和操作区，不能只检查日志或等待窗口缩放后再截图。尚未确认真机是否受影响。
+
+### 配置编辑器
+
+普通包沿用[原版页面](../../lib/pages/editor.dart)、[code_forge](../../plugins/code_forge/) 和 [Rust 文本引擎](../../plugins/native/rust/src/editor/)。`RustLib.init()` 由原版绑定加载 `libnative.so`，不依赖桌面 Helper。编辑器与 Prism 共用窗口模式：电脑或自由多窗按桌面处理点选和补全，其他模式支持长按选词。切换时结束旧手势，不重建编辑会话。两种实验包及两种系统验收包均不引入此库。
+
+- **API 26 电脑模拟器**：使用 48 个合成节点，打开运行时配置搜索 `name`，从 1/53 跳到 2/53。编辑本地配置、逐层保存，覆盖安装后注释仍在。验证自动闭合、撤销与重做，错误 YAML 被拦截，放弃修改后原配置未被覆盖。删去测试注释后折叠节点保存，重开仍能折叠和展开。
+- **[CPF 主机测试](../test/editor_test.dart.in)**：320、800、1440 三种逻辑宽度分别从触控、桌面开始，来回切换，检查长按、补全、选区、焦点、草稿及撤销重做。另测 4 万行中英混排及 Emoji 的分段上传、GBK 和截断输入。这里使用 Windows 主机库，不代表平板真机的自由多窗、输入法或性能验收。
 
 ## 开发包的边界
 
@@ -183,15 +192,20 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 ```powershell
 flutter pub get
 flutter analyze --no-fatal-infos
+flutter test test/plugins/code_forge test/pages/editor_test.dart test/pages/editor_load_test.dart test/pages/editor_keyboard_test.dart
 flutter test test/common/link_test.dart ohos/test/ohos_network_test.dart ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
 & $node --test --test-concurrency=3 ohos/test/*.test.mjs
 ./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
+$previousNative = $env:FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR
+$env:FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR = (Resolve-Path build/native_assets/windows).Path
 Push-Location build/ohos-flutter/x64
 try {
-    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib build/desktop_test.dart build/qr_test.dart build/public_links_test.dart test/common/link_test.dart
-    & $cpf --no-version-check test --no-pub build/desktop_test.dart build/qr_test.dart build/public_links_test.dart test/common/link_test.dart
+    $tests = @('test/ohos_editor', 'build/desktop_test.dart', 'build/qr_test.dart', 'build/public_links_test.dart', 'test/common/link_test.dart')
+    & $cpf --no-version-check analyze --no-pub --no-fatal-infos lib plugins/prism_ui/lib plugins/code_forge/lib @tests
+    & $cpf --no-version-check test --no-pub --concurrency=3 @tests
 } finally {
     Pop-Location
+    $env:FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR = $previousNative
     & $node ohos/flutter/project.mjs clean x64
 }
 ```

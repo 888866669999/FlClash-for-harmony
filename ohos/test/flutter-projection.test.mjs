@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { adapt, checkBundleVersion, checkFrontend, checkInputs, checkResolution, edits, profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
+import { adapt, checkBundleVersion, checkEditor, checkFrontend, checkInputs, checkResolution, edits,
+  profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const memoryFiles = [
@@ -195,6 +196,58 @@ function projectedFrontend(t) {
   return dir;
 }
 
+function projectEditor(dir, ordinary) {
+  const files = ['plugins/native/lib', 'plugins/code_forge/lib', 'plugins/code_forge/pubspec.yaml'];
+  if (ordinary) files.push('plugins/native/rust/src', 'plugins/native/rust/Cargo.lock');
+  for (const file of files) cpSync(join(root, file), join(dir, file), { recursive: true });
+  for (const file of Object.keys(edits)) {
+    if (file === 'lib/main.dart' || (ordinary && /^(plugins\/(code_forge|native)\/)/.test(file))) {
+      writeFileSync(join(dir, file), adapt(file, source(file), { ordinary }));
+    }
+  }
+}
+
+test('only ordinary startup loads FRB; OHOS is neither GTK Linux nor Android fonts', () => {
+  const entry = 'lib/main.dart';
+  const main = adapt(entry, source(entry), { ordinary: true });
+  assert.match(main, /await harmonyWindow\.initialize\(\);\s*\}\s*await RustLib\.init\(\);\s*final version = await system\.init/);
+  assert.equal(main.split('RustLib.init()').length, 2);
+  assert.match(adapt(entry, source(entry)), /await harmonyWindow\.initialize\(\);\s*\} else \{\s*await RustLib\.init/);
+  const project = file => adapt(file, source(file), { ordinary: true });
+  const manifest = project('plugins/native/rust/Cargo.toml');
+  assert.ok(manifest.includes('cfg(all(target_os = "linux", not(target_env = "ohos")))'));
+  assert.ok(manifest.includes('cfg(not(any(target_os = "android", target_env = "ohos")))'));
+  for (const module of ['hotkey', 'ipc']) {
+    const code = project(`plugins/native/rust/src/${module}/mod.rs`);
+    assert.ok(code.includes('#[cfg(any(target_os = "android", target_env = "ohos"))]\nmod unsupported;'));
+  }
+  const fonts = project('plugins/native/rust/src/fonts/mod.rs');
+  assert.ok(fonts.includes('#[cfg(target_os = "android")]\n    let families = android::families()?;'));
+  assert.ok(fonts.includes('let families = Vec::<String>::new();'));
+  assert.ok(project('plugins/code_forge/pubspec.yaml').includes('prism_ui:\n    path: ../prism_ui'));
+});
+
+test('editor parity covers unmodified bindings, Rust sources, lock, input hooks and engine', t => {
+  const dir = projectedFrontend(t);
+  projectEditor(dir, false);
+  checkEditor(dir, false);
+  assert.throws(() => checkEditor(dir, true), /native editor/);
+  projectEditor(dir, true);
+  checkEditor(dir, true);
+  assert.throws(() => checkEditor(dir, false), /native editor/);
+  for (const path of ['lib/main.dart', 'plugins/native/lib/src/rust/frb_generated.dart',
+    'plugins/native/rust/Cargo.lock', 'plugins/native/rust/src/frb_generated.rs', 'plugins/native/rust/src/api/editor.rs',
+    'plugins/native/rust/src/editor/buffer.rs', 'plugins/native/rust/src/fonts/mod.rs',
+    'plugins/code_forge/lib/code_forge/code_area/renderer.dart', 'plugins/code_forge/lib/code_forge/rope.dart']) {
+    const file = join(dir, path);
+    const expected = readFileSync(file);
+    writeFileSync(file, 'changed');
+    assert.throws(() => checkEditor(dir, true), /differs from upstream/);
+    writeFileSync(file, expected);
+  }
+  checkEditor(dir, true);
+});
+
 test('VPN projections reject even one ordinary app adapter and ordinary builds require exact copies', t => {
   const dir = projectedFrontend(t);
   const { projected, ordinary, vpnOwner } = projectedLocks();
@@ -206,6 +259,7 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
     ['lib/common/ohos_public_links.dart', 'ohos/flutter/ohos_public_links.dart.in'],
   ];
   mkdirSync(join(dir, 'lib/core'));
+  projectEditor(dir, false);
   for (const [mode, content] of [['vpn-check', projected], ['vpn-owner', vpnOwner]]) {
     writeFileSync(lock, content);
     verifyProjection(dir, mode);
@@ -216,6 +270,7 @@ test('VPN projections reject even one ordinary app adapter and ordinary builds r
     }
   }
   writeFileSync(lock, ordinary);
+  projectEditor(dir, true);
   writeFileSync(join(dir, addProfile), adapt(addProfile, source(addProfile), { ordinary: true }));
   for (const [dest, from] of adapters) {
     assert.throws(() => verifyProjection(dir), /Unexpected ordinary app source/);
@@ -291,6 +346,7 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   mkdirSync(join(output, 'x64/build'), { recursive: true });
   mkdirSync(join(output, 'arm64/build'), { recursive: true });
   mkdirSync(join(output, 'x64/test/common'), { recursive: true });
+  mkdirSync(join(output, 'x64/test/ohos_editor'), { recursive: true });
   const projectedTest = join(output, 'x64/test/common/link_test.dart');
   writeFileSync(projectedTest, 'scratch');
   const keep = ['x64/test/common/unrelated.dart', 'x64/FlClash-Flutter-x86_64-unsigned.hap', 'x64/FlClash-TunnelLab-x86_64-unsigned.hap',
@@ -303,6 +359,7 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(join(output, 'x64/build')), false);
   assert.equal(existsSync(projectedTest), false);
+  assert.equal(existsSync(join(output, 'x64/test/ohos_editor')), false);
   for (const name of keep) assert.equal(readFileSync(join(output, name), 'utf8'), 'safe');
 });
 

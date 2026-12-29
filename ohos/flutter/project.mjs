@@ -15,6 +15,25 @@ const memoryEdits = {
   ],
 };
 const addProfile = 'lib/views/profiles/add.dart';
+const rust = 'plugins/native/rust';
+const editorTests = 'test/ohos_editor';
+const bridgeVersion = '2.13.0';
+const desktopLinux = count => ['target_os = "linux"', 'all(target_os = "linux", not(target_env = "ohos"))', count];
+const noDesktopService = count => ['target_os = "android"', 'any(target_os = "android", target_env = "ohos")', count];
+const nativeEdits = {
+  [`${rust}/Cargo.toml`]: [desktopLinux(1), noDesktopService(2)],
+  [`${rust}/src/app_icon/mod.rs`]: [desktopLinux(4)],
+  [`${rust}/src/fonts/mod.rs`]: [desktopLinux(3)],
+  [`${rust}/src/hotkey/mod.rs`]: [noDesktopService(6)],
+  [`${rust}/src/ipc/mod.rs`]: [noDesktopService(8)],
+  [`${rust}/src/launch/mod.rs`]: [desktopLinux(4)],
+  [`${rust}/src/network/mod.rs`]: [desktopLinux(9)],
+  [`${rust}/src/proxy/mod.rs`]: [desktopLinux(15)],
+  [`${rust}/src/tray/mod.rs`]: [desktopLinux(5)],
+  [`${rust}/src/wifi/mod.rs`]: [desktopLinux(5)],
+  [`${rust}/src/window/link.rs`]: [desktopLinux(4)],
+  [`${rust}/src/window/mod.rs`]: [desktopLinux(8)],
+};
 const ordinarySources = {
   'lib/core/ohos_resource_host.dart': 'ohos/flutter/ohos_resource_host.dart',
   'lib/common/ohos_network.dart': 'ohos/flutter/ohos_network.dart',
@@ -28,11 +47,65 @@ const windowImport = ["import 'package:fl_clash/common/common.dart';",
   "import 'package:fl_clash/common/common.dart';\nimport 'package:fl_clash/common/ohos_window.dart';"];
 const inputImport = ["import 'package:flutter/widgets.dart';",
   "import 'package:flutter/widgets.dart';\nimport 'package:prism_ui/ohos_input.dart';"];
+const editorMobile = ['final _isMobile = Platform.isAndroid || Platform.isIOS;',
+  `bool get _isMobile => defaultTargetPlatform == TargetPlatform.ohos
+      ? !harmonyDesktop.value
+      : Platform.isAndroid || Platform.isIOS;`];
+const editorEdits = {
+  ...nativeEdits,
+  'plugins/code_forge/pubspec.yaml': [
+    ['  native:\n    path: ../native', '  native:\n    path: ../native\n  prism_ui:\n    path: ../prism_ui'],
+  ],
+  'plugins/code_forge/lib/code_forge/controller.dart': [
+    inputImport, editorMobile,
+    ["import 'package:flutter/services.dart';",
+      "import 'package:flutter/foundation.dart';\nimport 'package:flutter/services.dart';"],
+  ],
+  'plugins/code_forge/lib/code_forge/code_area.dart': [inputImport],
+  'plugins/code_forge/lib/code_forge/code_area/editor_state.dart': [
+    editorMobile,
+    ['    WidgetsBinding.instance.addObserver(this);', `    WidgetsBinding.instance.addObserver(this);
+    if (defaultTargetPlatform == TargetPlatform.ohos) {
+      harmonyDesktop.addListener(_changeInput);
+    }`],
+    ['  void _syncMagnifier() {', `  void _changeInput() {
+    _renderer?._changeInput(_isMobile);
+    setState(() {});
+  }
+
+  void _syncMagnifier() {`],
+    ['    WidgetsBinding.instance.removeObserver(this);', `    harmonyDesktop.removeListener(_changeInput);
+    WidgetsBinding.instance.removeObserver(this);`],
+  ],
+  'plugins/code_forge/lib/code_forge/code_area/renderer.dart': [
+    ['  final bool isMobile;', '  bool isMobile;'],
+    [`    if (!isMobile) {
+      _onetap.onTap = () => controller.suggestionsNotifier.value = null;
+    }`, '    _configureTap();'],
+    ['  bool get readOnly => _readOnly;', `  void _configureTap() {
+    _onetap.onTap = isMobile ? null : () => controller.suggestionsNotifier.value = null;
+  }
+
+  void _changeInput(bool mobile) {
+    _endGesture();
+    _gutterSelectionAnchor = null;
+    _showBubble = false;
+    magnifierNotifier.value = null;
+    controller.suggestionsNotifier.value = null;
+    isMobile = mobile;
+    _configureTap();
+    markNeedsPaint();
+  }
+
+  bool get readOnly => _readOnly;`],
+  ],
+};
 const desktopCase = ['final desktop = switch (defaultTargetPlatform) {',
   'final desktop = switch (defaultTargetPlatform) {\n      TargetPlatform.ohos => harmonyDesktop.value,'];
 
 // Each edit has an upstream anchor and a required match count. Never patch the checkout.
 export const edits = {
+  ...editorEdits,
   'pubspec.yaml': [
     ['\ndependencies:\n', ordinary => ordinary
       ? '\ndependencies:\n  url_launcher_platform_interface: 2.3.2\n  zxing2: 0.2.4\n' : '\ndependencies:\n'],
@@ -75,7 +148,8 @@ export const edits = {
       '      WidgetsFlutterBinding.ensureInitialized();\n      if (system.isOhos) {\n        registerHarmonyPicker();' +
       (ordinary ? '\n        registerHarmonyPublicLinks();' : '') + '\n      }'],
     ['if (Platform.isWindows || Platform.isLinux)', 'if (system.isOhos || Platform.isWindows || Platform.isLinux)'],
-    ['await RustLib.init();', 'if (system.isOhos) {\n          await harmonyWindow.initialize();\n        } else {\n          await RustLib.init();\n        }'],
+    ['await RustLib.init();', ordinary => 'if (system.isOhos) {\n          await harmonyWindow.initialize();\n        }' +
+      (ordinary ? '\n        await RustLib.init();' : ' else {\n          await RustLib.init();\n        }')],
     ['defaultTargetPlatform == TargetPlatform.android ||',
       'defaultTargetPlatform == TargetPlatform.ohos ||\n      defaultTargetPlatform == TargetPlatform.android ||'],
   ],
@@ -231,10 +305,18 @@ export function checkInputs() {
     for (const ordinary of [false, true]) adapt(file, read(file), { ordinary });
   }
   const lock = read('pubspec.lock');
+  const dart = read('plugins/native/lib/src/rust/frb_generated.dart');
+  const bindings = read(`${rust}/src/frb_generated.rs`);
+  const hash = dart.match(/int get rustContentHash => (-?\d+);/)?.[1];
+  if (!dart.includes("stem: 'native',") || !dart.includes(`String get codegenVersion => '${bridgeVersion}';`) || !hash ||
+      !bindings.includes(`FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "${bridgeVersion}";`) ||
+      !bindings.includes(`FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = ${hash};`)) {
+    throw new Error('Review native library loader and generated Rust bindings');
+  }
   if (/^  zxing2:/m.test(lock) || !/^sdks:$/m.test(lock)) throw new Error('Review CPF QR decoder lock placement');
   for (const [name, version] of [['sqlite3', '3.9.3'], ['material_ui', '1.12.0'], ['cupertino_ui', '1.1.7'],
     ['file_picker', '13.5.0'], ['file_picker_platform_interface', '4.4.0'],
-    ['url_launcher', '6.3.3'], ['url_launcher_platform_interface', '2.3.2']]) {
+    ['flutter_rust_bridge', bridgeVersion], ['url_launcher', '6.3.3'], ['url_launcher_platform_interface', '2.3.2']]) {
     const entry = lock.split(`\n  ${name}:\n`)[1]?.split(/\n  \w/)[0];
     if (!entry?.includes(`version: "${version}"`)) throw new Error(`Review ${name} compatibility for CPF`);
   }
@@ -279,22 +361,22 @@ ${next}
   }
 }
 
-export function checkFrontend(out, ordinary = false) {
+function checkSources(out, ordinary, paths, isEdited) {
   function compare(path) {
     const file = path.replaceAll('\\', '/');
-    const expected = Object.hasOwn(memoryEdits, file) || (ordinary && file === addProfile)
+    const expected = isEdited(file)
       ? Buffer.from(adapt(file, read(file), { ordinary }))
       : readFileSync(join(root, path));
     if (!expected.equals(readFileSync(join(out, path)))) {
       throw new Error(`Frontend differs from upstream: ${path}`);
     }
   }
-  for (const path of ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart']) {
-    compare(path);
-  }
-  for (const dir of ['views', 'pages', 'widgets', 'ui', 'features']) {
-    const path = join('lib', dir);
+  for (const path of paths) {
     const source = join(root, path);
+    if (lstatSync(source).isFile()) {
+      compare(path);
+      continue;
+    }
     const target = join(out, path);
     const files = readdirSync(source, { recursive: true });
     if (files.length !== readdirSync(target, { recursive: true }).length) {
@@ -304,6 +386,19 @@ export function checkFrontend(out, ordinary = false) {
       if (lstatSync(join(source, file)).isFile()) compare(join(path, file));
     }
   }
+}
+
+export function checkFrontend(out, ordinary = false) {
+  const paths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
+    'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
+  checkSources(out, ordinary, paths, file => Object.hasOwn(memoryEdits, file) || (ordinary && file === addProfile));
+}
+
+export function checkEditor(out, ordinary) {
+  if (existsSync(join(out, rust)) !== ordinary) throw new Error('Unexpected native editor projection');
+  const paths = ['lib/main.dart', 'plugins/code_forge/lib', 'plugins/code_forge/pubspec.yaml', 'plugins/native/lib'];
+  if (ordinary) paths.push(`${rust}/src`, `${rust}/Cargo.toml`, `${rust}/Cargo.lock`);
+  checkSources(out, ordinary, paths, file => file === 'lib/main.dart' || (ordinary && Object.hasOwn(editorEdits, file)));
 }
 
 function write(path, content) {
@@ -323,6 +418,7 @@ function checkPath(path) {
 function clean(out) {
   const tests = checkPath(join(out, 'test'));
   const common = checkPath(join(tests, 'common'));
+  rmSync(checkPath(join(out, editorTests)), { recursive: true, force: true, maxRetries: 3 });
   rmSync(checkPath(join(common, 'link_test.dart')), { force: true });
   for (const name of scratch) {
     rmSync(checkPath(join(out, name)), { recursive: true, force: true, maxRetries: 3 });
@@ -346,7 +442,14 @@ function project(out, mode, device) {
     }
   }
   const ordinary = !mode;
-  for (const path of Object.keys(edits)) write(join(out, path), adapt(path, read(path), { ordinary }));
+  if (ordinary) {
+    copy(`${rust}/src`);
+    copy(`${rust}/Cargo.lock`);
+  }
+  for (const path of Object.keys(edits)) {
+    if (!ordinary && Object.hasOwn(editorEdits, path)) continue;
+    write(join(out, path), adapt(path, read(path), { ordinary }));
+  }
   write(join(out, 'plugins/prism_ui/lib/ohos_input.dart'), read('ohos/flutter/ohos_input.dart'));
   write(join(out, 'lib/common/ohos_input.dart'), "export 'package:prism_ui/ohos_input.dart';\n");
   for (const name of ['ohos_picker', 'ohos_window']) {
@@ -366,6 +469,12 @@ function project(out, mode, device) {
   write(join(out, 'build/desktop_test.dart'), read('ohos/test/desktop_test.dart.in'));
   if (ordinary) {
     copy('test/common/link_test.dart');
+    for (const file of ['plugins/code_forge', 'helpers/host_scaffold.dart', 'helpers/glyph_finders.dart',
+      'helpers/test_app.dart', 'helpers/test_profiles.dart', 'pages/editor_test.dart', 'pages/editor_load_test.dart',
+      'pages/editor_keyboard_test.dart']) {
+      cpSync(join(root, 'test', file), join(out, editorTests, file), { recursive: true });
+    }
+    write(join(out, editorTests, 'editor_test.dart'), read('ohos/test/editor_test.dart.in'));
     for (const [dest, source] of Object.entries(ordinarySources)) write(join(out, dest), read(source));
     write(join(out, 'build/qr_test.dart'), read('ohos/test/qr_test.dart.in'));
     write(join(out, 'build/public_links_test.dart'), read('ohos/test/public_links_test.dart.in'));
@@ -405,6 +514,7 @@ export function verifyProjection(out, mode = '') {
       throw new Error('Unexpected ordinary app source: ' + dest);
     }
   }
+  checkEditor(out, !mode);
 }
 
 async function host(out, target, mode, device) {

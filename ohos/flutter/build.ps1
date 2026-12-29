@@ -68,6 +68,7 @@ if ($VpnCheck) {
     $libraries += 'libflclash_vpn.so'
     $artifactName = 'FlClash-VpnCheck-arm64-v8a-unsigned.hap'
 }
+if (!$mode.Count) { $libraries += 'libnative.so' }
 $output = "$repo/build/ohos-flutter"
 $work = "$output/$target"
 $sdk = (Get-Content -LiteralPath "$cli/sdk/default/sdk-pkg.json" -Raw | ConvertFrom-Json).data
@@ -163,7 +164,7 @@ function Test-FlutterHap($path) {
                     [BitConverter]::ToUInt16($header, 16) -ne 3 -or
                     [BitConverter]::ToUInt16($header, 18) -ne $machine) { throw "Wrong ELF: $name" }
             } finally { $stream.Dispose() }
-            if ($isolated -and $name -ne 'libflutter.so') {
+            if (($isolated -or !$mode.Count) -and $name -ne 'libflutter.so') {
                 $stream = $entry.Open()
                 try {
                     $packed = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
@@ -178,7 +179,8 @@ function Test-FlutterHap($path) {
 
 $previous = @{}
 foreach ($name in 'PATH', 'JAVA_HOME', 'DEVECO_TOOL_HOME', 'DEVECO_SDK_HOME', 'DEVECO_NODE_HOME', 'DEVECO_HVIGOR_HOME',
-        'DEVECO_OHPM_HOME', 'OHOS_SDK_NATIVE', 'FLCLASH_SERVICE_LAB', 'FLCLASH_CONCORD_ONLY', 'FLUTTER_GIT_URL', 'CARGO_NET_OFFLINE') {
+        'DEVECO_OHPM_HOME', 'OHOS_SDK_NATIVE', 'FLCLASH_SERVICE_LAB', 'FLCLASH_CONCORD_ONLY', 'FLCLASH_FLUTTER_NATIVE',
+        'FLUTTER_GIT_URL', 'CARGO_NET_OFFLINE') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 $projected = $false
@@ -195,13 +197,14 @@ try {
     $env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
     $env:FLCLASH_SERVICE_LAB = if ($isolated) { '1' } else { '0' }
     $env:FLCLASH_CONCORD_ONLY = if ($isolated) { '0' } else { '1' }
+    $env:FLCLASH_FLUTTER_NATIVE = if ($mode.Count) { '0' } else { '1' }
     $pubArgs = @()
     if ($Offline) { $pubArgs += '--offline'; $env:CARGO_NET_OFFLINE = 'true' }
     & $node "$PSScriptRoot/project.mjs" project $target @mode
     if ($LASTEXITCODE) { throw 'Flutter projection failed.' }
     $projected = $true
     & $node "$repo/ohos/build-native.mjs" $Abi
-    if ($LASTEXITCODE) { throw 'Concord build failed.' }
+    if ($LASTEXITCODE) { throw 'Native library build failed.' }
     Set-Location -LiteralPath $work
     & "$cpf/bin/flutter.bat" --no-version-check pub get @pubArgs
     if ($LASTEXITCODE) { throw 'Flutter dependencies failed.' }
@@ -217,6 +220,9 @@ try {
     $libs = "$work/ohos/entry/libs/$Abi"
     [void][IO.Directory]::CreateDirectory($libs)
     Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libconcord.so" -Destination $libs
+    if (!$mode.Count) {
+        Copy-Item -LiteralPath "$work/build/native/$arch-unknown-linux-ohos/release/libnative.so" -Destination $libs
+    }
     if ($mode.Count) {
         $bridge = $libraries[-1]
         $sources = if ($isolated) {

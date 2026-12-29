@@ -12,7 +12,7 @@
 | 远端 `pre` | [`d488ab617865816df06690b39a98f5a14c9b7f46`](https://github.com/concord-net/FlClash/commit/d488ab617865816df06690b39a98f5a14c9b7f46) | 预警和兼容实验，不直接混入生产线。 |
 | `concord` gitlink | [`75f4014f32e149732979cf167485820199263400`](https://github.com/concord-net/concord/tree/75f4014f32e149732979cf167485820199263400) | 以选定 FlClash 提交的指针为准，不单独追核心 `main`。 |
 | `plugins/prism_ui` gitlink | [`c661c8040033daac613f12e8bedae0f4d061e69f`](https://github.com/chen08209/prism_ui/tree/c661c8040033daac613f12e8bedae0f4d061e69f) | 直接使用上游组件。复核 OHOS 的穷尽分支、桌面输入、材质和 shader。 |
-| 工具链 | Flutter 3.50.3、[Rust 1.100.0](../../concord/rust-toolchain.toml)、CLI 26.0.1.450、ETS SDK 26.0.1.130 | 一次只变一类。根 Flutter、实验 CPF、鸿蒙 CLI 三套版本分别记录。 |
+| 工具链 | Flutter 3.50.3、[Rust 1.100.0](../../concord/rust-toolchain.toml)、[native 的 Rust 1.99.0](../../plugins/native/rust/rust-toolchain.toml)、CLI 26.0.1.450、ETS SDK 26.0.1.130 | 一次只变一类。根 Flutter、实验 CPF、鸿蒙 CLI 三套版本分别记录。 |
 
 ### 共享客户端的同步门禁
 
@@ -22,10 +22,11 @@
    用挂载的完整首页跨越侧栏和密度断点，确认电源按钮始终占据上游指定的正方形空间。复测窗口重建后旧引擎清理、旧查询返回、外部链接冷启动和热启动。CPF 主机不是 OHOS 运行时：当前普通包同进程内存卡总是显示趋势图。切到分进程时须复测英文分项图例；主机默认测试字体下 841 × 823 切至 1100 × 500 时曾在宽 158、高 92 的摘要区溢出 4 个逻辑像素，两种仪表盘平台参数均可复现。在测试副本加载 CPF SDK 自带的 Roboto 常规、中等和粗体后，英文分项模式的同一组 15 次缩放未复现。不能据此认定真实设备通过或同样溢出。
    代理页须额外覆盖展开侧栏直接跳到最窄窗并恢复（含视口先到、导航晚一帧），检查首行列数、选中徽标和测速入口。若上游已让退场侧栏不再挤压内容，先移除 `app_manager.dart` 的窗口投影与 `HarmonySidebar`，再用相同缩放用例确认。
 4. 用同一合成配置比较手机、平板和电脑：全屏 → 近方形 → 竖长窄窗，切页、切组后再放大。另验桌面和触控初始卡片、切换模式保留自定义顺序、系统自由多窗开关、选择保持、文件往返和服务接管。对照版本用相同的布局设置、可用逻辑宽度和输入设备。上游断点变化以新上游为准，不在鸿蒙侧复制一份布局算法。
-5. `CoreClient`、协议或 Concord 指针改变时，复核 [hello、状态和句柄约定](../flutter/ohos_tunnel.dart)，跑后端测试和[单核心实验包](../flutter/README.md#跨进程实验包)。核对取消、十次启停、回环代理及退出；再重建普通包，确认无实验入口和第四份 ELF。不能以模拟器替代真机系统 VPN 回归。
+5. `CoreClient`、协议或 Concord 指针改变时，复核 [hello、状态和句柄约定](../flutter/ohos_tunnel.dart)，跑后端测试和[单核心实验包](../flutter/README.md#跨进程实验包)。核对取消、十次启停、回环代理及退出；再重建普通包，确认无实验入口或实验桥，只有四份预期 ELF。不能以模拟器替代真机系统 VPN 回归。
 6. 同步 [协议列表](../../lib/common/protocol.dart)、[链接通道](../../lib/common/link.dart) 或应用启动流程时，对照 [鸿蒙入口](../flutter/ProfileLinkEntry.ets)和打包后清单。回归[冷启动、热启动、取消与确认导入](../flutter/README.md#外部配置链接)，检查所有实验和验收包均不注册链接。不要复制上游的地址解析或确认界面。另测扫码取消、错误、多码、透明图和反色图，检查扫码结果仍走上游解析及配置动作。网络变更须验证初始值、切网、断网和旧引擎解绑；使用本地回环服务验证普通包核心能取规则集，不能以 UI 收到网络事件代替。
 
 7. 上游发版时核对 `pubspec.yaml`、`AppScope/app.json5` 和清单的版本名与构建号。[关于页](../../lib/views/about.dart)、仓库名、发布标签或 `url_launcher` 契约变化时，复核[原生允许列表](../flutter/PublicLinks.ets)和[确认、取消、无处理器回退](../test/public_links_test.dart.in)。启动检查必须在声明通过后，遵守开关且不能触发安装。若上游增加鸿蒙资产，先复核分发签名和安装路径，再改两种 OHOS ABI 不提供自安装器的断言。
+8. 升级 `plugins/native` 或 `code_forge` 时，以插件自己的 Rust pin 和 `Cargo.lock` 重建，不能套用 Concord 的版本。检查 Cargo 和各模块的 Linux / OHOS 分支、IPC 与热键的无服务实现。`checkInputs` 核对 FRB 装载名、版本和两端生成哈希；`checkEditor` 对比入口、插件源、绑定和锁，拒绝未登记的变化。检查双 ABI `libnative.so` 的 SONAME、依赖和九个入口（含两种 Rope 句柄的增减引用），重跑[主机和模拟器用例](../flutter/README.md#配置编辑器)。实验和验收投影不应包含插件 Rust 源、OHOS 输入补丁或装载此库。
 
 调研开始时 `ohos/` 整体未跟踪，根仓库和两个子模块只有一层历史，子模块的 detached HEAD 与 gitlink 一致。未跟踪文件不在 `git diff` 或远端备份内，首次纳入或后续新增文件时都要显式检查。
 
@@ -203,7 +204,7 @@ if ($LASTEXITCODE) { throw 'arm64 service lab build failed' }
 if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 ```
 
-5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，原生诊断包再与 `libflclash_bridge.so` 配对。现检 10 个导出：`concord_open`、`concord_init_dart_api`、`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对[桥方法清单](../build-native.mjs)的 13 个实验方法（包括 `prepareAlternateProxy`、`checkServiceDelay`）只出现在实验包。[build-hap.ps1](../build-hap.ps1) 限普通包仅 `INTERNET`，实验包另有 `GET_NETWORK_INFO`；[共享客户端](../flutter/build.ps1)中普通包与 `-VpnOwnerCheck` 可同时声明 `INTERNET` 和 `GET_NETWORK_INFO`，其余投影只允许 `INTERNET`。普通包核对无扩展、Flutter 资源与三个 ELF。不要因模拟器允许安装就恢复 `READ_PASTEBOARD`；变更权限时须用匹配的调试 Profile 验证真机安装。debug 去符号不等于正式 Release。
+5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，原生诊断包再与 `libflclash_bridge.so` 配对。现检 10 个导出：`concord_open`、`concord_init_dart_api`、`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对[桥方法清单](../build-native.mjs)的 13 个实验方法（包括 `prepareAlternateProxy`、`checkServiceDelay`）只出现在实验包。[build-hap.ps1](../build-hap.ps1) 限普通包仅 `INTERNET`，实验包另有 `GET_NETWORK_INFO`；[共享客户端](../flutter/build.ps1)中普通包与 `-VpnOwnerCheck` 可同时声明 `INTERNET` 和 `GET_NETWORK_INFO`，其余投影只允许 `INTERNET`。普通包核对无扩展、Flutter 资源与四个 ELF（`libflutter.so`、`libconcord.so`、`libflclash_sqlite3.so`、`libnative.so`），非引擎库另对比打包前后 SHA-256。不要因模拟器允许安装就恢复 `READ_PASTEBOARD`；变更权限时须用匹配的调试 Profile 验证真机安装。debug 去符号不等于正式 Release。
 
    串行构建 [独立持核实验包](../flutter/README.md#独立进程持有内核)（x86_64，`-OwnerLab`）。复核 [宿主投影](../test/owner/project.mjs)和延迟加载边界；上游升级后确认控制请求仍不加载 Concord、同一实例跨离线心跳继续收包、仅完成一次会话启动和逆序回收。双进程回环结果不能替代系统 VPN 验收。
 
