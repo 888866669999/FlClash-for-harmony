@@ -8,25 +8,26 @@ interface Snapshot {
   uplink: string;
 }
 
-async function snapshot(): Promise<Snapshot | undefined> {
+async function snapshot(current: () => boolean): Promise<Snapshot | undefined> {
   try {
     const network = await connection.getDefaultNet();
     const id = network.netId;
-    if (!Number.isSafeInteger(id) || (id !== 0 && id < 100)) return undefined;
+    if (!current() || !Number.isSafeInteger(id) || (id !== 0 && id < 100)) return undefined;
     let wifi = false;
     let uplink = '';
     if (id !== 0) {
       const caps = await connection.getNetCapabilities(network);
-      if (!caps.networkCap?.includes(connection.NetCap.NET_CAPABILITY_INTERNET) ||
+      if (!current() || !caps.networkCap?.includes(connection.NetCap.NET_CAPABILITY_INTERNET) ||
         !caps.networkCap.includes(connection.NetCap.NET_CAPABILITY_NOT_VPN) || !caps.bearerTypes.length ||
         caps.bearerTypes.includes(connection.NetBearType.BEARER_VPN)) return undefined;
       wifi = caps.bearerTypes.includes(connection.NetBearType.BEARER_WIFI);
       const name = (await connection.getConnectionProperties(network)).interfaceName;
-      if (!name || !name.trim()) return undefined;
+      if (!current() || !name || !name.trim()) return undefined;
       uplink = `${id}:${name}`;
     }
     let vpn = false;
     for (const other of await connection.getAllNets()) {
+      if (!current()) return undefined;
       if (other.netId === id) continue;
       const caps = await connection.getNetCapabilities(other);
       if (caps.bearerTypes.includes(connection.NetBearType.BEARER_VPN)) {
@@ -34,7 +35,7 @@ async function snapshot(): Promise<Snapshot | undefined> {
         break;
       }
     }
-    if ((await connection.getDefaultNet()).netId !== id) return undefined;
+    if (!current() || (await connection.getDefaultNet()).netId !== id) return undefined;
     return { wifi, vpn, uplink };
   } catch {
     return undefined;
@@ -56,7 +57,7 @@ class Watch {
   private registered: boolean = false;
   private closed: boolean = false;
   private timer: number = -1;
-  private reading: boolean = false;
+  private registrationTimer: number = -1;
   private revision: number = 0;
   private retries: number = 0;
   private readonly sink: EventSink;
@@ -67,45 +68,55 @@ class Watch {
 
   refresh(): void {
     if (this.closed) return;
-    if (!this.listener) {
-      try {
-        const observer = connection.createNetConnection();
-        this.listener = observer;
-        const changed = (): void => {
-          if (this.listener === observer && this.registered) this.changed();
-        };
-        observer.on('netAvailable', changed);
-        observer.on('netLost', changed);
-        observer.on('netUnavailable', changed);
-        observer.on('netCapabilitiesChange', changed);
-        observer.on('netConnectionPropertiesChange', changed);
-        observer.on('netBlockStatusChange', changed);
-        observer.register((error) => {
-          if (this.closed || this.listener !== observer) {
-            if (!error) release(observer);
-            return;
-          }
-          if (error) {
-            this.listener = undefined;
-            hilog.warn(0, 'FlClash', 'Network observer registration failed');
-          } else {
-            this.registered = true;
-          }
-          this.changed();
-        });
-        return;
-      } catch {
-        this.listener = undefined;
-        hilog.warn(0, 'FlClash', 'Cannot observe network changes');
-      }
-    }
     this.changed();
+    if (this.registrationTimer >= 0) clearTimeout(this.registrationTimer);
+    this.observe(0);
+  }
+
+  private observe(attempt: number): void {
+    if (this.closed || this.listener) return;
+    this.registrationTimer = -1;
+    try {
+      const observer = connection.createNetConnection();
+      this.listener = observer;
+      const changed = (): void => {
+        if (this.listener === observer && !this.closed) this.changed();
+      };
+      observer.on('netAvailable', changed);
+      observer.on('netLost', changed);
+      observer.on('netUnavailable', changed);
+      observer.on('netCapabilitiesChange', changed);
+      observer.on('netConnectionPropertiesChange', changed);
+      observer.on('netBlockStatusChange', changed);
+      observer.register((error) => {
+        if (this.closed || this.listener !== observer) {
+          if (!error) release(observer);
+          return;
+        }
+        if (error) {
+          this.retryRegistration(attempt);
+        } else {
+          this.registered = true;
+          this.changed();
+        }
+      });
+    } catch {
+      this.retryRegistration(attempt);
+    }
+  }
+
+  private retryRegistration(attempt: number): void {
+    this.listener = undefined;
+    hilog.warn(0, 'FlClash', 'Network observer registration failed');
+    if (attempt < 3) {
+      this.registrationTimer = setTimeout(() => this.observe(attempt + 1), 250 * (attempt + 1));
+    }
   }
 
   private changed(): void {
     ++this.revision;
+    if (this.timer < 0 || this.retries > 0) this.schedule(60);
     this.retries = 0;
-    if (!this.reading) this.schedule(60);
   }
 
   private schedule(delay: number): void {
@@ -116,14 +127,11 @@ class Watch {
   private async read(): Promise<void> {
     this.timer = -1;
     if (this.closed) return;
-    this.reading = true;
     const revision = this.revision;
-    const next = await snapshot();
-    this.reading = false;
-    if (this.closed) return;
-    if (revision !== this.revision) {
-      this.schedule(60);
-    } else if (!next) {
+    const current = (): boolean => !this.closed && revision === this.revision;
+    const next = await snapshot(current);
+    if (!current()) return;
+    if (!next) {
       if (++this.retries <= 3) this.schedule(250 * this.retries);
       else hilog.warn(0, 'FlClash', 'Network snapshot unavailable');
     } else {
@@ -139,6 +147,7 @@ class Watch {
   close(): void {
     this.closed = true;
     if (this.timer >= 0) clearTimeout(this.timer);
+    if (this.registrationTimer >= 0) clearTimeout(this.registrationTimer);
     if (this.registered && this.listener) release(this.listener);
     this.listener = undefined;
   }

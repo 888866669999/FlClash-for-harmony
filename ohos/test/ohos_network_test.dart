@@ -60,6 +60,27 @@ void main() {
     },
   );
 
+  test('an idle observer is shared and cancels on the last listener', () async {
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(network, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    final first = harmonyNetworkChanges().listen((_) {});
+    final second = harmonyNetworkChanges().listen((_) {});
+    await pumpEventQueue();
+    await first.cancel();
+    expect(calls, ['listen']);
+    await second.cancel();
+    await pumpEventQueue();
+    expect(calls, ['listen', 'cancel']);
+    final resumed = harmonyNetworkChanges().listen((_) {});
+    await pumpEventQueue();
+    await resumed.cancel();
+    await pumpEventQueue();
+    expect(calls, ['listen', 'cancel', 'listen', 'cancel']);
+  });
+
   test(
     'upstream network action sends real RPC frames only for a connected Harmony session',
     () async {

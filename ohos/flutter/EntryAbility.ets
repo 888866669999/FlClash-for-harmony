@@ -10,8 +10,8 @@ import { Documents } from './Documents';
 
 interface WindowBinding {
   stage: window.WindowStage;
-  observed?: window.Window;
-  changed: (free: boolean) => void;
+  target?: window.Window;
+  changed?: (free: boolean) => void;
 }
 
 export default class EntryAbility extends FlutterAbility implements MethodCallHandler {
@@ -33,60 +33,72 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   }
 
   onWindowStageCreate(stage: window.WindowStage): void {
-    this.unbindWindow();
-    const changed = (free: boolean): void => {
-      if (this.windowBinding?.changed === changed) this.updateLayout(free);
-    };
-    this.windowBinding = { stage, changed };
-    this.updateLayout(this.observeWindowMode(this.windowBinding) ?? false);
+    if (this.windowBinding) this.unsubscribeWindow(this.windowBinding);
+    this.windowBinding = { stage };
+    this.refreshWindowMode();
     super.onWindowStageCreate(stage);
   }
 
   onForeground(): void {
     super.onForeground();
-    const binding = this.windowBinding;
-    if (!binding) return;
-    const free = this.observeWindowMode(binding);
-    if (free !== undefined) this.updateLayout(free);
+    this.refreshWindowMode();
   }
 
-  private observeWindowMode(binding: WindowBinding): boolean | undefined {
-    let target = binding.observed;
-    if (!target) {
+  private refreshWindowMode(): void {
+    const binding = this.windowBinding;
+    if (!binding) return;
+    let target: window.Window;
+    try {
+      target = binding.stage.getMainWindowSync();
+    } catch {
+      hilog.warn(0, 'FlClash', 'Main window unavailable');
+      if (!binding.target) this.updateLayout(false);
+      return;
+    }
+    const replaced = binding.target !== target;
+    if (replaced) {
+      this.unsubscribeWindow(binding);
+      binding.target = target;
+    }
+    if (!binding.changed) {
+      const changed = (free: boolean): void => {
+        if (this.windowBinding?.changed === changed) this.updateLayout(free);
+      };
       try {
-        target = binding.stage.getMainWindowSync();
-      } catch {
-        hilog.warn(0, 'FlClash', 'Main window unavailable');
-        return undefined;
-      }
-      try {
-        target.on('freeWindowModeChange', binding.changed);
-        binding.observed = target;
+        target.on('freeWindowModeChange', changed);
+        binding.changed = changed;
       } catch {
         hilog.warn(0, 'FlClash', 'Could not observe free window mode');
       }
     }
+    let free: boolean;
     try {
-      return target.isInFreeWindowMode();
+      free = target.isInFreeWindowMode();
     } catch {
       hilog.warn(0, 'FlClash', 'Could not query free window mode');
-      return undefined;
+      if (!replaced) return;
+      free = false;
     }
+    this.updateLayout(free);
   }
 
-  private unbindWindow(): void {
-    const binding = this.windowBinding;
-    if (!binding) return;
-    this.windowBinding = undefined;
+  private unsubscribeWindow(binding: WindowBinding): void {
+    const changed = binding.changed;
+    if (!changed) return;
+    binding.changed = undefined;
     try {
-      binding.observed?.off('freeWindowModeChange', binding.changed);
+      binding.target?.off('freeWindowModeChange', changed);
     } catch {
       hilog.warn(0, 'FlClash', 'Window already closed');
     }
   }
 
   onWindowStageWillDestroy(stage: window.WindowStage): void {
-    if (this.windowBinding?.stage === stage) this.unbindWindow();
+    if (this.windowBinding?.stage === stage) {
+      this.unsubscribeWindow(this.windowBinding);
+      this.windowBinding = undefined;
+      this.updateLayout(false);
+    }
     super.onWindowStageWillDestroy(stage);
   }
 

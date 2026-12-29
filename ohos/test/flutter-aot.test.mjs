@@ -4,12 +4,14 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync }
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 
 const rejection = 'AOT requires the ordinary ARM64 Developer app.';
 const pwsh = process.platform === 'win32' && (process.env.PATH ?? '').split(delimiter)
-  .filter(isAbsolute).map(dir => join(dir, 'pwsh.exe')).find(existsSync);
+  .map(dir => dir.replaceAll('"', '')).filter(dir => isAbsolute(dir) && dir[1] === ':')
+  .map(dir => join(dir, 'pwsh.exe')).find(existsSync);
 
-function checkRejection(t, files, executable, args, flags, message) {
+function checkRejection(t, files, executable, args, flags = {}) {
   const root = mkdtempSync(join(tmpdir(), 'flclash-aot-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const cwd = join(root, 'work');
@@ -34,10 +36,12 @@ function checkRejection(t, files, executable, args, flags, message) {
     },
   });
   assert.ifError(result.error);
-  assert.equal(result.status, 1, result.stderr);
-  assert.ok(result.stderr.includes(message), result.stderr);
-  assert.equal(result.stdout, '');
   assert.deepEqual(readdirSync(cwd, { recursive: true }).sort(), before);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, '');
+  // A diagnostic can also quote a source line containing the same message.
+  const lines = stripVTControlCharacters(result.stderr).split(/\r?\n/);
+  assert.ok(lines.some(line => line.trimEnd().endsWith(rejection)), result.stderr);
 }
 
 for (const options of [
@@ -55,7 +59,7 @@ for (const options of [
     checkRejection(t, ['flutter/build.ps1'], pwsh, [
       '-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'ohos/flutter/build.ps1',
       '-Tools', 'cli', '-Flutter', 'cpf', '-Offline', '-Aot', ...options,
-    ], {}, rejection);
+    ]);
   });
 }
 
@@ -65,10 +69,11 @@ for (const [abi, flags] of [
   ['arm64-v8a', { FLCLASH_CONCORD_ONLY: '0' }],
   ['arm64-v8a', { FLCLASH_FLUTTER_NATIVE: '0' }],
 ]) {
-  test('build-native rejects AOT for ' + [abi, ...Object.keys(flags)].join(' with '), t => {
+  const label = [abi, ...Object.entries(flags).map(pair => pair.join('='))].join(' with ');
+  test('build-native rejects AOT for ' + label, t => {
     checkRejection(t, ['build-native.mjs', 'abi.mjs'], process.execPath, ['ohos/build-native.mjs', abi], {
       FLCLASH_OHOS_AOT: '1', FLCLASH_SERVICE_LAB: '0', FLCLASH_CONCORD_ONLY: '1', FLCLASH_FLUTTER_NATIVE: '1',
       ...flags,
-    }, 'Error: ' + rejection);
+    });
   });
 }

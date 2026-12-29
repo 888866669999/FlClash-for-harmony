@@ -9,7 +9,6 @@ function host(deviceType, { free = false, fault } = {}) {
   const sent = [];
   const channels = new Map();
   const lifecycle = [];
-  const listener = new Set();
   let subscriptions = 0;
   let queries = 0;
   class FlutterAbility {
@@ -34,24 +33,27 @@ function host(deviceType, { free = false, fault } = {}) {
   })[id]);
   const app = new out.default();
   const engine = { getDartExecutor: () => ({ getBinaryMessenger: () => ({}) }) };
-  const current = {
+  class MainWindow {
+    listener = new Set();
+    constructor(mode) { this.free = mode; }
     isInFreeWindowMode() {
       queries++;
       if (fault === 'query') throw new Error('no query');
-      return free;
-    },
+      return this.free;
+    }
     on(name, callback) {
       subscriptions++;
       if (fault === 'listen') throw new Error('no listener');
       assert.equal(name, 'freeWindowModeChange');
-      listener.add(callback);
-    },
+      this.listener.add(callback);
+    }
     off(name, callback) {
       if (fault === 'off') throw new Error('closed');
       assert.equal(name, 'freeWindowModeChange');
-      assert.ok(listener.delete(callback));
-    },
-  };
+      assert.ok(this.listener.delete(callback));
+    }
+  }
+  let current = new MainWindow(free);
   const stage = { getMainWindowSync() {
     if (fault === 'window') throw new Error('no window');
     return current;
@@ -60,18 +62,20 @@ function host(deviceType, { free = false, fault } = {}) {
     create: (target = stage) => app.onWindowStageCreate(target),
     destroy: (target = stage) => app.onWindowStageWillDestroy(target),
     newStage: () => ({ getMainWindowSync: () => current }),
+    replaceWindow: () => { current = new MainWindow(current.free); },
     configure: (target = engine) => app.configureFlutterEngine(target),
     cleanup: (target = engine) => app.cleanUpFlutterEngine(target),
     replacement: () => ({ ...engine }),
     toggle: value => {
-      free = value;
-      for (const callback of listener) callback(value);
+      current.free = value;
+      for (const callback of current.listener) callback(value);
     },
     resume(value, failure) {
-      free = value;
+      current.free = value;
       fault = failure;
       app.onForeground();
     },
+    get listener() { return current.listener; },
     get subscriptions() { return subscriptions; },
     get queries() { return queries; },
     desktop() {
@@ -80,7 +84,7 @@ function host(deviceType, { free = false, fault } = {}) {
         { method: 'desktopLayout' }, { success: result => { value = result; } });
       return value;
     },
-    sent, lifecycle, listener, channels,
+    sent, lifecycle, channels,
   };
 }
 
@@ -114,6 +118,8 @@ test('foreground reconciles missed changes without resizing, duplicate subscript
     assert.equal(app.desktop(), type === '2in1');
     app.resume(true);
     app.resume(true);
+    app.resume(false, 'window');
+    assert.equal(app.desktop(), true);
     app.resume(false, 'query');
     assert.equal(app.desktop(), true);
     app.resume(false);
@@ -122,7 +128,7 @@ test('foreground reconciles missed changes without resizing, duplicate subscript
     assert.deepEqual(app.sent, type === '2in1' ? [] : [
       ['desktopLayoutChanged', true], ['desktopLayoutChanged', false],
     ]);
-    assert.equal(app.lifecycle.filter(event => event === 'foreground').length, 4);
+    assert.equal(app.lifecycle.filter(event => event === 'foreground').length, 5);
   }
 });
 
@@ -140,6 +146,78 @@ test('foreground retries a transient stage or listener failure, then resumes liv
     app.destroy();
     assert.equal(app.listener.size, 0);
   }
+});
+
+test('foreground moves the subscription to the current main window and ignores the old callback', () => {
+  const app = host('tablet');
+  app.create();
+  app.configure();
+  assert.equal(app.desktop(), false);
+  const old = app.listener;
+  const [stale] = old;
+  app.replaceWindow();
+  app.resume(true);
+  assert.equal(old.size, 0);
+  assert.equal(app.listener.size, 1);
+  stale(false);
+  assert.equal(app.desktop(), true);
+  app.resume(true);
+  assert.equal(app.subscriptions, 2);
+  app.toggle(false);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true], ['desktopLayoutChanged', false]]);
+  app.destroy();
+  assert.equal(app.listener.size, 0);
+});
+
+test('an unreadable replacement window does not inherit free mode from the previous one', () => {
+  for (const fault of [undefined, 'listen']) {
+    const app = host('tablet', { free: true, fault });
+    app.create();
+    app.configure();
+    assert.equal(app.desktop(), true);
+    app.replaceWindow();
+    app.resume(true, 'query');
+    assert.equal(app.desktop(), false);
+    app.toggle(true);
+    assert.equal(app.desktop(), true);
+    assert.deepEqual(app.sent, [['desktopLayoutChanged', false], ['desktopLayoutChanged', true]]);
+  }
+});
+
+test('destroying a free stage restores device identity for the current and next engine', () => {
+  for (const type of ['phone', 'tablet', '2in1']) {
+    const app = host(type, { free: true, fault: 'off' });
+    app.create();
+    app.configure();
+    assert.equal(app.desktop(), true);
+    const [stale] = app.listener;
+    app.destroy();
+    stale(true);
+    app.resume(true);
+    assert.equal(app.queries, 1);
+    assert.equal(app.desktop(), type === '2in1');
+    assert.deepEqual(app.sent, type === '2in1' ? [] : [['desktopLayoutChanged', false]]);
+    app.cleanup();
+    app.configure(app.replacement());
+    assert.equal(app.desktop(), type === '2in1');
+  }
+});
+
+test('destroy after engine cleanup clears free mode before the next engine subscribes', () => {
+  const app = host('tablet', { free: true });
+  app.create();
+  app.configure();
+  assert.equal(app.desktop(), true);
+  const [stale] = app.listener;
+  app.cleanup();
+  app.destroy();
+  assert.equal(app.listener.size, 0);
+  app.configure(app.replacement());
+  stale(true);
+  assert.equal(app.desktop(), false);
+  assert.deepEqual(app.sent, []);
+  app.create();
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
 });
 
 test('foreground never revives a destroyed stage or sends updates to a detached engine', () => {
@@ -229,20 +307,21 @@ test('a lost window during teardown cannot override the next stage', () => {
   assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
 });
 
-test('a late destroy does not disconnect the replacement stage', () => {
-  const app = host('tablet');
+test('directly replacing a free stage and receiving a late destroy never flashes touch mode', () => {
+  const app = host('tablet', { free: true });
   app.configure();
   app.create();
-  assert.equal(app.desktop(), false);
+  assert.equal(app.desktop(), true);
   const [stale] = app.listener;
   const next = app.newStage();
   app.create(next);
   assert.equal(app.listener.size, 1);
   app.destroy();
-  app.toggle(true);
   stale(false);
   assert.equal(app.desktop(), true);
-  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
+  assert.deepEqual(app.sent, []);
+  app.toggle(false);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', false]]);
   app.destroy(next);
   assert.equal(app.listener.size, 0);
 });
