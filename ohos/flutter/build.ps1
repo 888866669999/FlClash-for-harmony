@@ -2,7 +2,7 @@
 param(
     [string]$Tools = $env:HARMONY_CLI_HOME,
     [string]$Flutter = $env:CPF_FLUTTER_ROOT,
-    [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'x86_64',
+    [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'arm64-v8a',
     [switch]$Offline,
     [switch]$Aot,
     [switch]$OwnerLab,
@@ -131,6 +131,7 @@ function Test-FlutterHap($path) {
         $module = $manifest.module
         $api = (Read-Entry $zip 'pack.info').summary.modules[0].apiVersion
         $ability = $module.abilities[0]
+        $declared = (Get-Content -LiteralPath "$work/ohos/entry/src/main/module.json5" -Raw | ConvertFrom-Json).module.abilities[0]
         if ($manifest.app.bundleName -cne $bundle -or $manifest.app.debug -ne (!$Aot) -or
             $manifest.app.versionName -cne $app.versionName -or $manifest.app.versionCode -ne $app.versionCode -or
             $manifest.app.compileSdkVersion -ne $sdk.version -or $api.compatible -ne 26 -or $api.target -ne 26 -or
@@ -138,7 +139,8 @@ function Test-FlutterHap($path) {
             (($module.requestPermissions.name | Sort-Object) -join ',') -cne $permissions -or
             (($module.deviceTypes | Sort-Object) -join ',') -cne $devices -or
             (($ability.supportWindowMode | Sort-Object) -join ',') -cne 'floating,fullscreen,split' -or
-            $ability.minWindowWidth -ne 320 -or $ability.minWindowHeight -ne 240) {
+            $declared.minWindowWidth -le 0 -or $declared.minWindowHeight -le 0 -or
+            $ability.minWindowWidth -ne $declared.minWindowWidth -or $ability.minWindowHeight -ne $declared.minWindowHeight) {
             throw 'Unexpected Developer app identity, permission, device or window contract.'
         }
         $launcher = @($ability.skills | Where-Object { $_.actions -ccontains 'ohos.want.action.home' })

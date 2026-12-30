@@ -10,7 +10,7 @@ import { controller, coreWatch, ownerTests } from '../flutter/owner-projection.m
 import { projectionPaths } from '../flutter/projection-sources.mjs';
 import { prepareDevice } from './vpn/project.mjs';
 import { adapt, checkBundleVersion, checkEditor, checkFrontend, checkInputs, checkResolution, edits,
-  profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
+  desktopWindowLimits, profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const ownerFixtures = ownerTests.map(name => 'ohos/test/owner/observation_' + name + '.dart.in');
@@ -498,8 +498,23 @@ test('frontend gate rejects drift in Prism, shaders and the shared window adapte
   assert.throws(() => checkFrontend(dir), /Unexpected file count/);
 });
 
+test('the Flutter window inherits the upstream desktop minimum, not the diagnostic shell minimum', () => {
+  const window = source('lib/common/window.dart');
+  const anchor = 'await desktopWindow.setMinimumSize(const Size(380, 400));';
+  assert.deepEqual(desktopWindowLimits(window), { minWindowWidth: 380, minWindowHeight: 400 });
+  assert.deepEqual(desktopWindowLimits(window.replace('380, 400', '390, 420')),
+    { minWindowWidth: 390, minWindowHeight: 420 });
+  for (const changed of ['', anchor + '\n' + anchor, anchor.replace('400', '0'), 'await desktopWindow.setMinimumSize(minimum);']) {
+    assert.throws(() => desktopWindowLimits(window.replace(anchor, changed)), /desktop window minimum/);
+  }
+});
+
 test('desktop mode selects Prism input, never overrides upstream breakpoints, navigation or OS services', () => {
   const projected = path => adapt(path, source(path));
+  const actions = 'lib/providers/actions/system.dart';
+  assert.doesNotMatch(projected(actions), /finishClose/);
+  assert.match(adapt(actions, source(actions), { ordinary: true }),
+    /if \(system\.isOhos && await harmonyWindow\.finishClose\(\)\) return;\n    await system\.exit\(\);/);
   assert.match(projected('lib/main.dart'), /await harmonyWindow\.initialize\(\);[^]*await bootstrap\.init\(/);
   for (const path of responsive) {
     assert.equal(projected(path), source(path));
@@ -528,7 +543,7 @@ test('an upstream claim stops projection before cleaning, even for identical sou
   const dir = mkdtempSync(join(tmpdir(), 'flutter-claims-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const script = projectScript(dir);
-  const marker = 'build/ohos-flutter/x64/lib/previous.dart';
+  const marker = 'build/ohos-flutter/arm64/lib/previous.dart';
   put(dir, marker, 'keep');
   const expected = new Set(['plugins/prism_ui/lib/ohos_input.dart', 'lib/common/ohos_input.dart',
     'lib/common/ohos_window.dart', ...Object.keys(shared), ...Object.values(modes).flatMap(Object.keys)]);
@@ -536,7 +551,7 @@ test('an upstream claim stops projection before cleaning, even for identical sou
   for (const file of expected) {
     const content = file in shared ? source(shared[file]) : 'upstream';
     put(dir, file, content);
-    const result = spawnSync(process.execPath, [script, 'project', 'x64'], { encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [script, 'project', 'arm64'], { encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.ok(result.stderr.includes('Upstream now owns ' + file), file);
     assert.equal(readFileSync(join(dir, marker), 'utf8'), 'keep');
@@ -552,22 +567,22 @@ test('clean keeps the last HAP, cache, other ABI and unrelated files', t => {
   const output = join(dir, 'build/ohos-flutter');
   mkdirSync(join(output, 'x64/build'), { recursive: true });
   mkdirSync(join(output, 'arm64/build'), { recursive: true });
-  mkdirSync(join(output, 'x64/test/common'), { recursive: true });
-  mkdirSync(join(output, 'x64/test/ohos_native/views'), { recursive: true });
-  writeFileSync(join(output, 'x64/test/ohos_native/views/theme_test.dart'), 'scratch');
-  const projectedTest = join(output, 'x64/test/common/link_test.dart');
+  mkdirSync(join(output, 'arm64/test/common'), { recursive: true });
+  mkdirSync(join(output, 'arm64/test/ohos_native/views'), { recursive: true });
+  writeFileSync(join(output, 'arm64/test/ohos_native/views/theme_test.dart'), 'scratch');
+  const projectedTest = join(output, 'arm64/test/common/link_test.dart');
   writeFileSync(projectedTest, 'scratch');
-  const keep = ['x64/test/common/unrelated.dart', 'x64/FlClash-Flutter-x86_64-unsigned.hap', 'x64/FlClash-TunnelLab-x86_64-unsigned.hap',
-    'x64/FlClash-OwnerLab-x86_64-unsigned.hap',
-    'sqlite.zip', 'x64/notes.txt', 'arm64/build/cache'];
+  const keep = ['arm64/test/common/unrelated.dart', 'arm64/FlClash-Flutter-arm64-v8a-unsigned.hap',
+    'arm64/FlClash-Flutter-AOT-arm64-v8a-unsigned.hap', 'arm64/FlClash-VpnOwnerCheck-arm64-v8a-unsigned.hap',
+    'sqlite.zip', 'arm64/notes.txt', 'x64/build/cache'];
   for (const name of keep) writeFileSync(join(output, name), 'safe');
   const clean = abi => spawnSync(process.execPath, [script, 'clean', abi], { encoding: 'utf8' });
   assert.notEqual(clean('../..').status, 0);
-  const result = clean('x64');
+  const result = clean('arm64');
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(join(output, 'x64/build')), false);
+  assert.equal(existsSync(join(output, 'arm64/build')), false);
   assert.equal(existsSync(projectedTest), false);
-  assert.equal(existsSync(join(output, 'x64/test/ohos_native')), false);
+  assert.equal(existsSync(join(output, 'arm64/test/ohos_native')), false);
   for (const name of keep) assert.equal(readFileSync(join(output, name), 'utf8'), 'safe');
 });
 

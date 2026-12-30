@@ -89,6 +89,7 @@ void main() {
     final ids = <Object?>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'background') ids.add(call.arguments);
+      if (call.method == 'confirmWindowClose') return true;
       return call.method == 'desktopLayout' ? true : null;
     });
     final saved = [Completer<void>(), Completer<void>()];
@@ -103,6 +104,7 @@ void main() {
       expect(await send('windowCloseRequested', invalid), isFalse);
     }
     final first = send('windowCloseRequested', 5);
+    await Future<void>.delayed(Duration.zero);
     final next = send('windowCloseRequested', 6);
     await harmonyWindow.background();
     saved.last.complete();
@@ -112,9 +114,45 @@ void main() {
     expect(ids, [null, 6, 5]);
   });
 
+  test('a late confirmation cannot accept a reused request id', () async {
+    final approvals = <Completer<bool>>[];
+    final exits = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'confirmWindowClose') {
+        final reply = Completer<bool>();
+        approvals.add(reply);
+        return reply.future;
+      }
+      if (call.method == 'finishWindowClose') exits.add(call.arguments);
+      return call.method == 'desktopLayout' ? true : null;
+    });
+    Future<bool> exit() async {
+      await Future<void>.delayed(Duration.zero);
+      expect(await harmonyWindow.finishClose(), isTrue);
+      return false;
+    }
+
+    await harmonyWindow.initialize();
+    expect(await harmonyWindow.finishClose(), isFalse);
+    await harmonyWindow.observeClose(exit);
+    final stale = send('windowCloseRequested', 3);
+    await harmonyWindow.initialize();
+    await harmonyWindow.observeClose(exit);
+    final current = send('windowCloseRequested', 3);
+    await Future<void>.delayed(Duration.zero);
+    expect(approvals, hasLength(2));
+    approvals.first.complete(true);
+    expect(await stale, isFalse);
+    expect(exits, isEmpty);
+    approvals.last.complete(true);
+    expect(await current, isFalse);
+    expect(exits, [3]);
+  });
+
   for (final reset in ['window', 'mode', 'engine']) {
     test('late $reset cleanup cannot release a newer close request', () async {
       messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'confirmWindowClose') return true;
         return call.method == 'desktopLayout' ? true : null;
       });
       final requests = <Completer<bool>>[];
@@ -127,6 +165,7 @@ void main() {
       await harmonyWindow.initialize();
       await harmonyWindow.observeClose(action);
       final first = send('windowCloseRequested', 1);
+      await Future<void>.delayed(Duration.zero);
       if (reset == 'engine') {
         await harmonyWindow.initialize();
         expect(await send('windowCloseRequested', 2), isFalse);
@@ -137,6 +176,7 @@ void main() {
         await change(true);
       }
       final second = send('windowCloseRequested', 2);
+      await Future<void>.delayed(Duration.zero);
       requests.first.completeError(PlatformException(code: 'detached'));
       expect(await first, isFalse);
       final repeated = send('windowCloseRequested', 2);

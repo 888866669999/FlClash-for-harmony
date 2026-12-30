@@ -31,6 +31,7 @@ void main() {
   late List<String> methods;
   late int backgroundCalls;
   late List<Object?> backgroundIds;
+  Completer<bool>? confirmation;
   PlatformException? backgroundError;
   Completer<void>? backgroundGate;
 
@@ -51,6 +52,7 @@ void main() {
     backgroundIds = [];
     backgroundError = null;
     backgroundGate = null;
+    confirmation = null;
     container = ProviderContainer(
       overrides: [
         systemActionProvider.overrideWith(() => action),
@@ -63,6 +65,10 @@ void main() {
     methods = <String>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       methods.add(call.method);
+      if (call.method == 'confirmWindowClose') {
+        expect(call.arguments, 1);
+        return await confirmation?.future ?? true;
+      }
       if (call.method == 'background') {
         backgroundCalls++;
         backgroundIds.add(call.arguments);
@@ -110,6 +116,7 @@ void main() {
   test('failed minimize keeps the window and allows a retry', () async {
     final gate = action.gate = Completer<void>();
     final pending = close();
+    await Future<void>.delayed(Duration.zero);
     gate.completeError(PlatformException(code: 'background'));
     expect(await pending, isTrue);
     action.gate = null;
@@ -196,12 +203,32 @@ void main() {
       );
       final gate = action.gate = Completer<void>();
       final pending = close();
+      await Future<void>.delayed(Duration.zero);
       gate.completeError(
         PlatformException(code: minimize ? 'detached' : 'background'),
       );
       expect(await pending, isFalse);
     }
     expect(action.calls, [true, true]);
+  });
+
+  test('losing a tablet title bar cancels a queued explicit exit', () async {
+    container.read(appSettingProvider.notifier).value = const AppSettingProps(
+      minimizeOnExit: false,
+    );
+    final gate = confirmation = Completer<bool>();
+    final pending = close();
+    final duplicate = close();
+    await Future<void>.delayed(Duration.zero);
+    expect(methods.where((m) => m == 'confirmWindowClose'), hasLength(1));
+    gate.complete(false);
+    expect(await pending, isFalse);
+    expect(await duplicate, isFalse);
+    expect(harmonyWindow.desktop, isTrue);
+    expect(action.calls, isEmpty);
+    confirmation = null;
+    expect(await close(), isFalse);
+    expect(action.calls, [true]);
   });
 
   test('touch mode and a fresh engine ignore a stale close callback', () async {

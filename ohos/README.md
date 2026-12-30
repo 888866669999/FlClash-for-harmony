@@ -4,12 +4,12 @@
 
 | 要验证的内容 | 构建入口 | 能力边界 |
 | --- | --- | --- |
-| 原版页面、代理组、本地文件、手机 / 平板 / 电脑与自由多窗 | [Flutter Developer](flutter/README.md) · `flutter/build.ps1` | 独立包 `org.flclash.harmony.flutterlab`，在 UI 进程运行 Concord；已构建两种架构，在三种模拟器验证。**没有 VPN 扩展**。 |
+| 原版页面、订阅导入、代理组、本地文件、手机和平板窗口 | [Flutter Developer](flutter/README.md) · `flutter/build.ps1` | 默认 ARM64，独立包 `org.flclash.harmony.flutterlab`，在 UI 进程运行 Concord。**没有 VPN 扩展**。 |
 | 原版仪表盘触发系统 TUN 验收 | [VPN Check](flutter/README.md#arm64-系统隧道验收) · `flutter/build.ps1 -Abi arm64-v8a -VpnCheck` | UI 持有 Concord，扩展交付描述符。仅验证本应用单地址。 |
 | VPN 扩展独占内核、控制端重连及停止 | [VPN Owner Check](flutter/README.md#arm64-扩展持核验收) · `flutter/build.ps1 -Abi arm64-v8a -VpnOwnerCheck` | 与上一行共用调试包名，不能并装。独立测试页，不是普通版；退出 UI 后的保活与回收未通过。 |
 | 原生 VPN 生命周期、套接字保护、限时本机隧道 | [原生诊断包](#构建未签名开发包) · `build-hap.ps1` | 保留已有 ArkUI 和 `VpnExtensionAbility`，通过 C++ Node-API 对接 Concord。下方 R1–R4 真机记录属于这条路径。 |
 
-电脑或系统自由多窗使用桌面交互；导航和代理列数保留[上游布局](../lib/common/layout.dart)的窗口宽度规则。小窗也可以显示底栏。普通版和原生诊断包不共享授权、配置或运行状态。以上都不是日常代理包。
+当前只适配 ARM64 手机和平板。平板始终使用原版桌面交互，手机在系统自由多窗中启用桌面交互；导航和代理列数仍按[上游布局](../lib/common/layout.dart)响应实际窗口宽度。设备回归仅用真实 MatePad 自由多窗。下文其他架构和模拟器记录仅作历史参考，不要求安装或复测。普通版和原生诊断包不共享授权、配置或运行状态。以上都不是日常代理包。
 
 ## 原生诊断包：本地配置与服务验证
 
@@ -64,28 +64,22 @@ git submodule status
 ~~~powershell
 $env:RUSTUP_HOME = [IO.Path]::GetFullPath((Join-Path $PWD '../rustup-ohos'))
 rustup toolchain install 1.100.0 --profile minimal --target aarch64-unknown-linux-ohos
-# 只有构建 x86_64 包时才需要第二个目标
-rustup target add --toolchain 1.100.0 x86_64-unknown-linux-ohos
 ~~~
 
 [构建入口](build-hap.ps1)的 `-Tools` 指向包含 `bin`、`sdk` 和 `tool` 的目录，也可以用 `HARMONY_CLI_HOME` 指定。
-两个架构共用 `entry/libs` 和 Hvigor 输出目录，**不要并行构建**。可只执行需要的那条命令：
+以下两种包共用 `entry/libs` 和 Hvigor 输出目录，**不要并行构建**。只执行需要的命令：
 
 ~~~powershell
 $env:RUSTUP_HOME = (Resolve-Path ../rustup-ohos).Path
 $cli = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 .\ohos\build-hap.ps1 -Tools $cli
-.\ohos\build-hap.ps1 -Tools $cli -Abi x86_64
 .\ohos\build-hap.ps1 -Tools $cli -Abi arm64-v8a -ServiceLab
-.\ohos\build-hap.ps1 -Tools $cli -Abi x86_64 -ServiceLab
 ~~~
 
 | 目标 | 产物（相对仓库根目录） |
 | --- | --- |
 | `arm64-v8a`，默认 | `build/ohos/FlClash-Harmony-arm64-unsigned.hap` |
-| `x86_64` | `build/ohos/FlClash-Harmony-x86_64-unsigned.hap` |
 | `arm64-v8a -ServiceLab` | `build/ohos/FlClash-Harmony-arm64-service-lab-unsigned.hap` |
-| `x86_64 -ServiceLab` | `build/ohos/FlClash-Harmony-x86_64-service-lab-unsigned.hap` |
 
 1. [原生编译](build-native.mjs)读取 [Rust 版本](../concord/rust-toolchain.toml)和[客户端版本](../pubspec.yaml)，
    用 Cargo `--locked` 构建 `concord-ohos`，另按[独立锁文件](profile/Cargo.lock)构建离线解析静态库，链接到 C++17 桥内（`-Wl,-z,defs`）。默认 6 个 Cargo 作业，可设置 `CARGO_BUILD_JOBS`。

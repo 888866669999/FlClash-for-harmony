@@ -4,15 +4,17 @@
 
 这是**未签名 Developer 包** `org.flclash.harmony.flutterlab`。直接启动上游 [main.dart](../../lib/main.dart)、`Application` 和 `HomePage`，使用鸿蒙 Stage 与 CPF-Flutter 引擎，不需要 Android 环境，也不把原版页面另写一份。当前可验证原版界面、本地配置和同进程 Concord 会话，**不能接管系统网络**。不要把原生诊断包的签名、数据或 VPN 授权当作本包的能力。
 
+当前维护 **ARM64 手机、平板**；只在真实 MatePad 上通过自由多窗做分辨率回归。下文模拟器、其他架构和早期实验的结果仅为历史记录，不是现行测试步骤。主机运行 Flutter、CPF Widget 和宿主替身测试，不代替真机验收。
+
 ## 构建
 
-从仓库根目录使用 PowerShell 7。先按[原生工具准备](../README.md#构建未签名开发包)检出含子模块的工作树，准备 Windows x64、MSVC、Git、[Concord 的 Rust 1.100.0](../../concord/rust-toolchain.toml) 的两个 OHOS 目标，以及华为 Command Line Tools 26.0.1.450（SDK 26.0.1.130 / API 26）。普通包还需要 [native 插件的 Rust 1.99.0](../../plugins/native/rust/rust-toolchain.toml)，两者独立锁定。不需要先构建诊断包。
+从仓库根目录使用 PowerShell 7。先按[原生工具准备](../README.md#构建未签名开发包)检出含子模块的工作树，准备 Windows x64、MSVC、Git、[Concord 的 Rust 1.100.0](../../concord/rust-toolchain.toml) 的 `aarch64-unknown-linux-ohos` 目标，以及华为 Command Line Tools 26.0.1.450（SDK 26.0.1.130 / API 26）。普通包还需要 [native 插件的 Rust 1.99.0](../../plugins/native/rust/rust-toolchain.toml)，两者独立锁定。不需要先构建诊断包。
 
 使用独立的 [CPF-Flutter 3.50.0+ohos-0.0.1-pre](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9)，Dart 3.14.0，引擎与 HAR 固定为 `d55dc4bdf08dd31de6cb88fd8e56c8bccea7656b`。根项目仍用其自身的 Flutter 3.50.3，**不要在根目录运行 CPF 的 `pub get` 或 `create`**。以下路径以仓库旁的工具目录为例；已有 SDK 时跳过克隆。
 
 ```powershell
 rustup toolchain install 1.99.0 --profile minimal
-rustup target add --toolchain 1.99.0 x86_64-unknown-linux-ohos aarch64-unknown-linux-ohos
+rustup target add --toolchain 1.99.0 aarch64-unknown-linux-ohos
 $env:HARMONY_CLI_HOME = (Resolve-Path ../cli-26.0.1.450/command-line-tools).Path
 $env:FLUTTER_GIT_URL = 'https://gitcode.com/CPF-Flutter/flutter_flutter.git'
 git clone --depth 1 --branch 3.50.0+ohos-0.0.1-pre --single-branch $env:FLUTTER_GIT_URL ../cpf-sdk-350
@@ -20,16 +22,14 @@ $env:CPF_FLUTTER_ROOT = (Resolve-Path ../cpf-sdk-350).Path
 $cpf = "$env:CPF_FLUTTER_ROOT/bin/flutter.bat"
 $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 & $cpf --no-version-check precache --ohos
-./ohos/flutter/build.ps1 -Abi x86_64
-./ohos/flutter/build.ps1 -Abi arm64-v8a
-./ohos/flutter/build.ps1 -Abi arm64-v8a -Aot
+./ohos/flutter/build.ps1
+./ohos/flutter/build.ps1 -Aot
 ```
 
-两个目标依次构建。`-Tools` 和 `-Flutter` 可以代替环境变量。首次构建需要下载 Cargo、Pub、引擎和 [SQLite 3.54.0](https://www.sqlite.org/2026/sqlite-amalgamation-3540000.zip) 等依赖。SQLite 按 SHA-256 校验，再由 NDK 编译。`-Offline` 要求已有 SQLite 源码压缩包，并启用 Cargo 和 Pub 离线解析；不等于禁止所有工具联网。
+普通包默认 `-Abi arm64-v8a`。同一投影目录由不同模式共用，所有构建必须串行。`-Tools` 和 `-Flutter` 可以代替环境变量。首次构建需要下载 Cargo、Pub、引擎和 [SQLite 3.54.0](https://www.sqlite.org/2026/sqlite-amalgamation-3540000.zip) 等依赖。SQLite 按 SHA-256 校验，再由 NDK 编译。`-Offline` 要求已有 SQLite 源码压缩包，并启用 Cargo 和 Pub 离线解析；不等于禁止所有工具联网。
 
 | 目标 | 仓库内输出 |
 | --- | --- |
-| x86_64 模拟器 | `build/ohos-flutter/x64/FlClash-Flutter-x86_64-unsigned.hap` |
 | ARM64，安装前须另签名 | `build/ohos-flutter/arm64/FlClash-Flutter-arm64-v8a-unsigned.hap` |
 | ARM64 AOT，未签名 | `build/ohos-flutter/arm64/FlClash-Flutter-AOT-arm64-v8a-unsigned.hap` |
 
@@ -41,15 +41,17 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 
 在编辑器中切换桌面与触控时，仅结束旧模式的指针序列和点击识别；窗口只改变宽度时继续拖选。已有选区、输入法组合文本、草稿和撤销历史由原控制器保留。
 
-[EntryAbility](EntryAbility.ets) 读取 `deviceInfo.deviceType === TYPE_2IN1` 和 `Window.isInFreeWindowMode()`，监听 `freeWindowModeChange`。两者任一为真就启用桌面交互，包括滚动条、文字选择、悬停、拖动及点击区。回前台复查当前窗口，补上后台错过的模式变化；首次取窗或监听失败时在此重试。复查失败不覆盖当前窗口最后一次已知状态，新窗口未知时仅使用电脑标识。系统普通悬浮窗不等同于自由多窗，平板横屏也不是电脑标识。使用系统标题栏，不调用 Windows 窗口插件或 Helper。
+[EntryAbility](EntryAbility.ets) 直接读取 `deviceInfo.deviceType`。平板与二合一设备从启动起沿用原版桌面交互（滚动条、文本选择、悬停、拖动和点击区），不因旋转或退出自由多窗切换成手机模式。手机按 `Window.isInFreeWindowMode()` 和 `freeWindowModeChange` 切换，普通悬浮窗不算自由多窗。回前台重查并补订阅，查询失败保留同窗最后已知状态，不把旧窗事件转发给新窗。使用系统标题栏，不调用 Windows 窗口插件或 Helper。
 
 [窗口桥](ohos_window.dart)在启动前接收事件，旧引擎清理不会解绑新引擎的窗口、文档和配置链接通道。重新初始化或切换自由多窗后，迟到的初始查询不会覆盖当前模式。Prism 和主题使用同一份模式值。页面选择与排版仍由上游 [布局](../../lib/common/layout.dart)、[视图状态](../../lib/providers/app.dart)和[导航](../../lib/providers/state/navigation.dart)决定，不能把电脑强制锁在宽屏：
 
-| 窗口逻辑宽度 | 上游导航 | API 26 电脑模拟器实测例子（物理像素，标准代理标签页） |
+| 窗口逻辑宽度 | 上游导航 | API 26 MatePad 横屏自由多窗（外框物理像素，标准代理标签页） |
 | --- | --- | --- |
-| ≤ 600 | 浮动底栏 | 608 × 1404、699 × 1585：2 列 |
-| > 600 且 ≤ 840 | 图标侧栏 | 1459 × 1459：3 列 |
-| > 840 | 可展开侧栏 | 2090 × 1394：4 列；3120 × 1955：6 列 |
+| ≤ 600 | 浮动底栏 | 807 × 850、880 × 1410：2 列；1275 × 1270：3 列 |
+| > 600 且 ≤ 840 | 图标侧栏 | 1276 × 1300：3 列；1785 × 1320：4 列 |
+| > 840 | 可展开侧栏 | 1786 × 1310、1810 × 1200：3 列；2170 × 1100：4 列；最大化 2800 × 1840：5 列 |
+
+普通包从[上游桌面窗口](../../lib/common/window.dart)的 `setMinimumSize` 读取自由窗下限，当前为 **380 × 400 vp**；不限制手机全屏视口。诊断包仍用 320 × 240。MatePad 横屏像素比 2.125，标题栏高 79 px。旧下限下外框 680 × 510，底栏会盖住首行。更新后拖向相同尺寸，系统停在 807 × 850，Flutter 收到 807 × 771；首行底边距外框顶部 550 px，底栏顶边在 682 px。上述缩放和最大化还原在同一窗口复测，标签和选中项保留。实测像素值不是代码断点。
 
 首次创建配置时，桌面模式沿用上游电脑版的默认卡片列表，触控模式使用手机默认列表。切换模式或缩放不改已保存的顺序。系统开关按真实平台过滤，鸿蒙显示 VPN 卡而非 Windows 的系统代理和 TUN 双开关。
 
@@ -62,21 +64,16 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 - [文字输入与复制](../test/selection_test.dart.in)：桌面模式下 Tab 聚焦单行标题时全选，鼠标定位与多行不强制全选；副键复制后保留选区。触控仍走原有复制行为，密码框不提供复制和剪切。测试使用模拟剪贴板。
 - [窗口生命周期测试](../test/flutter-host.test.mjs)：替身模拟手机、平板和电脑，覆盖错过通知、窗口服务暂不可用、重复回前台、切换引擎与销毁旧窗口。该测试不涉及引擎的画面恢复。
 - [内存卡编辑](../test/desktop_test.dart.in)：界面和核心在同一进程时无法拆分进程 RSS，沿用上游的趋势图，不显示无效的分项切换。切换桌面交互不改变进程关系。对鸿蒙触控、鸿蒙桌面、Android 和 Windows 四种参数，分别在 320、800、1440 逻辑宽度点按移除或替换并完成编辑，检查设置入口和保存结果。
-- [整页缩放回归](../test/desktop_test.dart.in)：从 1707 × 1043 直接还原到 320 × 697，再跨越 600/601、840/841 宽度和 823/824 高度等边界。中文经典样式配内存分项、中文与英文绽放样式配趋势图，各做 15 次窗口变化。每次检查视口先到的一帧、60 次 8333 微秒的测试时钟推进和稳定后的一帧，核对仪表盘实例不变，电源按钮未被压扁或挤出状态卡。测试时钟不代表真机帧率。
-- [代理页实挂回归](../test/desktop_test.dart.in)：同一主页在 368 × 834、800 × 780、1100 × 500、1707 × 1043 与 320 × 697 间切换，核对标准布局实际首行、侧栏、底栏、定位与测速入口、选中徽标和页面实例。从展开侧栏直接恢复到最窄窗时，系统视口可能比导航状态先缩小一帧。[窗口适配层](ohos_window.dart)按当前视口限制侧栏占宽，给内容保留 320 逻辑像素，窗口更窄时则保留全部宽度。侧栏及动画、导航断点和代理列数仍由上游控制。
-- API 26 电脑模拟器：同一进程实测物理尺寸 700 × 1586、1530 × 1480、2091 × 1020、3120 × 1955 分别显示 2、3、4、6 列。最窄窗口 608 × 1394 扣去 70 像素系统标题栏，Flutter 收到 608 × 1324，像素比 1.9。曾捕获电源按钮压窄；两轮复测停稳后四次约 176 × 175，尚不能证明动画逐帧无变形。
+- [整页缩放回归](../test/desktop_test.dart.in)：从 1707 × 1043 直接还原到 320 × 697，再跨越 600/601、840/841 宽度和 823/824 高度等边界。中文经典样式配内存分项、中文与英文绽放样式配趋势图，各做 16 次窗口变化。每次检查视口先到的一帧、60 次 8333 微秒的测试时钟推进和稳定后的一帧，核对仪表盘实例不变，电源按钮未被压扁或挤出状态卡。测试时钟不代表真机帧率。
+- [代理页实挂回归](../test/desktop_test.dart.in)：同一主页覆盖 320 × 697、扣除标题栏后的 380 × 362、600/601、840/841 及宽屏往返，核对标准布局实际首行、侧栏、底栏、定位与测速入口、选中徽标和页面实例。从展开侧栏直接恢复到最窄窗时，系统视口可能比导航状态先缩小一帧。[窗口适配层](ohos_window.dart)按当前视口限制侧栏占宽，给内容保留 320 逻辑像素，窗口更窄时则保留全部宽度。侧栏及动画、导航断点和代理列数仍由上游控制。
 
-用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试。
+API 26 MatePad 的普通 ARM64 Debug 包在 1840 × 2800 竖屏全屏下通过首次声明、侧栏打开「工具」、系统返回和「常规」禁用项检查。在「常规」和「主题」分别退至后台约 4.4 秒和 21 秒，均回到同一进程、窗口和页面；两次都出现渲染表面重建，未见着色器错误或黑屏。「主题」切到浅色再恢复自动，画面与选中标记相符。横屏自由多窗在「常规」打开「退出时最小化」的情况下点标题栏关闭，应用退到后台，再打开后进程、窗口、页面与滚动位置均保留。没有启用系统 VPN。
 
-**窗口恢复分设备验收**：API 26 电脑模拟器曾在约 2.7 秒后台后出现黑屏及着色器编译错误，短时返回则有成功记录。另一次测试中 Windows 记录模拟器进程自身崩溃，两者尚无共同归因。回归需对比恢复前后画面，包括侧栏图标、选中标记和操作区，不能只检查日志或等待窗口缩放后再截图。
-
-API 26 MatePad 的普通 ARM64 Debug 包在 1840 × 2800 竖屏全屏下通过首次声明、侧栏打开「工具」、系统返回和「常规」禁用项检查。在「常规」和「主题」分别退至后台约 4.4 秒和 21 秒，均回到同一进程、窗口和页面；两次都出现渲染表面重建，未见着色器错误或黑屏。「主题」切到浅色再恢复自动，画面与选中标记相符。该轮没有连接 VPN，未覆盖真实自由多窗、标题栏关窗或后续的关窗编号改动。
-
-普通包向窗口阶段请求 `setWindowRectAutoSave(true)`，由系统决定何时记忆与恢复。窗口或窗口服务临时异常（`1300002`、`1300003`）在回前台时最多补试两次，不重复提交未完成的请求，不支持该能力时不重试。只有桌面交互模式才监听 `windowWillClose`；[标题栏回归](../test/window_close_test.dart.in)检查实时读取「退出时最小化」，交给上游 `handleClose()`。最小化前保存偏好；同次点击共享结果，异步保存后必须匹配原请求编号才能收起窗口。已知的最小化失败或退出自由多窗会保留当前窗口。显式退出仍走上游清理；通道不可用或等待超过 10 秒则放行。Ctrl+W 保留 `handleClose(false)`，重复快捷键合并为一次最小化，不等待标题栏决策。系统拒绝后可重试；并发的标题栏请求若仍需最小化，必须保留自己的编号。系统返回仍交给 Flutter。
+普通包向窗口阶段请求 `setWindowRectAutoSave(true)`，由系统决定何时记忆与恢复。窗口或窗口服务临时异常（`1300002`、`1300003`）在回前台时最多补试两次，不重复提交未完成的请求，不支持该能力时不重试。只有二合一设备或系统自由多窗才监听 `windowWillClose`；[标题栏回归](../test/window_close_test.dart.in)检查实时读取「退出时最小化」，交给上游 `handleClose()`。最小化前保存偏好；同次点击共享结果，操作前回查当前主窗和请求编号，异步保存后必须匹配原请求才能收起或结束该窗口。已知的最小化失败或退出自由多窗会保留当前窗口。显式退出仍走上游清理；通道不可用或等待超过 10 秒则放行。Ctrl+W 保留 `handleClose(false)`，重复快捷键合并为一次最小化，不等待标题栏决策。系统拒绝后可重试；并发的标题栏请求若仍需最小化，必须保留自己的编号。系统返回仍交给 Flutter。
 
 ### 配置编辑器
 
-普通包沿用[原版页面](../../lib/pages/editor.dart)、[code_forge](../../plugins/code_forge/) 和 [Rust 文本引擎](../../plugins/native/rust/src/editor/)。`RustLib.init()` 由原版绑定加载 `libnative.so`，不依赖桌面 Helper。编辑器与 Prism 共用窗口模式：电脑或自由多窗按桌面处理点选和补全，其他模式支持长按选词。切换时结束旧手势，不重建编辑会话。两种实验包及两种系统验收包均不引入此库。
+普通包沿用[原版页面](../../lib/pages/editor.dart)、[code_forge](../../plugins/code_forge/) 和 [Rust 文本引擎](../../plugins/native/rust/src/editor/)。`RustLib.init()` 由原版绑定加载 `libnative.so`，不依赖桌面 Helper。编辑器与 Prism 共用窗口模式：平板、二合一或自由多窗按桌面处理点选和补全，其他模式支持长按选词。切换时结束旧手势，不重建编辑会话。两种实验包及两种系统验收包均不引入此库。
 
 - **API 26 电脑模拟器**：使用 48 个合成节点，打开运行时配置搜索 `name`，从 1/53 跳到 2/53。编辑本地配置、逐层保存，覆盖安装后注释仍在。验证自动闭合、撤销与重做，错误 YAML 被拦截，放弃修改后原配置未被覆盖。删去测试注释后折叠节点保存，重开仍能折叠和展开。
 - **[CPF 主机测试](../test/editor_test.dart.in)**：320、800、1440 三种逻辑宽度分别从触控、桌面开始，来回切换，检查长按、补全、选区、焦点、草稿及撤销重做。另测 4 万行中英混排及 Emoji 的分段上传、GBK 和截断输入。这里使用 Windows 主机库，不代表平板真机的自由多窗、输入法或性能验收。
@@ -137,19 +134,13 @@ API 26 电脑模拟器验证了四个外链的原版确认框、取消和项目�
 
 冷启动时先在内存暂存，应用完成初始化后通过上游 `takeLinks` 取出；热启动通过同一通道的 `link` 推送。单条上限 65,536 个 UTF-16 码元，最多暂存 8 条，超过上限的新请求丢弃。系统恢复、异常编码或非目标请求不转发。宿主不记录地址，不自行下载；[上游解析器](../../lib/common/link.dart) 和[确认框](../../lib/application.dart)决定是否交给配置操作。文件仍由应用内系统选择器导入。
 
-API 26 电脑模拟器：使用带 `entity.system.browsable` 的隐式 Want 冷启动，随后在同一进程切换协议，核对编码参数和重复打开。四次取消均返回仪表盘；空地址、文件地址、控制字符、无效 UTF-8 未弹窗。确认一条文档保留地址的合成分享链接后，配置列表新增一项，删除后原两项及选中状态保留。未验证第三方浏览器分发、真机唤起或远端订阅下载。
+早期实验：使用带 `entity.system.browsable` 的隐式 Want 冷启动，随后在同一进程切换协议，核对编码参数和重复打开。四次取消均返回仪表盘；空地址、文件地址、控制字符、无效 UTF-8 未弹窗。确认一条文档保留地址的合成分享链接后，配置列表新增一项，删除后原两项及选中状态保留。未验证第三方浏览器分发。
+
+API 26 MatePad：普通 ARM64 Developer 包通过上游确认框导入一条远端测试订阅，长按单卡同步后更新时间刷新，代理页显示 11 组。覆盖更新后配置仍在。仅验证下载、解析、同步和界面，不证明节点连通或系统流量接管。复测不要在源码、报告、截图或日志中留下地址及配置内容。
 
 ## 跨进程实验包
 
-单独构建 `org.flclash.harmony.tunnellab`，只用于 API 26 的 x86_64 电脑模拟器。这个包没有原版页面，只声明 `INTERNET`，不注册 VPN 扩展，不读剪贴板、不用订阅。与上面的包共用构建目录，依次构建，不要并行。以下命令中的 `$target` 必须明确指向该模拟器。
-
-```powershell
-./ohos/flutter/build.ps1 -Abi x86_64 -TunnelLab
-$hdc = "$env:HARMONY_CLI_HOME/sdk/default/openharmony/toolchains/hdc.exe"
-& $hdc -t $target install -r build/ohos-flutter/x64/FlClash-TunnelLab-x86_64-unsigned.hap
-& $hdc -t $target shell aa start -b org.flclash.harmony.tunnellab -a EntryAbility
-& $hdc -t $target shell hilog -x -T TunnelLab
-```
+历史实验 `org.flclash.harmony.tunnellab` 只用于旧的隔离回环，不在当前设备矩阵中。没有原版页面，只声明 `INTERNET`，不注册 VPN 扩展，不读剪贴板、不用订阅。
 
 按本次进程看 `cancel.ok`、`round.1.ok` 至 `round.10.ok` 和 `PASS`，另核对子进程 `peer.closed` 后已退出，不能把上次的日志当成通过。`FAIL` 只带阶段、固定错误类别与可选定位信息，不输出原始异常。普通包仍由 `lib/main.dart` 启动，不含实验子进程和 `libflclash_peer.so`。
 
@@ -160,15 +151,7 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 
 ## 独立进程持有内核
 
-与上面的实验方向相反，`-OwnerLab` 让 Ark 子进程持有唯一的 Concord，Flutter 只负责控制与只读订阅。仅供 API 26 的 x86_64 电脑模拟器使用。不要与其他构建并行，也不要把这个测试入口当作普通包的主页。
-
-```powershell
-./ohos/flutter/build.ps1 -Abi x86_64 -OwnerLab
-& $hdc -t $target install -r build/ohos-flutter/x64/FlClash-OwnerLab-x86_64-unsigned.hap
-& $hdc -t $target shell aa start -b org.flclash.harmony.ownerlab -a EntryAbility
-& $hdc -t $target shell hilog -x -T OwnerLab
-& $hdc -t $target shell hilog -x -T CoreProbe
-```
+历史实验 `-OwnerLab` 让 Ark 子进程持有唯一的 Concord，Flutter 只负责控制与只读订阅。该实验已暂停，不是普通包的主页。ARM64 的独立入口见[扩展持核验收](#arm64-扩展持核验收)。
 
 - [客户端桥](../native/owner_client.cpp)仅注册控制交换、请求观察端点、读取清理回执三个方法。每次调用前检查本进程已加载 Flutter 和客户端库，且没有加载所有者桥或 Concord。入口只在子进程启动后动态加载[回环服务](../test/owner/LoopbackOwner.ets)。启动前必须明确得到端点不存在的答复；空响应、非空锁、其他实例均不可当作空闲。
 - [共享连接](vpn/OwnerConnection.ets)管理单个界面引擎的检查、启动、接回和停止。[断开](../test/flutter-owner-client.test.mjs)作废未完成的检查与连接，取消授权监听，不重放启动票据。接回时按上次确认的快照核对实例和计数。已发出停止时只保留核对回执的通道；并发清理共用同一次检查，引擎销毁即停止后续读取。仅取消观察不影响控制连接。
@@ -254,13 +237,13 @@ flutter test test/plugins/code_forge test/pages/editor_test.dart test/pages/edit
 flutter test test/common/system_fonts_test.dart test/views/theme_test.dart
 flutter test test/common/link_test.dart ohos/test/ohos_network_test.dart ohos/test/ohos_system_check_test.dart ohos/test/ohos_vpn_port_test.dart ohos/test/ohos_backend_test.dart ohos/test/ohos_tunnel_test.dart ohos/test/ohos_picker_test.dart ohos/test/ohos_window_test.dart test/widgets/memory_info_test.dart
 & $node --test --test-concurrency=3 ohos/test/*.test.mjs
-./ohos/flutter/build.ps1 -Abi x86_64 -KeepWork
+./ohos/flutter/build.ps1 -KeepWork
 $previousNative = $env:FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR
 $previousPath = $env:PATH
 $native = (Resolve-Path build/native_assets/windows).Path
 $testDir = [IO.Directory]::CreateTempSubdirectory('flclash-cpf-').FullName
 $dll = Join-Path $testDir 'flclash_sqlite3.dll'
-Push-Location build/ohos-flutter/x64
+Push-Location build/ohos-flutter/arm64
 try {
     $env:FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR = $native
     Copy-Item -LiteralPath (Join-Path $native 'sqlite3.dll') -Destination $dll -ErrorAction Stop
@@ -276,7 +259,7 @@ try {
     $env:PATH = $previousPath
     if (Test-Path -LiteralPath $dll) { Remove-Item -LiteralPath $dll }
     [IO.Directory]::Delete($testDir)
-    & $node ohos/flutter/project.mjs clean x64
+    & $node ohos/flutter/project.mjs clean arm64
 }
 ```
 
@@ -289,12 +272,11 @@ Windows 下先完成根 Flutter 测试，再用 CPF 跑投影。两者并发可�
 [构建脚本](build.ps1)在 CPF 解析依赖后执行 `verify`。若用 `-KeepWork` 保留了对应副本，可从仓库根目录按实际 ABI 和模式复查。**一次只选匹配当前副本的一行**；同一 ABI 的不同模式共用目录，不能在普通包副本上验证持核包。
 
 ```powershell
-node ohos/flutter/project.mjs verify x64
-node ohos/flutter/project.mjs verify x64 owner-lab
+node ohos/flutter/project.mjs verify arm64
 node ohos/flutter/project.mjs verify arm64 vpn-owner
 ```
 
-以成功输出的 JSON 为准。`mode: ordinary` 的命令不带模式参数。`frontend.total` 只计 `lib/{views,pages,widgets,ui,features}` 下的文件及 `lib/common/layout.dart`、`lib/providers/app.dart`、`lib/providers/state/navigation.dart`。`identical` 是与当前工作树逐字节相同的文件数，`adapted` 列出实际不同且与脚本预期一致的路径。当前普通包 x64 为 **249/257**，八个例外如下；这是源码比较，不是功能完成率、页面可达性或运行验收。
+以成功输出的 JSON 为准。`mode: ordinary` 的命令不带模式参数。`frontend.total` 只计 `lib/{views,pages,widgets,ui,features}` 下的文件及 `lib/common/layout.dart`、`lib/providers/app.dart`、`lib/providers/state/navigation.dart`。`identical` 是与当前工作树逐字节相同的文件数，`adapted` 列出实际不同且与脚本预期一致的路径。当前普通包 ARM64 为 **249/257**，八个例外如下；这是源码比较，不是功能完成率、页面可达性或运行验收。
 
 | `frontend.adapted` | 差异范围 |
 | --- | --- |

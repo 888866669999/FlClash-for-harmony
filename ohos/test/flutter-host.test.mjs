@@ -28,7 +28,10 @@ function host(deviceType, { free = false, fault, api = 26 } = {}) {
       sent.push(args);
     }
   }
-  const deviceInfo = { deviceType, DeviceTypes: { TYPE_2IN1: '2in1' }, sdkApiVersion: api };
+  const deviceInfo = {
+    deviceType, sdkApiVersion: api,
+    DeviceTypes: { TYPE_2IN1: '2in1', TYPE_TABLET: 'tablet', TYPE_PHONE: 'phone' },
+  };
   const out = {};
   loadEntry(out, id => ({
     '@kit.BasicServicesKit': { deviceInfo },
@@ -103,6 +106,10 @@ function host(deviceType, { free = false, fault, api = 26 } = {}) {
         { method: 'observeWindowClose' }, { success: value => assert.equal(value, null) });
     },
     back: () => app.onBackPressed(),
+    confirm: args => new Promise(resolve => app.onMethodCall({ method: 'confirmWindowClose', args },
+      { success: resolve })),
+    finish: args => new Promise(resolve => app.onMethodCall({ method: 'finishWindowClose', args },
+      { success: resolve })),
     background: args => new Promise(resolve => app.onMethodCall({ method: 'background', args },
       { success: resolve, error: resolve })),
     pop: () => app.popSystemNavigator(),
@@ -118,10 +125,10 @@ for (const type of ['phone', 'tablet', '2in1']) {
       app.create();
       app.configure();
       assert.equal(app.listener.size, 1);
-      assert.equal(app.desktop(), type === '2in1' || free);
+      assert.equal(app.desktop(), type !== 'phone' || free);
       assert.deepEqual(app.sent, []);
       for (const mode of [free, !free, !free, free]) app.toggle(mode);
-      assert.deepEqual(app.sent, type === '2in1' ? [] : [
+      assert.deepEqual(app.sent, type !== 'phone' ? [] : [
         ['desktopLayoutChanged', !free], ['desktopLayoutChanged', free],
       ]);
       app.destroy();
@@ -138,7 +145,7 @@ test('foreground reconciles missed changes without resizing, duplicate subscript
     const app = host(type);
     app.create();
     app.configure();
-    assert.equal(app.desktop(), type === '2in1');
+    assert.equal(app.desktop(), type !== 'phone');
     app.resume(true);
     app.resume(true);
     app.resume(false, 'window');
@@ -146,9 +153,9 @@ test('foreground reconciles missed changes without resizing, duplicate subscript
     app.resume(false, 'query');
     assert.equal(app.desktop(), true);
     app.resume(false);
-    assert.equal(app.desktop(), type === '2in1');
+    assert.equal(app.desktop(), type !== 'phone');
     assert.equal(app.subscriptions, 1);
-    assert.deepEqual(app.sent, type === '2in1' ? [] : [
+    assert.deepEqual(app.sent, type !== 'phone' ? [] : [
       ['desktopLayoutChanged', true], ['desktopLayoutChanged', false],
     ]);
     assert.equal(app.lifecycle.filter(event => event === 'foreground').length, 5);
@@ -157,7 +164,7 @@ test('foreground reconciles missed changes without resizing, duplicate subscript
 
 test('foreground retries a transient stage or listener failure, then resumes live delivery', () => {
   for (const fault of ['window', 'listen', 'query']) {
-    const app = host('tablet', { fault });
+    const app = host('phone', { fault });
     app.create();
     app.configure();
     assert.equal(app.desktop(), false);
@@ -172,7 +179,7 @@ test('foreground retries a transient stage or listener failure, then resumes liv
 });
 
 test('foreground moves the subscription to the current main window and ignores the old callback', () => {
-  const app = host('tablet');
+  const app = host('phone');
   app.create();
   app.configure();
   assert.equal(app.desktop(), false);
@@ -192,9 +199,25 @@ test('foreground moves the subscription to the current main window and ignores t
   assert.equal(app.listener.size, 0);
 });
 
+test('a queued mode event cannot overwrite the last known layout while the window is unreadable', () => {
+  const app = host('phone');
+  app.create();
+  app.configure();
+  assert.equal(app.desktop(), false);
+  const [stale] = app.listener;
+  app.replaceWindow();
+  app.resume(false, 'window');
+  stale(true);
+  assert.equal(app.desktop(), false);
+  app.resume(true);
+  stale(false);
+  assert.equal(app.desktop(), true);
+  assert.deepEqual(app.sent, [['desktopLayoutChanged', true]]);
+});
+
 test('an unreadable replacement window does not inherit free mode from the previous one', () => {
   for (const fault of [undefined, 'listen']) {
-    const app = host('tablet', { free: true, fault });
+    const app = host('phone', { free: true, fault });
     app.create();
     app.configure();
     assert.equal(app.desktop(), true);
@@ -218,16 +241,16 @@ test('destroying a free stage restores device identity for the current and next 
     stale(true);
     app.resume(true);
     assert.equal(app.queries, 1);
-    assert.equal(app.desktop(), type === '2in1');
-    assert.deepEqual(app.sent, type === '2in1' ? [] : [['desktopLayoutChanged', false]]);
+    assert.equal(app.desktop(), type !== 'phone');
+    assert.deepEqual(app.sent, type !== 'phone' ? [] : [['desktopLayoutChanged', false]]);
     app.cleanup();
     app.configure(app.replacement());
-    assert.equal(app.desktop(), type === '2in1');
+    assert.equal(app.desktop(), type !== 'phone');
   }
 });
 
 test('destroy after engine cleanup clears free mode before the next engine subscribes', () => {
-  const app = host('tablet', { free: true });
+  const app = host('phone', { free: true });
   app.create();
   app.configure();
   assert.equal(app.desktop(), true);
@@ -244,7 +267,7 @@ test('destroy after engine cleanup clears free mode before the next engine subsc
 });
 
 test('foreground never revives a destroyed stage or sends updates to a detached engine', () => {
-  const app = host('tablet', { fault: 'listen' });
+  const app = host('phone', { fault: 'listen' });
   app.create();
   app.configure();
   assert.equal(app.desktop(), false);
@@ -263,7 +286,7 @@ test('foreground never revives a destroyed stage or sends updates to a detached 
 });
 
 test('engine-first launch and recreation deliver changes only to the active subscriber', () => {
-  const app = host('tablet', { free: true });
+  const app = host('phone', { free: true });
   app.configure();
   assert.equal(app.desktop(), false);
   app.create();
@@ -279,7 +302,7 @@ test('engine-first launch and recreation deliver changes only to the active subs
 });
 
 test('replacing an engine drops old channels but late cleanup cannot silence the current window', () => {
-  const app = host('tablet');
+  const app = host('phone');
   app.create();
   app.configure();
   assert.equal(app.desktop(), false);
@@ -300,8 +323,8 @@ test('replacing an engine drops old channels but late cleanup cannot silence the
   assert.equal(app.sent.length, 1);
 });
 
-test('a queued callback from a closed stage cannot change a recreated tablet window', () => {
-  const app = host('tablet');
+test('a queued callback from a closed stage cannot change a recreated phone window', () => {
+  const app = host('phone');
   app.configure();
   app.create();
   assert.equal(app.desktop(), false);
@@ -317,7 +340,7 @@ test('a queued callback from a closed stage cannot change a recreated tablet win
 });
 
 test('a lost window during teardown cannot override the next stage', () => {
-  const app = host('tablet', { fault: 'off' });
+  const app = host('phone', { fault: 'off' });
   app.create();
   app.configure();
   const [stale] = app.listener;
@@ -331,7 +354,7 @@ test('a lost window during teardown cannot override the next stage', () => {
 });
 
 test('directly replacing a free stage and receiving a late destroy never flashes touch mode', () => {
-  const app = host('tablet', { free: true });
+  const app = host('phone', { free: true });
   app.configure();
   app.create();
   assert.equal(app.desktop(), true);
@@ -349,13 +372,13 @@ test('directly replacing a free stage and receiving a late destroy never flashes
   assert.equal(app.listener.size, 0);
 });
 
-test('window failure preserves PC identity and keeps the Flutter lifecycle intact', () => {
+test('window failure preserves device identity and keeps the Flutter lifecycle intact', () => {
   for (const fault of ['window', 'listen', 'query']) {
-    for (const type of ['2in1', 'tablet']) {
+    for (const type of ['2in1', 'tablet', 'phone']) {
       const app = host(type, { free: true, fault });
       app.create();
       app.configure();
-      assert.equal(app.desktop(), type === '2in1' || fault === 'listen');
+      assert.equal(app.desktop(), type !== 'phone' || fault === 'listen');
       if (fault === 'query') {
         app.toggle(true);
         assert.equal(app.desktop(), true);
@@ -376,9 +399,35 @@ function windowHost(type = '2in1', options) {
   return app;
 }
 
-test('only an opted-in desktop window subscribes; back always belongs to Flutter', () => {
+test('tablet keeps desktop input from engine startup through window and title-bar changes', () => {
+  const app = host('tablet');
+  app.configure();
+  assert.equal(app.desktop(), true);
+  app.observeClose();
+  app.create();
+  assert.equal(app.closing.size, 0);
+  app.toggle(true);
+  const previous = app.closing;
+  const [stale] = app.listener;
+  assert.equal(previous.size, 1);
+  app.replaceWindow();
+  app.resume(false, 'query');
+  stale(true);
+  assert.equal(previous.size, 0);
+  assert.equal(app.closing.size, 0);
+  app.resume(true);
+  assert.equal(app.closing.size, 1);
+  app.toggle(false);
+  assert.equal(app.closing.size, 0);
+  app.destroy();
+  assert.equal(app.desktop(), true);
+  assert.deepEqual(app.sent, []);
+});
+
+test('only an opted-in window with a title bar subscribes; back always belongs to Flutter', () => {
   for (const [type, options, count] of [
-    ['phone', {}, 0], ['tablet', { free: true }, 1], ['2in1', { api: 14 }, 0], ['2in1', { api: 15 }, 1],
+    ['phone', {}, 0], ['phone', { free: true }, 1], ['tablet', {}, 0], ['tablet', { free: true }, 1],
+    ['2in1', { api: 14 }, 0], ['2in1', { api: 15 }, 1],
   ]) {
     const app = windowHost(type, options);
     app.observeClose();
@@ -419,8 +468,48 @@ test('a missing or failed close handler never wedges the system window', async (
     else if (fault !== 'send') app.sent[0][2][fault](false);
     assert.equal(await pending, false);
     if (fault !== 'send') assert.equal(await app.background(app.sent[0][1]), 'background');
+    assert.equal(await app.confirm(1), false);
     assert.equal(app.timers.size, 0);
   }
+});
+
+test('a tablet validates the pending close even if its desktop input never changes', async () => {
+  const app = windowHost('tablet', { free: true });
+  for (const id of [undefined, null, 1]) assert.equal(await app.confirm(id), false);
+  const pending = [...app.closing][0]();
+  assert.equal(await app.confirm(1), true);
+  for (const id of [undefined, null, '1', 2]) assert.equal(await app.confirm(id), false);
+  app.toggle(false);
+  assert.equal(await pending, true);
+  assert.equal(app.desktop(), true);
+  assert.equal(await app.confirm(1), false);
+  app.toggle(true);
+  const fresh = [...app.closing][0]();
+  assert.equal(await app.confirm(2), true);
+  app.replaceWindow();
+  assert.equal(await app.confirm(2), false);
+  app.resume(true);
+  assert.equal(await fresh, false);
+  assert.equal(app.timers.size, 0);
+});
+
+test('an exit after asynchronous cleanup can only finish its own title-bar close', async () => {
+  const app = windowHost('tablet', { free: true });
+  const original = [...app.closing][0]();
+  assert.equal(await app.confirm(1), true);
+  app.toggle(false);
+  assert.equal(await original, true);
+  await app.finish(1);
+  app.toggle(true);
+  const pending = [...app.closing][0]();
+  for (const id of [undefined, null, '2', 1]) {
+    await app.finish(id);
+    assert.equal(await app.confirm(2), true);
+  }
+  await app.finish(2);
+  assert.equal(await pending, false);
+  assert.equal(app.timers.size, 0);
+  assert.ok(!app.lifecycle.includes('exit'));
 });
 
 test('late replies cannot carry a close over to another window, mode or engine', async () => {
@@ -438,6 +527,8 @@ test('late replies cannot carry a close over to another window, mode or engine',
     assert.equal(await close(), false);
     const fresh = [...app.closing][0]();
     app.sent[0][2].success(false);
+    assert.equal(await app.confirm(app.sent[0][1]), false);
+    assert.equal(await app.confirm(app.sent.at(-1)[1]), true);
     assert.equal(await app.background(app.sent[0][1]), 'background');
     assert.equal(await app.background(app.sent.at(-1)[1]), null);
     assert.equal(app.lifecycle.filter(step => step === 'minimize').length, 1);

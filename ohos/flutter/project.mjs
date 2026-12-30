@@ -385,6 +385,8 @@ Future<void> _exitAfterInitFailure() async {`),
   ],
   'lib/providers/action.dart': [windowImport],
   'lib/providers/actions/system.dart': [
+    ordinaryEdit('    await system.exit();',
+      '    if (system.isOhos && await harmonyWindow.finishClose()) return;\n    await system.exit();'),
     ['      if (system.isDesktop) {\n        await _savePreferencesSafely();',
       '      if (system.isDesktop || system.isOhos) {\n        await _savePreferencesSafely();'],
     ['      await app?.moveTaskToBack();', `      if (system.isOhos) {
@@ -462,6 +464,7 @@ export function checkDynamicColor(plugin) {
 
 export function checkInputs() {
   checkOwnership(projectionPaths);
+  desktopWindowLimits(read('lib/common/window.dart'));
   checkDynamicColor(read('plugins/dynamic_color/lib/dynamic_color.dart'));
   checkOwnerClient(read('lib/core/api/core_client.dart'));
   adapt(coreWatch, read(coreWatch), { mode: 'owner-lab' });
@@ -733,6 +736,14 @@ dependencies:
   write(join(out, 'pubspec_overrides.yaml'), 'dependency_overrides:\n  material_ui:\n    path: cpf_material\n');
 }
 
+export function desktopWindowLimits(source) {
+  const call = /^\s*await desktopWindow\.setMinimumSize\(const Size\(([1-9]\d*), ([1-9]\d*)\)\);$/m.exec(source);
+  if (!call || source.split('desktopWindow.setMinimumSize(').length !== 2) {
+    throw new Error('Review the upstream desktop window minimum in lib/common/window.dart');
+  }
+  return { minWindowWidth: Number(call[1]), minWindowHeight: Number(call[2]) };
+}
+
 export function profileLinkSkill() {
   return {
     actions: ['ohos.want.action.viewData'], entities: ['entity.system.browsable'],
@@ -816,7 +827,11 @@ async function host(out, target, mode, device) {
   if (!device && !vpnOwner) delete module.module.extensionAbilities;
   if (!mode || vpnOwner) module.module.requestPermissions.push({ name: 'ohos.permission.GET_NETWORK_INFO' });
   if (lab || mode === 'owner-lab') module.module.deviceTypes = ['2in1'];
-  if (!mode) module.module.abilities[0].skills.push(profileLinkSkill());
+  if (!mode) {
+    const ability = module.module.abilities[0];
+    Object.assign(ability, desktopWindowLimits(read('lib/common/window.dart')));
+    ability.skills.push(profileLinkSkill());
+  }
   write(join(dir, 'AppScope/app.json5'), JSON.stringify(bundle));
   write(join(dir, `${main}/module.json5`), JSON.stringify(module));
   write(join(dir, 'AppScope/resources/base/element/string.json'),

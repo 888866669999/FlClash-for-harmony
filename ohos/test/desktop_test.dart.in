@@ -209,8 +209,15 @@ Future<void> _resizeProxies(WidgetTester tester) async {
   Object? mounted;
   for (final (size, columns, destinations) in const [
     (Size(368, 834), 2, 4),
+    (Size(736, 1120), 3, 6),
+    (Size(600, 560), 3, 4),
+    (Size(601, 560), 3, 6),
     (Size(800, 780), 3, 6),
+    (Size(840, 584), 4, 6),
+    (Size(841, 584), 3, 6),
     (Size(1100, 500), 4, 6),
+    (Size(1318, 866), 5, 6),
+    (Size(380, 362), 2, 4),
     (Size(1707, 1043), 6, 6),
     (Size(320, 697), 2, 4),
     (Size(1707, 1043), 6, 6),
@@ -254,6 +261,11 @@ Future<void> _resizeProxies(WidgetTester tester) async {
       destinations == 6 ? findsOneWidget : findsNothing,
     );
     final first = tester.getRect(cards.first);
+    expect(cards.first.hitTestable(), findsOneWidget, reason: '$size');
+    if (destinations == 4) {
+      final bar = tester.getRect(find.byType(FloatingNavigationBar));
+      expect(first.bottom, lessThanOrEqualTo(bar.top), reason: '$size');
+    }
     expect(
       tester.getRect(cards.at(columns - 1)).top,
       first.top,
@@ -398,6 +410,7 @@ Future<void> _restoreDashboard(
   check(wide, 0);
   for (final size in const [
     Size(320, 697),
+    Size(380, 362),
     Size(368, 834),
     Size(600, 500),
     Size(601, 500),

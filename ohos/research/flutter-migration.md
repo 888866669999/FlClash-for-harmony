@@ -4,8 +4,8 @@
 
 **已经选定共享客户端路线。** 不再把上游页面翻译成 ArkUI。Stage 宿主加载上游 `lib/main.dart`，经 `bootstrap`、`Application` 进入原版界面，复用状态、路由、布局和 `prism_ui`。鸿蒙侧只补平台入口和不兼容的能力，原生诊断包不参与渲染。
 
-- [投影脚本](../flutter/project.mjs)仅改临时构建目录。当前普通包 x64 的 `verify` 报告 **249/257** 份界面源文件逐字节一致。[八个差异路径](../flutter/README.md#投影统计与差异清单)涉及三处同进程内存判断、记录列表输入、日志导出、备份恢复、启动设置和二维码分流。按 ABI 和模式读取各自的 `frontend.adapted`，不能据此推算持核包差异或功能完成率。
-- [窗口桥](../flutter/EntryAbility.ets)把 `TYPE_2IN1` 和系统自由多窗状态交给 Prism 选择输入交互，不用屏幕尺寸猜设备。桌面窄窗也按上游使用底栏。普通浮窗不等于进入系统自由多窗。
+- [投影脚本](../flutter/project.mjs)仅改临时构建目录。当前普通包 ARM64 的 `verify` 报告 **249/257** 份界面源文件逐字节一致。[八个差异路径](../flutter/README.md#投影统计与差异清单)涉及三处同进程内存判断、记录列表输入、日志导出、备份恢复、启动设置和二维码分流。按 ABI 和模式读取各自的 `frontend.adapted`，不能据此推算持核包差异或功能完成率。
+- [窗口桥](../flutter/EntryAbility.ets)按 `TYPE_TABLET`、`TYPE_2IN1` 或系统自由多窗选择上游桌面交互；手机非自由窗用触控。桌面窄窗也按上游使用底栏。自由窗最小尺寸直接取上游声明，不用屏幕尺寸猜设备。当前目标为 ARM64 手机和平板，设备测试仅用真实 MatePad。
 - 路径、包信息、单文件选择与保存接入 Stage。偏好用上游 `AtomicFilePreferencesStore`。SQLite 由鸿蒙 NDK 编译。Material 暂用 CPF SDK 导出，需继续做渲染和输入对照。
 - [本地后端](../flutter/ohos_backend.dart)在独立开发包内使用上游 FFI。另一个[跨进程实验包](../flutter/README.md#跨进程实验包)验证同一核心与隔离对端的本机收发。两包都没有 VPN 扩展，原生诊断包的真机结果不计作共享客户端联网验收。
 
@@ -31,7 +31,7 @@
 
 Windows 上的 2in1 Emulator 26.0.1.200（API 26）最小化后恢复，曾出现可点击但全黑的内容区或局部黑块；另有三次宿主 `Emulator.exe` 异常退出，Windows 事件 1000 记录 `0xc0000374`，模拟器日志有 `makecurrent` 失败和 `busy_contexts`。这些是定位线索，不足以把责任归到 Flutter、显卡或模拟器某一方。
 
-启动时传入 `enable-software-rendering` 仍观察到 `OhosSurfaceGLSkia`。固定版本的 [ohos_main.cpp](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9/engine/src/flutter/shell/platform/ohos/ohos_main.cpp#L150-L161) 先选软件渲染，再由另一个分支写回 Vulkan 或 GLES，不能把这次试验算作软件渲染通过。仅在临时构建副本换 `XComponentType.TEXTURE`，前三次恢复正常，第四次宿主仍退出；保留默认 `FlutterPage`，不在恢复时强制缩放。下一轮应在真机和新版模拟器分别核对首帧、稳定帧和点击反馈，不用单次前后台正常替代连续恢复验收。
+启动时传入 `enable-software-rendering` 仍观察到 `OhosSurfaceGLSkia`。固定版本的 [ohos_main.cpp](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9/engine/src/flutter/shell/platform/ohos/ohos_main.cpp#L150-L161) 先选软件渲染，再由另一个分支写回 Vulkan 或 GLES，不能把这次试验算作软件渲染通过。仅在临时构建副本换 `XComponentType.TEXTURE`，前三次恢复正常，第四次宿主仍退出；保留默认 `FlutterPage`，不在恢复时强制缩放。下一轮应在 MatePad 上核对首帧、稳定帧和点击反馈，不用单次前后台正常替代连续恢复验收。
 
 普通开发包在同一类电脑模拟器上打开「退出时最小化」后，点击标题栏关闭，约 446 ms 后回到原进程、窗口和设置页面。关闭该偏好后把窗口从 2091 × 1394 调整为 1833 × 1226 物理像素并移动，点击关闭后观察到 `onBackground → onWindowStageDestroy → onDestroy`，原进程退出。冷启动后新进程恢复了调整后的位置、尺寸和偏好；复测结束已复原开关和窗口。
 
@@ -138,11 +138,11 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 | 切面 | 已验证 | 剩余门槛 |
 | --- | --- | --- |
 | 构建 | 固定 CPF、引擎与 HAR，API 26 双 ABI Debug；清单、SQLite 原生资产、Concord 导出和 ELF 检查 | ARM64 AOT 真机配置应用、依赖许可证与正式分发 |
-| 页面与交互 | 手机、平板、电脑模拟器；同一代理页缩放、切页、选中保持、文件往返；仪表盘缩放与回宽、共享卡片在两种平台参数下的几何对照 | [窄窗首轮变形复查](../flutter/README.md#设备与输入)、MatePad 上共享客户端、自由多窗动态切换、键鼠与输入法、无障碍、真机玻璃和掉帧 |
+| 页面与交互 | [真实 MatePad](../flutter/README.md#设备与输入) 竖屏全屏、自由多窗两组导航临界点、缩至最小、最大化还原、代理选择保持、标题栏最小化与恢复；主机同一组件树的多尺寸几何对照 | 物理手机、键鼠与输入法、无障碍、真机玻璃和帧时序；不能用窄窗代替手机实测 |
 | [编辑器](../flutter/README.md#配置编辑器) | 两种 ABI 的 FRB 库；电脑模拟器的运行时配置搜索、本地编辑、折叠、校验失败、撤销重做和覆盖安装；主机六种窗口输入组合与分段 UTF-8 | MatePad 上的输入法组合、长按选区与自由多窗中途切换、大文件峰值内存 |
 | [系统字体](../flutter/README.md#系统字体) | 两种 ABI 的系统绘图依赖和字体管理器导入；电脑模拟器的字体预览、搜索、覆盖安装保留选择、切回默认 | MatePad 的实际字体清单、中文和混排回退、系统字体变化后重新加载 |
 | 服务 | 本地核心握手和配置处理；[跨进程实验](../flutter/README.md#跨进程实验包)验证描述符交付与取消；共享验收包已在真机完成单应用、单地址系统 TUN 收发与回收 | 复测首次授权与撤销、后台冻结和切网；在接入常驻服务之前验证进程死亡重连、路由回滚、DNS 与真实出站 |
 | 持核观察 | [独立回环](../flutter/README.md#持核实验复核)与 [ARM64 分阶段记录](../flutter/README.md#arm64-扩展持核验收)仅对各自版本有效 | 真机扩展持核复查五路订阅的建立与释放，另验进程回收与系统清理；不能以模拟器回环代替 |
-| 维护 | 实际依赖锁、界面差异和锚点负例；保留独立诊断包 | 目标上游版本双 ABI 重建、冷启动和稳态/峰值 RSS、120 Hz 帧预算、升级与回退 |
+| 维护 | 实际依赖锁、界面差异和锚点负例；保留独立诊断包 | 目标上游版本ARM64 重建、冷启动和稳态/峰值 RSS、120 Hz 帧预算、升级与回退 |
 
 每次更新按[同步手册](upstream-sync.md)重新验收；不要由页面可见推断后端能力，也不要把模拟器帧率当作设备性能。

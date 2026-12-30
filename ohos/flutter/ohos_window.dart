@@ -64,16 +64,33 @@ class HarmonyWindow {
     if (id is! int || id <= 0 || action == null || !desktop) return false;
     final active = _closeRequest;
     if (active != null && active.id == id) return active.result;
-    // Preserve the source window across the upstream asynchronous preferences save.
-    final request = Future<bool>.sync(
-      () => runZoned(action, zoneValues: {_closeKey: id}),
-    ).catchError((Object _) => false);
+    late final Future<bool> request;
+    Future<bool> confirm() async {
+      // A tablet can lose its title bar without leaving desktop input mode.
+      final current = await _channel.invokeMethod<bool>(
+        'confirmWindowClose',
+        id,
+      );
+      if (current != true || !identical(_closeRequest?.result, request)) {
+        return false;
+      }
+      return runZoned(action, zoneValues: {_closeKey: id});
+    }
+
+    request = confirm().catchError((Object _) => false);
     _closeRequest = (id: id, result: request);
     try {
       return await request;
     } finally {
       if (identical(_closeRequest?.result, request)) _closeRequest = null;
     }
+  }
+
+  Future<bool> finishClose() async {
+    final id = Zone.current[_closeKey];
+    if (id == null) return false;
+    await _channel.invokeMethod<void>('finishWindowClose', id);
+    return true;
   }
 
   Future<void> initialize() async {

@@ -25,16 +25,21 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   private channels: MethodChannel[] = [];
   private platform?: MethodChannel;
   private readonly computer: boolean = deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_2IN1;
-  private desktop: boolean = this.computer;
+  private readonly tablet: boolean = deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TABLET;
+  private freeWindow: boolean = false;
   private observing: boolean = false;
   private handlingClose: boolean = false;
   private windowBinding?: WindowBinding;
 
+  private get desktop(): boolean {
+    return this.computer || this.tablet || this.freeWindow;
+  }
+
   private updateLayout(free: boolean): void {
-    const desktop = this.computer || free;
-    if (this.desktop !== desktop) {
-      this.desktop = desktop;
-      if (this.observing) this.platform?.invokeMethod('desktopLayoutChanged', desktop);
+    const previous = this.desktop;
+    this.freeWindow = free;
+    if (this.observing && previous !== this.desktop) {
+      this.platform?.invokeMethod('desktopLayoutChanged', this.desktop);
     }
     this.syncWindowClose();
   }
@@ -69,7 +74,9 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     }
     if (!binding.changed) {
       const changed = (free: boolean): void => {
-        if (this.windowBinding?.changed === changed) this.updateLayout(free);
+        if (this.windowBinding?.changed === changed && this.isCurrentWindow(binding)) {
+          this.updateLayout(free);
+        }
       };
       try {
         target.on('freeWindowModeChange', changed);
@@ -118,8 +125,9 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
   private syncWindowClose(): void {
     const binding = this.windowBinding;
     if (!binding?.target) return;
-    if (!this.handlingClose || !this.desktop || deviceInfo.sdkApiVersion < 15) {
-      this.unsubscribeClose(binding, this.handlingClose && !this.desktop);
+    const hasTitleBar = this.computer || this.freeWindow;
+    if (!this.handlingClose || !hasTitleBar || deviceInfo.sdkApiVersion < 15) {
+      this.unsubscribeClose(binding, this.handlingClose && !hasTitleBar);
       return;
     }
     if (binding.closing) return;
@@ -251,6 +259,13 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
         this.syncWindowClose();
         result.success(null);
         return;
+      case 'confirmWindowClose':
+        result.success(this.confirmWindowClose(call.args));
+        return;
+      case 'finishWindowClose':
+        if (this.confirmWindowClose(call.args)) this.windowBinding?.finishClose?.(false);
+        result.success(null);
+        return;
       case 'sdkApiVersion':
         result.success(deviceInfo.sdkApiVersion);
         return;
@@ -262,6 +277,19 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
     }
   }
 
+  private isCurrentWindow(binding: WindowBinding): boolean {
+    try {
+      return this.windowBinding === binding && binding.stage.getMainWindowSync() === binding.target;
+    } catch {
+      return false;
+    }
+  }
+
+  private confirmWindowClose(id: Object | null | undefined): boolean {
+    const binding = this.windowBinding;
+    return binding !== undefined && typeof id === 'number' && id === binding.closeId && this.isCurrentWindow(binding);
+  }
+
   private async minimize(id: Object | null | undefined, result: MethodResult): Promise<void> {
     try {
       const binding = this.windowBinding;
@@ -269,8 +297,8 @@ export default class EntryAbility extends FlutterAbility implements MethodCallHa
       if (id !== undefined && id !== null && id !== binding.closeId) {
         throw new Error('Close request expired');
       }
-      const target = binding.stage.getMainWindowSync();
-      if (this.windowBinding !== binding || binding.target !== target) {
+      const target = binding.target;
+      if (!target || !this.isCurrentWindow(binding)) {
         throw new Error('Main window changed');
       }
       await target.minimize();

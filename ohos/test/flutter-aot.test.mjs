@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ const pwsh = process.platform === 'win32' && (process.env.PATH ?? '').split(deli
   .map(dir => dir.replaceAll('"', '')).filter(dir => isAbsolute(dir) && dir[1] === ':')
   .map(dir => join(dir, 'pwsh.exe')).find(existsSync);
 
-function checkRejection(t, files, executable, args, flags = {}) {
+function checkRejection(t, files, executable, args, flags = {}, expected = rejection) {
   const root = mkdtempSync(join(tmpdir(), 'flclash-aot-'));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
   const cwd = join(root, 'work');
@@ -19,7 +19,8 @@ function checkRejection(t, files, executable, args, flags = {}) {
   const flutter = join(cwd, 'cpf');
   // Both entry points derive output paths from the script location, not just cwd.
   mkdirSync(join(cwd, 'ohos/flutter'), { recursive: true });
-  mkdirSync(cli);
+  mkdirSync(join(cli, 'sdk/default'), { recursive: true });
+  writeFileSync(join(cli, 'sdk/default/sdk-pkg.json'), '{"data":{"apiVersion":"25"}}');
   mkdirSync(flutter);
   for (const file of files) {
     copyFileSync(new URL('../' + file, import.meta.url), join(cwd, 'ohos', file));
@@ -41,11 +42,18 @@ function checkRejection(t, files, executable, args, flags = {}) {
   assert.equal(result.stdout, '');
   // A diagnostic can also quote a source line containing the same message.
   const lines = stripVTControlCharacters(result.stderr).split(/\r?\n/);
-  assert.ok(lines.some(line => line.trimEnd().endsWith(rejection)), result.stderr);
+  assert.ok(lines.some(line => line.trimEnd().endsWith(expected)), result.stderr);
 }
 
+test('the default ABI accepts ordinary AOT and reaches the SDK gate', { skip: !pwsh }, t => {
+  checkRejection(t, ['flutter/build.ps1'], pwsh, [
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'ohos/flutter/build.ps1',
+    '-Tools', 'cli', '-Flutter', 'cpf', '-Offline', '-Aot',
+  ], {}, 'Expected HarmonyOS API 26.');
+});
+
 for (const options of [
-  [],
+  ['-VpnOwnerCheck'],
   ['-Abi', 'x86_64'],
   ['-Abi', 'x86_64', '-OwnerLab'],
   ['-Abi', 'x86_64', '-TunnelLab'],
@@ -54,7 +62,7 @@ for (const options of [
   ['-Abi', 'arm64-v8a', '-VpnCheck'],
   ['-Abi', 'arm64-v8a', '-VpnOwnerCheck'],
 ]) {
-  const label = options.join(' ') || 'default ABI';
+  const label = options.join(' ');
   test('build.ps1 rejects -Aot with ' + label, { skip: pwsh ? false : 'requires Windows with pwsh' }, t => {
     checkRejection(t, ['flutter/build.ps1'], pwsh, [
       '-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'ohos/flutter/build.ps1',
