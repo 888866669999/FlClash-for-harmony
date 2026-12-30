@@ -247,15 +247,11 @@ test('CPF limits ordinary app dependency changes to the locked launcher interfac
 function projectedFrontend(t) {
   const dir = mkdtempSync(join(tmpdir(), 'flutter-ohos-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['pages', 'views', 'widgets', 'ui', 'features', 'core/api']) {
-    cpSync(join(root, 'lib', name), join(dir, 'lib', name), { recursive: true });
-  }
-  for (const path of [...responsive, ...documentSources]) cpSync(join(root, path), join(dir, path));
+  cpSync(join(root, 'lib'), join(dir, 'lib'), { recursive: true });
   for (const file of [...sharedUiEdits, recipe]) writeFileSync(join(dir, file), adapt(file, source(file)));
   for (const path of ['plugins/dynamic_color/lib', 'plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml']) {
     cpSync(join(root, path), join(dir, path), { recursive: true });
   }
-  mkdirSync(join(dir, 'lib/manager'));
   writeFileSync(join(dir, 'lib/application.dart'), adapt('lib/application.dart', source('lib/application.dart')));
   for (const file of Object.keys(edits)) {
     if (file.startsWith('plugins/prism_ui/') || file === 'lib/manager/app_manager.dart' || file === 'lib/manager/theme_manager.dart') {
@@ -374,10 +370,11 @@ for (const [mode, files] of Object.entries(modes)) {
     const { projected, ordinary, vpnOwner } = projectedLocks();
     put(dir, 'pubspec.lock', !mode ? ordinary : mode === 'vpn-owner' ? vpnOwner : projected);
     projectEditor(dir, !mode);
-    if (!mode) {
-      for (const path of ['lib/application.dart', addProfile, generalView, 'lib/providers/app.dart', ...documentSources]) {
-        put(dir, path, adapt(path, source(path), { ordinary: true }));
-      }
+    for (const path of ['arb', 'l10n.yaml']) cpSync(join(root, path), join(dir, path), { recursive: true });
+    for (const path of Object.keys(edits)) {
+      if (!path.startsWith('lib/')) continue;
+      if (mode && [addProfile, generalView, 'lib/providers/app.dart', ...documentSources].includes(path)) continue;
+      put(dir, path, adapt(path, source(path), { ordinary: !mode, mode }));
     }
     const adapters = { ...shared, ...files };
     for (const [dest, from] of Object.entries(adapters)) {
@@ -408,6 +405,34 @@ for (const [mode, files] of Object.entries(modes)) {
     const expected = mode ? [...sharedUiEdits] : [...sharedUiEdits, generalView, addProfile, backupView, 'lib/providers/app.dart'];
     assert.deepEqual(adapted, expected.sort());
     assert.equal(identical + adapted.length, total);
+    if (!mode) {
+      for (const file of ['lib/common/system.dart', 'lib/common/window.dart', 'lib/manager/window_manager.dart',
+        'lib/providers/actions/system.dart', 'lib/providers/actions/system_exit.dart', 'lib/providers/actions/setup.dart',
+        'lib/providers/config.dart', 'lib/l10n/l10n_zh.dart', 'arb/intl_en.arb', 'l10n.yaml']) {
+        const original = readFileSync(join(dir, file));
+        put(dir, file, 'changed');
+        assert.throws(verify, { message: 'Frontend differs from upstream: ' + file });
+        put(dir, file, original);
+      }
+      const l10n = 'lib/l10n/l10n.dart';
+      const cpf = source(l10n).replace('GlobalMaterialLocalizations.delegates.',
+        'GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,\n  /// and GlobalWidgetsLocalizations.delegate.')
+        .replace('...GlobalMaterialLocalizations.delegates,',
+          ['Material', 'Cupertino', 'Widgets'].map(name => 'Global' + name + 'Localizations.delegate,').join('\n        '));
+      put(dir, l10n, cpf);
+      verify();
+      put(dir, l10n, cpf.replace('GlobalWidgetsLocalizations.delegate,', ''));
+      assert.throws(verify, /Unexpected CPF localization output/);
+      cpSync(join(root, l10n), join(dir, l10n));
+      const file = 'lib/providers/actions/system_exit.dart';
+      rmSync(join(dir, file));
+      assert.throws(verify, { message: 'Missing app source: ' + file });
+      const renamed = file + '.old';
+      put(dir, renamed, source(file));
+      assert.throws(verify, { message: 'Unexpected app source: ' + renamed });
+      rmSync(join(dir, renamed));
+      cpSync(join(root, file), join(dir, file));
+    }
     for (const file of [coreWatch, 'lib/core/api/channels/ffi_channel.dart']) {
       const path = join(dir, file);
       const original = readFileSync(path);

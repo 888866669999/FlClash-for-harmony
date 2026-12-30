@@ -304,10 +304,12 @@ test('upstream window signals retain single-path coverage across the native brid
 test('upstream profile export, close, lifecycle and owner observation sites retain single-path coverage', async () => {
   const profileExport = [];
   const close = [];
+  const windowChrome = [];
   const observers = [];
   const watch = {};
   for await (const [path, source] of upstreamSources('lib')) {
     if (/\b(exportFileName|FilePicker\.saveFile)\b/.test(source)) profileExport.push(path);
+    if (/\b(showsWindowHeader|WindowHeaderContainer|desktopWindow\.setMinimumSize)\b/.test(source)) windowChrome.push(path);
     if (/\b(handleClose|handleExit|onWindowClose|onWindowShouldTerminate|CloseWindowIntent|minimizeOnExit)\b/.test(source) ||
         /\bwindowSettingProvider\b|\bpart\s+['"]actions\/system\.dart['"]/.test(source) ||
         /\b(WindowPort|SystemExitCoordinator|HiddenWindowFocusGuard|HeldEscapeGuard|setPreventClose)\b/.test(source) ||
@@ -320,6 +322,8 @@ test('upstream profile export, close, lifecycle and owner observation sites reta
   }
   assert.deepEqual(profileExport.sort(), [...exportInputs].sort());
   assert.deepEqual(close.sort(), closeInputs.map(([path]) => path).sort());
+  assert.deepEqual(windowChrome.sort(), ['lib/application.dart', 'lib/common/layout.dart', 'lib/common/window.dart',
+    'lib/manager/window_manager.dart', 'lib/providers/state/navigation.dart']);
   assert.deepEqual(observers.sort(), [...lifecycleObservers].sort());
   const methods = ['watchConnections', 'watchDns', 'watchEngineStatus', 'watchProxies', 'watchTraffic'];
   assert.deepEqual(watch, {
@@ -344,6 +348,8 @@ for (const [index, [path, checks]] of [
   ['plugins/native/rust/src/api/editor.rs', editorChecks],
   ['plugins/native/rust/src/editor/folds.rs', editorChecks],
   ['lib/common/system_fonts.dart', ['ui']],
+  ['lib/common/layout.dart', ['ui']],
+  ['lib/providers/state/navigation.dart', settingsChecks],
   ['lib/common/common.dart', ['profiles']],
   ['lib/common/recipe.dart', ['profiles', 'ui']],
   ['lib/views/config/general/port_form.dart', ['ui']],

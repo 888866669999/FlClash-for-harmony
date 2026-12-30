@@ -580,6 +580,37 @@ function checkAddedSource(out, file, content) {
   }
 }
 
+function projectsEdit(path, ordinary) {
+  return Object.hasOwn(edits, path) && (ordinary ||
+    !(ordinaryUi.has(path) || Object.hasOwn(editorEdits, path) || documentSources.includes(path)));
+}
+
+function sourceFiles(base, dir) {
+  const path = join(base, dir);
+  if (!lstatSync(path).isDirectory()) throw new Error('Unexpected source directory: ' + dir);
+  return readdirSync(path, { withFileTypes: true }).flatMap(entry => {
+    const file = dir + '/' + entry.name;
+    if (entry.isDirectory()) return sourceFiles(base, file);
+    if (!entry.isFile()) throw new Error('Unexpected source type: ' + file);
+    return [file];
+  });
+}
+
+function checkLocalizations(out) {
+  const path = 'lib/l10n/l10n.dart';
+  const actual = readFileSync(join(out, path));
+  const upstream = readFileSync(join(root, path));
+  if (upstream.equals(actual)) return;
+  const generated = upstream.toString('utf8').replaceAll('\r\n', '\n')
+    .replace('  /// GlobalMaterialLocalizations.delegates.',
+      '  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,\n' +
+      '  /// and GlobalWidgetsLocalizations.delegate.')
+    .replace('        ...GlobalMaterialLocalizations.delegates,',
+      '        GlobalMaterialLocalizations.delegate,\n        GlobalCupertinoLocalizations.delegate,\n' +
+      '        GlobalWidgetsLocalizations.delegate,');
+  if (!Buffer.from(generated).equals(actual)) throw new Error('Unexpected CPF localization output: ' + path);
+}
+
 function checkSources(out, ordinary, paths, isEdited, additions = {}, mode = '') {
   const extra = Object.keys(additions);
   let total = 0;
@@ -618,10 +649,11 @@ function checkSources(out, ordinary, paths, isEdited, additions = {}, mode = '')
   return { total, identical: total - adapted.length, adapted: adapted.sort() };
 }
 
+const frontendPaths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
+  'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
+
 export function checkFrontend(out, ordinary = false) {
-  const paths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
-    'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
-  const report = checkSources(out, ordinary, paths, file =>
+  const report = checkSources(out, ordinary, frontendPaths, file =>
     Object.hasOwn(memoryEdits, file) || file === recordFeed ||
     (ordinary && ordinaryUi.has(file)));
   checkSources(out, ordinary, documentSources, () => ordinary);
@@ -686,7 +718,7 @@ function project(out, mode) {
     copy(`${rust}/Cargo.lock`);
   }
   for (const path of Object.keys(edits)) {
-    if (!ordinary && (ordinaryUi.has(path) || Object.hasOwn(editorEdits, path) || documentSources.includes(path))) continue;
+    if (!projectsEdit(path, ordinary)) continue;
     if (Object.hasOwn(overrides, path)) continue;
     write(join(out, path), adapt(path, read(path), { ordinary }));
   }
@@ -757,6 +789,19 @@ export function profileLinkSkill() {
   };
 }
 
+function checkAppSources(out, ordinary, additions, overrides) {
+  const upstream = sourceFiles(root, 'lib');
+  const expected = new Set([...upstream, ...Object.keys(additions).filter(file => file.startsWith('lib/'))]);
+  for (const file of sourceFiles(out, 'lib')) {
+    if (!expected.delete(file)) throw new Error('Unexpected app source: ' + file);
+  }
+  if (expected.size) throw new Error('Missing app source: ' + expected.values().next().value);
+  const remaining = upstream.filter(file => !Object.hasOwn(overrides, file) && file !== 'lib/l10n/l10n.dart' &&
+    !file.startsWith('lib/core/api/') && !frontendPaths.some(path => file === path || file.startsWith(path + '/')));
+  checkSources(out, ordinary, [...remaining, 'arb', 'l10n.yaml'], file => projectsEdit(file, ordinary));
+  checkLocalizations(out);
+}
+
 export function verifyProjection(out, mode = '') {
   checkOwnership(projectionPaths);
   const { additions, overrides } = prepareSources(mode);
@@ -773,6 +818,7 @@ export function verifyProjection(out, mode = '') {
   checkSources(out, false, ['lib/core/api'], file => file === coreWatch && owner, {}, mode);
   const report = checkFrontend(out, !mode);
   checkEditor(out, !mode);
+  checkAppSources(out, !mode, additions, overrides);
   return report;
 }
 

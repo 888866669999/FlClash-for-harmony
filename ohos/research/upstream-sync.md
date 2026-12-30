@@ -161,6 +161,9 @@ if ($LASTEXITCODE) { throw 'resolve integration conflicts separately' }
 | `lib/providers/core.dart`、`lib/providers/actions/{common,proxies}.dart` | `core`、`profiles`、`lifecycle`、`ui` | 连接计数、代理组、流量采样和订阅释放 |
 | `lib/manager/app_manager.dart`、`lib/manager/theme_manager.dart` | `lifecycle`、`ui` | 侧栏缩放、同宽切换桌面交互和主题，保留当前页面及输入 |
 | `lib/common/{app_ports,tray,window}.dart`、`lib/{application,bootstrap,main}.dart`、`lib/manager/{held_escape_guard,hotkey_manager,window_manager}.dart`、`lib/pages/home.dart` | `lifecycle`、`ui` | 核对上游最小尺寸、关窗与最小化、旧回调和返回键归属。鸿蒙用系统标题栏，不叠加上游窗口控件；平板始终使用桌面交互，手机只在自由多窗切换 |
+| `lib/common/system.dart` | `lifecycle` | 识别系统宿主，不因桌面布局走 Windows、Linux 或 Android 路径 |
+| `lib/common/layout.dart` | `ui` | 复核系统标题栏和 Flutter 内容区尺寸 |
+| `lib/providers/state/navigation.dart` | `profiles`、`lifecycle`、`ui` | 核对标题栏预留、窄窗底栏和侧栏断点 |
 | native 的 `window` Dart 接口、Rust API 和 `src/window/`（除 `link.rs`） | `lifecycle`、`ui`、`build` | 原生窗口信号与生命周期，ARM64 构建 |
 | native 的 `fonts` Dart 接口、Rust API 和 `src/fonts/` | `ui`、`build` | [系统字体](../flutter/README.md#系统字体)预览、搜索、持久化和五个 NDK 导入 |
 
