@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { compile } from './ets.mjs';
 import { sandbox } from './service-fixture.mjs';
 
-const load = compile(new URL('./owner/OwnerLink.ets', import.meta.url));
+const load = compile(new URL('../flutter/vpn/OwnerLink.ets', import.meta.url));
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 function endpoint() {

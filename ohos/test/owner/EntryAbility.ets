@@ -1,16 +1,13 @@
-import { process, util } from '@kit.ArkTS';
+import { process } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   FlutterAbility, FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult
 } from '@ohos/flutter_ohos';
-import { OwnerLauncher } from './OwnerLauncher';
+import { OwnerConnection } from './OwnerConnection';
 import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
-import { OwnerLink } from './OwnerLink';
 
 const resultStage = /^(PASS|(start|recover|running|observe|disconnect|attach|resume|checks|manager|stop|cleanup)\.ok|FAIL\.close)$/;
 const failedStage = /^FAIL\.(start|recover|running|observe|disconnect|attach|resume|checks|manager|stop|cleanup|close)\.(StateError|TimeoutException|PlatformException|Error)\.[0-9]{1,5}(\.[0-9]{1,5})?$/;
-const START_TIMEOUT_MS = 10000;
-const RETRY_MS = 100;
 
 interface OwnerSummary {
   phase: Phase;
@@ -20,12 +17,6 @@ interface OwnerSummary {
   delayMs: number;
   sameInstance: boolean;
   endpointAbsent: boolean;
-}
-
-function pause(ms: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    setTimeout(() => resolve(), ms);
-  });
 }
 
 export default class EntryAbility extends FlutterAbility {
@@ -60,46 +51,23 @@ export default class EntryAbility extends FlutterAbility {
 }
 
 class OwnerSession implements MethodCallHandler {
-  private readonly directory: string;
   private readonly bundle: string;
+  private readonly connection: OwnerConnection;
   private closed: boolean = false;
-  private inspecting: boolean = false;
-  private observed?: TunnelSnapshot;
-  private started: boolean = false;
-  private readonly launcher: OwnerLauncher = new OwnerLauncher();
-  private expected: string = '';
-  private link?: OwnerLink;
   private allowExit: boolean = false;
 
   constructor(directory: string, bundle: string) {
-    this.directory = directory;
     this.bundle = bundle;
+    this.connection = new OwnerConnection(directory, bundle);
   }
 
   dispose(): void {
     this.closed = true;
-    this.launcher.dispose();
-    this.disconnect();
-    this.observed = undefined;
-  }
-
-  private async inspect(): Promise<string> {
-    this.observed = undefined;
-    this.inspecting = true;
-    try {
-      const probe = await OwnerLink.inspect(this.directory);
-      if (this.closed) {
-        throw new Error('Owner detached');
-      }
-      this.observed = probe.snapshot;
-      return probe.status;
-    } finally {
-      this.inspecting = false;
-    }
+    this.connection.dispose();
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
-    if (this.closed || this.inspecting) {
+    if (this.closed) {
       result.error('session', 'Owner session unavailable', null);
       return;
     }
@@ -111,26 +79,21 @@ class OwnerSession implements MethodCallHandler {
       result.success(null);
       return;
     }
-    if (call.method === 'inspect' && !this.started) {
-      this.run(result, 'inspect', () => this.inspect());
+    if (call.method === 'inspect') {
+      this.run(result, 'inspect', () => this.connection.inspect());
       return;
     }
-    if (call.method === 'start' || call.method === 'recover') {
-      if (this.started) {
-        result.error(call.method, 'Owner already started', null);
-        return;
-      }
-      this.started = true;
-      if (call.method === 'recover') {
-        this.run(result, 'recover', () => this.attach(true));
-      } else {
-        this.run(result, 'start', () => this.start());
-      }
+    if (call.method === 'start') {
+      this.status(result, 'start', () => this.connection.start());
+      return;
+    }
+    if (call.method === 'recover' || call.method === 'attach') {
+      this.allowExit = false;
+      this.status(result, call.method, () => this.connection.attach(call.method === 'recover'));
       return;
     }
     if (call.method === 'exitClient') {
-      if (!this.allowExit || this.link || !this.expected || this.closed ||
-        this.bundle !== 'org.flclash.harmony.vpncheck') {
+      if (!this.allowExit || this.bundle !== 'org.flclash.harmony.vpncheck') {
         result.error('exit', 'Owner client exit unavailable', null);
         return;
       }
@@ -141,14 +104,14 @@ class OwnerSession implements MethodCallHandler {
     }
     if (call.method === 'observe') {
       this.run(result, 'observe', async () => {
-        await this.requireLink().observe();
+        await this.connection.observe();
         return 'attached';
       });
       return;
     }
     if (call.method === 'endObservation') {
       try {
-        this.link?.endObservation();
+        this.connection.endObservation();
         result.success(null);
       } catch {
         result.error('release', 'Owner observation release failed', null);
@@ -156,7 +119,7 @@ class OwnerSession implements MethodCallHandler {
       return;
     }
     if (call.method === 'readFrame') {
-      this.run(result, 'read', async () => this.requireLink().receive());
+      this.run(result, 'read', async () => this.connection.receive());
       return;
     }
     if (call.method === 'writeFrame') {
@@ -165,7 +128,7 @@ class OwnerSession implements MethodCallHandler {
         if (typeof frame !== 'string') {
           throw new Error('Invalid frame');
         }
-        this.requireLink().send(frame);
+        this.connection.send(frame);
         result.success(null);
       } catch {
         result.error('write', 'Owner lab write failed', null);
@@ -173,26 +136,20 @@ class OwnerSession implements MethodCallHandler {
       return;
     }
     if (call.method === 'disconnect') {
-      this.allowExit = this.link?.state().phase === Phase.Running;
-      this.disconnect();
+      if (this.connection.disconnect()) this.allowExit = true;
       result.success(null);
       return;
     }
-    if (call.method === 'attach') {
-      this.allowExit = false;
-      this.run(result, 'attach', () => this.attach());
-      return;
-    }
     if (call.method === 'snapshot') {
-      this.run(result, 'snapshot', () => this.snapshot());
+      this.status(result, 'snapshot', () => this.connection.snapshot());
       return;
     }
     if (call.method === 'stop') {
-      this.run(result, 'stop', () => this.stop());
+      this.status(result, 'stop', () => this.connection.stop());
       return;
     }
     if (call.method === 'cleanup') {
-      this.run(result, 'cleanup', () => this.cleanup());
+      this.status(result, 'cleanup', () => this.connection.cleanup());
       return;
     }
     result.notImplemented();
@@ -206,135 +163,13 @@ class OwnerSession implements MethodCallHandler {
     });
   }
 
-  private async start(): Promise<string> {
-    await OwnerLink.requireAbsent(this.directory);
-    if (this.closed) {
-      throw new Error('Owner launch cancelled');
-    }
-    const instance = util.generateRandomUUID(false);
-    const ticket = util.generateRandomUUID(false);
-    if (!instance || !ticket) {
-      throw new Error('Owner start unavailable');
-    }
-    await this.launcher.launch(this.bundle, this.directory, instance, ticket);
-    if (this.closed) {
-      throw new Error('Owner detached');
-    }
-    this.expected = instance;
-    const deadline = Date.now() + START_TIMEOUT_MS;
-    let link: OwnerLink | undefined;
-    while (!link && !this.closed && Date.now() < deadline) {
-      const candidate = new OwnerLink(this.directory, instance, ticket);
-      let attached: TunnelSnapshot | undefined;
-      try {
-        attached = await candidate.attach();
-      } catch {
-        candidate.dispose();
-        throw new Error('Owner attach failed');
-      }
-      if (this.closed) {
-        candidate.dispose();
-        throw new Error('Owner detached');
-      }
-      if (attached) {
-        if (attached.generation !== 0 || attached.phase !== Phase.Idle) {
-          candidate.dispose();
-          throw new Error('Unexpected owner state');
-        }
-        link = candidate;
-      } else {
-        candidate.dispose();
-        await pause(RETRY_MS);
-      }
-    }
-    if (!link) {
-      throw new Error('Owner start timeout');
-    }
-    const owner: OwnerLink = link;
-    try {
-      const started = await owner.start();
-      if (started.generation !== 1 || this.closed) {
-        throw new Error('Owner start unconfirmed');
-      }
-      const result = this.summary(owner, false);
-      this.link = owner;
-      return result;
-    } catch {
-      owner.dispose();
-      throw new Error('Owner start failed');
-    }
+  private status(result: MethodResult, method: string, action: () => Promise<TunnelSnapshot>): void {
+    this.run(result, method, async () => this.summary(await action(), method === 'cleanup'));
   }
 
-  private async attach(recover: boolean = false): Promise<string> {
-    const baseline = recover ? this.observed : undefined;
-    const instance = recover ? baseline?.instance : this.expected;
-    if (!instance || this.link || this.closed) {
-      throw new Error('Owner attach unavailable');
-    }
-    const link = new OwnerLink(this.directory, instance);
-    let attached: TunnelSnapshot | undefined;
-    try {
-      attached = await link.attach(baseline);
-    } catch {
-      link.dispose();
-      throw new Error('Owner attach failed');
-    }
-    if (!attached || attached.generation !== 1 || attached.phase !== Phase.Running || attached.checks < 1) {
-      link.dispose();
-      throw new Error('Owner not running');
-    }
-    if (this.closed || this.link || attached.errorCode !== Fault.None) {
-      link.dispose();
-      throw new Error('Stale owner attach');
-    }
-    if (recover) {
-      this.expected = instance;
-      this.observed = undefined;
-    }
-    const summary = this.summary(link, false);
-    this.link = link;
-    return summary;
-  }
-
-  private async snapshot(): Promise<string> {
-    const link = this.requireLink();
-    const next = await link.refresh();
-    if (!next) {
+  private summary(state: TunnelSnapshot, endpointAbsent: boolean): string {
+    if (this.closed || state.errorCode !== Fault.None) {
       throw new Error('Owner unavailable');
-    }
-    return this.summary(link, false);
-  }
-
-  private async stop(): Promise<string> {
-    const link = this.requireLink();
-    await link.stop();
-    return this.summary(link, false);
-  }
-
-  private async cleanup(): Promise<string> {
-    const link = this.requireLink();
-    await link.waitForCleanup();
-    return this.summary(link, true);
-  }
-
-  private requireLink(): OwnerLink {
-    if (!this.link) {
-      throw new Error('Owner not attached');
-    }
-    return this.link;
-  }
-
-  private disconnect(): void {
-    if (this.link) {
-      this.link.dispose();
-      this.link = undefined;
-    }
-  }
-
-  private summary(link: OwnerLink, endpointAbsent: boolean): string {
-    const state = link.state();
-    if (!this.expected || state.instance !== this.expected || state.errorCode !== Fault.None) {
-      throw new Error('Owner identity mismatch');
     }
     const view: OwnerSummary = {
       phase: state.phase,

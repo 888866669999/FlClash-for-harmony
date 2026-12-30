@@ -210,10 +210,12 @@ export class OwnerLink {
     return next;
   }
 
+  private requireOpen(): void {
+    if (this.closed) throw new Error('Owner link closed');
+  }
+
   async waitForCleanup(timeoutMs: number = OWNER_CLEANUP_TIMEOUT_MS): Promise<TunnelSnapshot> {
-    if (this.closed) {
-      throw new Error('Owner link closed');
-    }
+    this.requireOpen();
     const baseline = this.stopped;
     if (!baseline || baseline.generation !== 1 || baseline.phase === Phase.Unknown) {
       throw new Error('Owner cleanup unavailable');
@@ -224,8 +226,10 @@ export class OwnerLink {
       const id = util.generateRandomUUID(false);
       const raw: string = await client.exchangeControl(this.directory,
         request(id, Operation.Attach, '', 0, ''));
+      this.requireOpen();
       if (raw === 'absent') {
         const receipt: string = await client.readControlResult(this.directory);
+        this.requireOpen();
         if (receipt) {
           const final = cleanupResult(receipt, baseline);
           if (observed.phase === Phase.Idle && JSON.stringify(final) !== JSON.stringify(observed)) {
@@ -234,10 +238,8 @@ export class OwnerLink {
           const probe = util.generateRandomUUID(false);
           const absent: string = await client.exchangeControl(this.directory,
             request(probe, Operation.Attach, '', 0, ''));
+          this.requireOpen();
           if (absent === 'absent') {
-            if (this.closed) {
-              throw new Error('Owner link closed');
-            }
             this.current = final;
             return final;
           }

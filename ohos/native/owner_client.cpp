@@ -25,7 +25,7 @@ template<napi_callback Action>
 napi_value ClientOnly(napi_env env, napi_callback_info info) {
     Modules modules;
     if (dl_iterate_phdr(Inspect, &modules) != 0 || !modules.client || !modules.flutter || modules.owner) {
-        napi_throw_error(env, nullptr, "Unexpected owner lab process");
+        napi_throw_error(env, nullptr, "Unexpected owner client process");
         return nullptr;
     }
     return Action(env, info);

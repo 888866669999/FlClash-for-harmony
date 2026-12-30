@@ -20,6 +20,22 @@ export const ownerControllerEdits = [
 ];
 export const ownerTests = ['test', 'fixture', 'channel', 'dashboard', 'manager', 'widgets'];
 
+export function projectOwnerClient(copy, write, dependencies) {
+  const dest = 'entry/src/main/ets';
+  for (const name of ['OwnerLink', 'OwnerConnection']) {
+    copy('ohos/flutter/vpn/' + name + '.ets', dest + '/entryability/' + name + '.ets');
+  }
+  for (const name of ['ControlProtocol', 'TunnelCoordinator', 'TunnelSnapshot']) {
+    const file = dest + '/service/' + name + '.ets';
+    copy('ohos/' + file, file);
+  }
+  const name = 'libflclash_client.so';
+  const dir = 'native/' + name;
+  copy('ohos/native/types/libflclash_client/index.d.ts', dir + '/index.d.ts');
+  write(dir + '/oh-package.json5', JSON.stringify({ name, version: '1.0.0', types: './index.d.ts' }));
+  dependencies[name] = 'file:../' + dir;
+}
+
 export function checkOwnerClient(source) {
   const abandon = source.match(/  void _abandon\(int id, Object error\) \{([^]*?)\n  \}/)?.[1];
   if (!source.includes('const _initialCredit = 4;') ||

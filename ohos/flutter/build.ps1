@@ -260,7 +260,7 @@ try {
         $sources = if ($isolated) {
             Copy-Item -LiteralPath "$repo/build/ohos/$Abi/libflclash_bridge.so" -Destination $libs
             @("$repo/ohos/native/control_bridge.cpp", "$repo/ohos/native/observation_port.cpp",
-              "$repo/ohos/test/owner/client.cpp", '-luv')
+              "$repo/ohos/native/owner_client.cpp", '-luv')
         } elseif ($VpnCheck) {
             @("$repo/ohos/native/network_socket.cpp", "$repo/ohos/native/tunnel_probe.cpp",
               "$repo/ohos/flutter/vpn/endpoint.cpp", "$repo/ohos/test/vpn/client.cpp")

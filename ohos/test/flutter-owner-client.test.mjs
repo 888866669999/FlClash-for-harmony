@@ -7,7 +7,8 @@ import { compile } from './ets.mjs';
 const filesDir = '/app/files';
 const protocolUrl = new URL('../entry/src/main/ets/service/ControlProtocol.ets', import.meta.url);
 const snapshotUrl = new URL('../entry/src/main/ets/service/TunnelSnapshot.ets', import.meta.url);
-const linkUrl = new URL('./owner/OwnerLink.ets', import.meta.url);
+const linkUrl = new URL('../flutter/vpn/OwnerLink.ets', import.meta.url);
+const connectionUrl = new URL('../flutter/vpn/OwnerConnection.ets', import.meta.url);
 const entryUrl = new URL('./owner/EntryAbility.ets', import.meta.url);
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -210,7 +211,8 @@ function host(options = {}) {
         assert.equal(JSON.parse(raw).op, 'Attach');
         return options.preflight ?? 'absent';
       }
-      return serverState.client.exchangeControl(directory, raw);
+      const reply = serverState.client.exchangeControl(directory, raw);
+      return options.intercept ? options.intercept(JSON.parse(raw).op, reply) : reply;
     },
     readControlResult(directory) {
       assert.ok(serverState, 'Owner has not started');
@@ -218,7 +220,7 @@ function host(options = {}) {
     },
   };
   class FlutterAbility {
-    context = { filesDir, applicationInfo: { name: 'org.flclash.harmony.ownerlab' } };
+    context = { filesDir, applicationInfo: { name: options.bundle ?? 'org.flclash.harmony.ownerlab' } };
     configureFlutterEngine() { lifecycle.push('configure'); }
     cleanUpFlutterEngine() { lifecycle.push('cleanup'); }
   }
@@ -243,19 +245,30 @@ function host(options = {}) {
       assert.ok(uuidPattern.test(parts[2]));
       assert.notEqual(parts[1], parts[2]);
       serverState = server(parts[1], parts[2], options);
+      await options.launch;
     },
   };
   const owner = loadOwner(control, util);
   const child = evaluate(new URL('./owner/ChildLauncher.ets', import.meta.url), {
     '@kit.AbilityKit': { childProcessManager }, './CoreOwner': {},
   });
-  const entry = evaluate(entryUrl, {
+  const connection = evaluate(connectionUrl, {
     './OwnerLauncher': child,
-    '@kit.ArkTS': { util, process: { ProcessManager: class { exit() { throw new Error('unexpected exit'); } } } },
+    './OwnerLink': owner,
+    '@kit.ArkTS': { util },
+    '../service/TunnelSnapshot': snapshot,
+  });
+  const entry = evaluate(entryUrl, {
+    './OwnerConnection': connection,
+    '@kit.ArkTS': { process: { ProcessManager: class {
+      exit(code) {
+        if (!options.exit) throw new Error('unexpected exit');
+        options.exit(code);
+      }
+    } } },
     '@kit.PerformanceAnalysisKit': { hilog: { info: (...args) => logs.push(args) } },
     '@ohos/flutter_ohos': { FlutterAbility, MethodChannel },
     '../service/TunnelSnapshot': snapshot,
-    './OwnerLink': owner,
   });
   const Ability = entry.default;
   active = new Ability();
@@ -315,9 +328,10 @@ function secrets(h) {
 test('EntryAbility shells out to the referenced child and keeps the client library isolated', () => {
   const entry = readFileSync(entryUrl, 'utf8') + readFileSync(new URL('./owner/ChildLauncher.ets', import.meta.url), 'utf8');
   const link = readFileSync(linkUrl, 'utf8');
-  const native = readFileSync(new URL('./owner/client.cpp', import.meta.url), 'utf8');
-  const types = readFileSync(new URL('./owner/types/index.d.ts', import.meta.url), 'utf8');
-  assert.equal(readdirSync(new URL('./owner/types/', import.meta.url)).includes('index.d.ts'), true);
+  const native = readFileSync(new URL('../native/owner_client.cpp', import.meta.url), 'utf8');
+  const typesDir = new URL('../native/types/libflclash_client/', import.meta.url);
+  const types = readFileSync(new URL('index.d.ts', typesDir), 'utf8');
+  assert.equal(readdirSync(typesDir).includes('index.d.ts'), true);
   assert.match(entry, /import '\.\/CoreOwner';/);
   assert.match(entry, /entry\/ets\/entryability\/CoreOwner\.ets/);
   assert.match(entry, /startArkChildProcess/);
@@ -584,6 +598,181 @@ test('Flutter engine teardown while discovery is pending invalidates the launch'
   assert.equal((await attempt).ok, false);
   assert.equal(h.starts.length, 0);
   assert.equal((await h.invoke('inspect')).value, 'absent');
+});
+
+function delayReply() {
+  const arrived = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  let target;
+  return {
+    hold(op) { target = op; return arrived.promise; },
+    intercept(op, reply) {
+      if (target !== op) return reply;
+      target = undefined;
+      arrived.resolve();
+      return gate.promise.then(() => reply);
+    },
+    release: gate.resolve,
+  };
+}
+
+async function running(options) {
+  const h = host(options);
+  parseView(await h.invoke('start'));
+  parseView(await h.invoke('snapshot'));
+  assert.equal(parseView(await h.invoke('snapshot')).phase, 'running');
+  return h;
+}
+
+test('disconnect during discovery cancels launch even when the endpoint is absent', async () => {
+  const gate = Promise.withResolvers();
+  const h = host({ preflight: gate.promise });
+  const opening = h.invoke('start');
+  assert.equal((await h.invoke('disconnect')).ok, true);
+  gate.resolve('absent');
+  assert.equal((await opening).code, 'start');
+  assert.equal(h.starts.length, 0);
+  assert.equal((await h.invoke('start')).ok, false);
+});
+
+test('disconnect during a pending launch never redeems the ticket', async () => {
+  const launch = Promise.withResolvers();
+  const h = host({ launch: launch.promise });
+  const opening = h.invoke('start');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.starts.length, 1);
+  await h.invoke('disconnect');
+  launch.resolve();
+  assert.equal((await opening).code, 'start');
+  assert.deepEqual(h.server.frames, []);
+  assert.equal((await h.invoke('snapshot')).code, 'snapshot');
+});
+
+for (const op of ['Attach', 'Start']) {
+  test('a delayed initial ' + op + ' cannot attach a disconnected engine or replay Start', async () => {
+    const delay = delayReply();
+    const h = host(delay);
+    const arrived = delay.hold(op);
+    const opening = h.invoke('start');
+    await arrived;
+    assert.equal((await h.invoke('attach')).code, 'attach');
+    await h.invoke('disconnect');
+    delay.release();
+    assert.equal((await opening).code, 'start');
+    assert.equal((await h.invoke('start')).code, 'start');
+    assert.equal((await h.invoke('snapshot')).code, 'snapshot');
+    assert.deepEqual(h.server.frames.map(f => f.op), op === 'Attach' ? ['Attach'] : ['Attach', 'Start']);
+  });
+}
+
+test('repeated disconnect preserves one verified client exit until reattach', async () => {
+  const exits = [];
+  const h = await running({ bundle: 'org.flclash.harmony.vpncheck', exit: code => exits.push(code) });
+  assert.equal((await h.invoke('exitClient')).code, 'exit');
+  for (let i = 0; i < 2; i++) {
+    await h.invoke('disconnect');
+    await h.invoke('disconnect');
+    if (i === 0) {
+      assert.equal(parseView(await h.invoke('attach')).phase, 'running');
+      assert.equal((await h.invoke('exitClient')).code, 'exit');
+    }
+  }
+  void h.invoke('exitClient');
+  assert.deepEqual(exits, [0]);
+  await h.invoke('disconnect');
+  assert.equal((await h.invoke('exitClient')).code, 'exit');
+});
+
+test('a second disconnect invalidates a pending reattach even if no replacement exists', async () => {
+  const delay = delayReply();
+  const h = await running(delay);
+  await h.invoke('disconnect');
+  const arrived = delay.hold('Attach');
+  const stale = h.invoke('attach');
+  await arrived;
+  await h.invoke('disconnect');
+  delay.release();
+  assert.equal((await stale).code, 'attach');
+  assert.equal((await h.invoke('snapshot')).code, 'snapshot');
+  assert.equal(parseView(await h.invoke('attach')).phase, 'running');
+});
+
+test('only one attach is in flight per intent and an older completion cannot replace a newer one', async () => {
+  const delay = delayReply();
+  const h = await running(delay);
+  await h.invoke('disconnect');
+  const arrived = delay.hold('Attach');
+  const stale = h.invoke('attach');
+  await arrived;
+  const before = h.server.frames.length;
+  assert.equal((await h.invoke('attach')).code, 'attach');
+  assert.equal(h.server.frames.length, before);
+  await h.invoke('disconnect');
+  h.server.coord.beat();
+  const current = parseView(await h.invoke('attach'));
+  delay.release();
+  assert.equal((await stale).code, 'attach');
+  assert.deepEqual(parseView(await h.invoke('snapshot')), current);
+});
+
+test('reattach uses the last connected snapshot to detect a counter rollback', async () => {
+  const h = await running();
+  h.server.coord.beat();
+  assert.equal(parseView(await h.invoke('snapshot')).checks, 2);
+  await h.invoke('disconnect');
+  h.server.coord.checks = 1;
+  assert.equal((await h.invoke('attach')).code, 'attach');
+  assert.equal((await h.invoke('stop')).code, 'stop');
+});
+
+test('disconnect during inspection invalidates its result and cannot authorize recovery', async () => {
+  const live = server(randomUUID(), randomUUID());
+  live.coord.start(); live.coord.requestTraffic(); live.coord.requestTraffic();
+  const delay = delayReply();
+  const h = host({ runningServer: live, ...delay });
+  const arrived = delay.hold('Attach');
+  const stale = h.invoke('inspect');
+  await arrived;
+  assert.equal((await h.invoke('disconnect')).ok, true);
+  delay.release();
+  assert.equal((await stale).code, 'inspect');
+  assert.equal((await h.invoke('recover')).code, 'recover');
+  assert.deepEqual(live.frames.map(f => f.op), ['Attach']);
+});
+
+test('a disconnected pending stop can only retire, with a single cleanup probe and receipt', async () => {
+  const delay = delayReply();
+  const h = await running({ ...delay, linger: 0 });
+  const arrived = delay.hold('Stop');
+  const stopping = h.invoke('stop');
+  await arrived;
+  assert.equal((await h.invoke('disconnect')).ok, true);
+  for (const method of ['stop', 'observe', 'attach', 'start', 'snapshot', 'cleanup']) {
+    assert.equal((await h.invoke(method)).ok, false, method);
+  }
+  delay.release();
+  assert.equal(parseView(await stopping).phase, 'stopping');
+  const [a, b] = await Promise.all([h.invoke('cleanup'), h.invoke('cleanup')]);
+  assert.equal(parseView(a).endpointAbsent, true);
+  assert.deepEqual(a, b);
+  assert.equal(h.server.frames.filter(f => f.op === 'Stop').length, 1);
+  assert.equal(h.server.events.filter(e => e.type === 'read').length, 1);
+  assert.equal((await h.invoke('attach')).code, 'attach');
+});
+
+test('destroying the engine fences delayed stop and cleanup replies', async () => {
+  for (const method of ['stop', 'cleanup']) {
+    const delay = delayReply();
+    const h = await running({ ...delay, linger: 0 });
+    if (method === 'cleanup') parseView(await h.invoke('stop'));
+    const arrived = delay.hold(method === 'stop' ? 'Stop' : 'Attach');
+    const closing = h.invoke(method);
+    await arrived;
+    h.cleanup();
+    delay.release();
+    assert.equal((await closing).code, method);
+    assert.equal(h.server.events.filter(e => e.type === 'read').length, 0);
+  }
 });
 
 test('cold recovery cannot take control of a replacement instance', async () => {

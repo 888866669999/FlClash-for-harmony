@@ -194,7 +194,7 @@ test('inspection uses only Attach and admits only explicit absence or a verified
     frames.push(frame);
     return reply(frame.id);
   } };
-  const { OwnerLink } = load(compile(new URL('./owner/OwnerLink.ets', import.meta.url)), {
+  const { OwnerLink } = load(compile(source('OwnerLink')), {
     '@kit.ArkTS': { util: { generateRandomUUID: () => randomUUID() } },
     'libflclash_client.so': { default: client },
     '../service/TunnelSnapshot': types,
