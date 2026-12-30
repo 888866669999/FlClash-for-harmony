@@ -1,5 +1,6 @@
 import { AbilityConstant, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { EventChannel, FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
 import { NetworkEvents } from './NetworkEvents';
@@ -68,7 +69,14 @@ class ProfileLinks implements MethodCallHandler {
   }
 }
 
+interface WindowMemory {
+  stage: window.WindowStage;
+  attempts: number;
+  pending: boolean;
+}
+
 export default class EntryAbility extends SharedEntry {
+  private windowMemory?: WindowMemory;
   private engine?: FlutterEngine;
   private network?: NetworkEvents;
   private qr?: MethodChannel;
@@ -87,16 +95,32 @@ export default class EntryAbility extends SharedEntry {
   }
 
   onWindowStageCreate(stage: window.WindowStage): void {
-    this.rememberWindow(stage);
+    this.windowMemory = { stage, attempts: 0, pending: false };
+    this.rememberWindow();
     super.onWindowStageCreate(stage);
   }
 
-  private async rememberWindow(stage: window.WindowStage): Promise<void> {
+  onWindowStageWillDestroy(stage: window.WindowStage): void {
+    if (this.windowMemory?.stage === stage) this.windowMemory = undefined;
+    super.onWindowStageWillDestroy(stage);
+  }
+
+  private async rememberWindow(): Promise<void> {
+    const memory = this.windowMemory;
+    if (!memory || memory.pending) return;
+    memory.pending = true;
+    memory.attempts++;
     try {
-      await stage.setWindowRectAutoSave(true);
-    } catch {
+      await memory.stage.setWindowRectAutoSave(true);
+    } catch (error) {
+      const code = (error as BusinessError)?.code;
+      if (memory.attempts < 3 && (code === 1300002 || code === 1300003)) {
+        memory.pending = false;
+        return;
+      }
       hilog.warn(0, 'FlClash', 'Window position cannot be saved');
     }
+    if (this.windowMemory === memory) this.windowMemory = undefined;
   }
 
   private accentColor(): number | null {
@@ -131,6 +155,7 @@ export default class EntryAbility extends SharedEntry {
 
   onForeground(): void {
     super.onForeground();
+    this.rememberWindow();
     this.network?.foreground();
   }
 

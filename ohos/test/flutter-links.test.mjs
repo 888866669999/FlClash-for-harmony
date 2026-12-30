@@ -29,6 +29,7 @@ function harness(openLink, getColorSync) {
   class SharedEntry {
     context = { openLink, resourceManager: { getColorSync } };
     onWindowStageCreate(stage) { calls.push(stage); }
+    onWindowStageWillDestroy(stage) { calls.push(['destroy', stage]); }
     onForeground() {}
     onCreate() { calls.push('create'); }
     onNewWant() { calls.push('want'); }
@@ -86,6 +87,7 @@ function harness(openLink, getColorSync) {
   return {
     calls, sends, channels, foreground: () => app.onForeground(),
     createStage: stage => app.onWindowStageCreate(stage),
+    destroyStage: stage => app.onWindowStageWillDestroy(stage),
     color(method) {
       let value;
       channels.at(-1).colors.handler.onMethodCall({ method }, {
@@ -135,6 +137,66 @@ test('each new stage requests native window memory without delaying Flutter star
     assert.deepEqual(requested, [[1, true], [2, true]]);
     assert.equal(h.calls.filter(item => item === 'warn').length, failure === 'none' ? 0 : 2);
   }
+});
+
+for (const code of [1300002, 1300003]) {
+  test('native window memory retries ' + code + ' once per foreground and stops after success', async () => {
+    const h = harness();
+    let attempts = 0;
+    const retry = Promise.withResolvers();
+    h.createStage({ setWindowRectAutoSave(enabled) {
+      assert.equal(enabled, true);
+      if (++attempts === 1) return Promise.reject({ code });
+      return retry.promise;
+    } });
+    h.foreground();
+    assert.equal(attempts, 1);
+    await Promise.resolve();
+    h.foreground();
+    h.foreground();
+    assert.equal(attempts, 2);
+    retry.resolve();
+    await Promise.resolve();
+    h.foreground();
+    assert.equal(attempts, 2);
+    assert.ok(!h.calls.includes('warn'));
+  });
+}
+
+test('window memory bounds temporary failures and never retries permanent errors', () => {
+  for (const code of [1300002, 1300003, 801, 401, undefined]) {
+    const h = harness();
+    let attempts = 0;
+    h.createStage({ setWindowRectAutoSave() { attempts++; throw { code }; } });
+    for (let i = 0; i < 10; i++) h.foreground();
+    assert.equal(attempts, code === 1300002 || code === 1300003 ? 3 : 1);
+    assert.equal(h.calls.filter(item => item === 'warn').length, 1);
+  }
+});
+
+test('late completions neither cancel a replacement nor revive a destroyed stage', async () => {
+  const h = harness();
+  const first = Promise.withResolvers();
+  const retry = Promise.withResolvers();
+  const old = { setWindowRectAutoSave() { return first.promise; } };
+  let attempts = 0;
+  const stage = { setWindowRectAutoSave() {
+    if (++attempts === 1) throw { code: 1300003 };
+    return retry.promise;
+  } };
+  h.createStage(old);
+  h.createStage(stage);
+  h.destroyStage(old);
+  first.resolve();
+  await Promise.resolve();
+  h.foreground();
+  assert.equal(attempts, 2);
+  h.destroyStage(stage);
+  assert.deepEqual(h.calls.at(-1), ['destroy', stage]);
+  retry.reject({ code: 1300002 });
+  await Promise.resolve();
+  h.foreground();
+  assert.equal(attempts, 2);
 });
 
 test('a changed upstream color channel or result type requires host review', () => {

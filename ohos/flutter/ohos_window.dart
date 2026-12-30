@@ -24,17 +24,40 @@ class HarmonyWindow {
   int _revision = 0;
   Future<bool> Function()? _onClose;
   ({int id, Future<bool> result})? _closeRequest;
+  Future<bool>? _backgroundRequest;
 
   bool get desktop => harmonyDesktop.value;
 
   Future<void> observeClose(Future<bool> Function() onClose) async {
     _onClose = onClose;
     _closeRequest = null;
+    _backgroundRequest = null;
     await _channel.invokeMethod<void>('observeWindowClose');
   }
 
-  Future<void> background() =>
-      _channel.invokeMethod<void>('background', Zone.current[_closeKey]);
+  Future<void> background() async {
+    final id = Zone.current[_closeKey];
+    if (id != null) {
+      if (await _backgroundRequest == true) return;
+      return _channel.invokeMethod<void>('background', id);
+    }
+    final request = _backgroundRequest ??= _tryBackground();
+    try {
+      await request;
+    } finally {
+      if (identical(_backgroundRequest, request)) _backgroundRequest = null;
+    }
+  }
+
+  Future<bool> _tryBackground() async {
+    try {
+      await _channel.invokeMethod<void>('background');
+      return true;
+    } on PlatformException catch (error) {
+      if (error.code != 'background') rethrow;
+      return false;
+    }
+  }
 
   Future<bool> _close(Object? id) async {
     final action = _onClose;
@@ -57,11 +80,15 @@ class HarmonyWindow {
     final revision = ++_revision;
     _onClose = null;
     _closeRequest = null;
+    _backgroundRequest = null;
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'windowCloseRequested') return _close(call.arguments);
       if (call.method != 'desktopLayoutChanged') throw MissingPluginException();
       final enabled = call.arguments as bool;
-      if (!enabled) _closeRequest = null;
+      if (!enabled) {
+        _closeRequest = null;
+        _backgroundRequest = null;
+      }
       _revision++;
       harmonyDesktop.value = enabled;
     });

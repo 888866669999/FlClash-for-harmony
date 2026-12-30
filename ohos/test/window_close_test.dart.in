@@ -11,11 +11,13 @@ import 'package:flutter_test/flutter_test.dart';
 class _CloseAction extends SystemAction {
   final calls = <bool>[];
   Completer<void>? gate;
+  bool background = false;
 
   @override
   Future<void> handleClose([bool exit = true]) async {
     calls.add(exit);
     await gate?.future;
+    if (background) await harmonyWindow.background();
   }
 }
 
@@ -26,6 +28,11 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late ProviderContainer container;
   late _CloseAction action;
+  late List<String> methods;
+  late int backgroundCalls;
+  late List<Object?> backgroundIds;
+  PlatformException? backgroundError;
+  Completer<void>? backgroundGate;
 
   Future<Object?> send(String method, [Object? value]) async {
     final reply = await messenger.handlePlatformMessage(
@@ -40,6 +47,10 @@ void main() {
 
   setUp(() async {
     action = _CloseAction();
+    backgroundCalls = 0;
+    backgroundIds = [];
+    backgroundError = null;
+    backgroundGate = null;
     container = ProviderContainer(
       overrides: [
         systemActionProvider.overrideWith(() => action),
@@ -49,9 +60,16 @@ void main() {
       ],
     );
     container.listen(appSettingProvider, (_, _) {});
-    final methods = <String>[];
+    methods = <String>[];
     messenger.setMockMethodCallHandler(channel, (call) async {
       methods.add(call.method);
+      if (call.method == 'background') {
+        backgroundCalls++;
+        backgroundIds.add(call.arguments);
+        await backgroundGate?.future;
+        final error = backgroundError;
+        if (error != null) throw error;
+      }
       return call.method == 'desktopLayout' ? true : null;
     });
     await harmonyWindow.initialize();
@@ -69,21 +87,25 @@ void main() {
 
   test('the title bar follows live settings and calls handleClose()', () async {
     expect(await close(), isTrue);
-    container.read(appSettingProvider.notifier).value =
-        const AppSettingProps(minimizeOnExit: false);
+    container.read(appSettingProvider.notifier).value = const AppSettingProps(
+      minimizeOnExit: false,
+    );
     expect(await close(), isFalse);
     expect(action.calls, [true, true]);
   });
 
-  test('duplicate clicks share a decision until the action completes', () async {
-    final gate = action.gate = Completer<void>();
-    final first = close();
-    final second = close();
-    gate.complete();
-    expect(await first, isTrue);
-    expect(await second, isTrue);
-    expect(action.calls, [true]);
-  });
+  test(
+    'duplicate clicks share a decision until the action completes',
+    () async {
+      final gate = action.gate = Completer<void>();
+      final first = close();
+      final second = close();
+      gate.complete();
+      expect(await first, isTrue);
+      expect(await second, isTrue);
+      expect(action.calls, [true]);
+    },
+  );
 
   test('failed minimize keeps the window and allows a retry', () async {
     final gate = action.gate = Completer<void>();
@@ -93,6 +115,78 @@ void main() {
     action.gate = null;
     expect(await close(), isTrue);
     expect(action.calls, [true, true]);
+  });
+
+  test('a refused Ctrl+W background can be retried', () async {
+    backgroundError = PlatformException(code: 'background');
+    await harmonyWindow.background();
+    expect(backgroundCalls, 1);
+    expect(action.calls, isEmpty);
+    backgroundError = null;
+    await harmonyWindow.background();
+    expect(backgroundCalls, 2);
+    expect(action.calls, isEmpty);
+    backgroundError = PlatformException(code: 'detached');
+    await expectLater(
+      harmonyWindow.background(),
+      throwsA(isA<PlatformException>()),
+    );
+  });
+
+  test('a title-bar retry retains its ID after Ctrl+W failed', () async {
+    action.background = true;
+    backgroundError = PlatformException(code: 'background');
+    final gate = backgroundGate = Completer<void>();
+    final shortcut = harmonyWindow.background();
+    await Future<void>.delayed(Duration.zero);
+    final titleBar = close();
+    await Future<void>.delayed(Duration.zero);
+    expect(backgroundIds, [null]);
+    gate.complete();
+    await shortcut;
+    expect(await titleBar, isTrue);
+    expect(backgroundIds, [null, 1]);
+    expect(action.calls, [true]);
+  });
+
+  test('concurrent Ctrl+W backgrounds share a pending host request', () async {
+    final gate = backgroundGate = Completer<void>();
+    final first = harmonyWindow.background();
+    final second = harmonyWindow.background();
+    await Future<void>.delayed(Duration.zero);
+    expect(backgroundCalls, 1);
+    gate.complete();
+    await Future.wait([first, second]);
+    expect(backgroundCalls, 1);
+    expect(methods.where((method) => method == 'background'), hasLength(1));
+  });
+
+  test('Ctrl+W does not depend on a pending title-bar decision', () async {
+    final gate = action.gate = Completer<void>();
+    final titleBar = close();
+    await Future<void>.delayed(Duration.zero);
+    await harmonyWindow.background();
+    expect(backgroundIds, [null]);
+    expect(action.calls, [true]);
+    gate.complete();
+    expect(await titleBar, isTrue);
+    expect(backgroundCalls, 1);
+  });
+
+  test('a title-bar background reuses a pending Ctrl+W request', () async {
+    action.background = true;
+    final gate = backgroundGate = Completer<void>();
+    final shortcut = harmonyWindow.background();
+    await Future<void>.delayed(Duration.zero);
+    expect(backgroundCalls, 1);
+    final titleBar = close();
+    await Future<void>.delayed(Duration.zero);
+    expect(action.calls, [true]);
+    expect(backgroundCalls, 1);
+    gate.complete();
+    await shortcut;
+    expect(await titleBar, isTrue);
+    expect(backgroundCalls, 1);
   });
 
   test('unrelated errors and explicit exits never trap the window', () async {
