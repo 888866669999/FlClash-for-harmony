@@ -554,6 +554,9 @@ function prepareSources(mode) {
     for (const name of ownerTests) {
       additions[nativeTests + '/observation_' + name + '.dart'] = read('ohos/test/owner/observation_' + name + '.dart.in');
     }
+    if (mode === 'vpn-owner') {
+      additions[nativeTests + '/vpn_owner_test.dart'] = read('ohos/test/owner/vpn_owner_test.dart.in');
+    }
   }
   if (mode === 'vpn-check') {
     vpnCheck.prepareDevice(read, (file, content) => {
@@ -812,6 +815,9 @@ export function verifyProjection(out, mode = '') {
   }
   for (const [file, content] of Object.entries({ ...additions, ...overrides })) {
     if (!Object.hasOwn(windowSources, file)) checkAddedSource(out, file, content);
+  }
+  if (mode === 'vpn-owner') {
+    checkAddedSource(out, nativeTests + '/vpn_owner_test.dart', read('ohos/test/owner/vpn_owner_test.dart.in').replaceAll('\r\n', '\n'));
   }
   checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'), mode);
   const owner = mode === 'owner-lab' || mode === 'vpn-owner';

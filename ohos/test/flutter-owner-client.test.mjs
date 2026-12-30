@@ -364,9 +364,9 @@ test('the Flutter lab orders start, disconnect, reattach, check growth, stop and
     "invokeMethod<void>('disconnect')",
     "await _status('attach')",
     'while (state.checks <= baselineChecks)',
+    'await manager.check(onDashboard: onDashboard)',
     "await _report('manager.ok')",
-    "await _status('stop')",
-    "await _status('cleanup')",
+    "await _stopOwner(state, () => stage = 'cleanup')",
     "await _report('PASS')",
   ];
   const positions = checks.map(item => dart.indexOf(item));
@@ -375,6 +375,7 @@ test('the Flutter lab orders start, disconnect, reattach, check growth, stop and
     if (index > 0) assert.ok(positions[index] > positions[index - 1]);
   }
   assert.match(dart, /org\.flclash\.harmony\/ownerLab/);
+  assert.match(dart, /Future<void> _stopOwner[^]*await _status\('stop'\)[^]*await _status\('cleanup'\)[^]*await _report\('cleanup.ok'\)/);
   assert.doesNotMatch(dart, /print\(|debugPrint\(/);
   assert.match(dart, /final failure = 'FAIL\.\$stage\.\$kind\.\$\{line\.isEmpty \? '0' : line\}'/);
 });

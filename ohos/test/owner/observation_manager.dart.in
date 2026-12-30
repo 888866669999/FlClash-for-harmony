@@ -50,6 +50,21 @@ JsonMap _largeListing() {
   };
 }
 
+JsonMap _vpnListing([String selected = 'LOCAL-A']) => {
+  'order': ['GLOBAL'],
+  'groups': [
+    {
+      ..._selector(selected, members: ['LOCAL-A', 'LOCAL-B']),
+      'name': 'GLOBAL',
+      'type': 'Selector',
+      'emptyFallback': 'REJECT',
+    },
+  ],
+  'nodes': [
+    for (final name in ['LOCAL-A', 'LOCAL-B']) {'name': name, 'type': 'Http'},
+  ],
+};
+
 extension on _ObservationFixture {
   Future<void> _answerEngine([String state = 'running']) async {
     final ids = await host.requests({'engine.state': null});
@@ -160,94 +175,160 @@ extension on _ObservationFixture {
   }
 
   void managerTests() {
-    testWidgets(
-      'the upstream startup attaches and drains seven feeds without writing',
-      (tester) async {
-        final manager = OwnerManagerCheck(platform);
-        final scope = manager.scope;
-        addTearDown(scope.dispose);
-        await tester.pumpWidget(manager.wrap(const SizedBox.shrink()));
-        await tester.runAsync(() async {
-          final previous = scope.read(patchClashConfigProvider);
-          final displays = <ProviderContainer?>[];
-          final finished = manager.check(onDashboard: displays.add);
-          await answerHello(localClient: false);
-          await _answerEngine();
-          final list = await host.requests({'provider.list': null});
-          await host.reply(list['provider.list']!, {'providers': <Object>[]});
-          final ids = await host.requests(_managerRequests);
-          expect(scope.read(coreStatusProvider), CoreStatus.connected);
-          await host.reply(ids['dns.watch']!, {'sub': 41});
-          await host.reply(ids['events.watch']!, {'sub': 42});
-          await host.open(ids['engine.state']!, 43, _engine);
-          await host.open(ids['connection.watch']!, 44, {
-            'connections': [_peer(91)],
+    test('the VPN owner accepts only its visible two-node local selector', () {
+      const primary = Proxy(name: 'LOCAL-A', type: 'Http');
+      const alternate = Proxy(name: 'LOCAL-B', type: 'Http');
+      const valid = Group(
+        type: GroupType.Selector,
+        name: 'GLOBAL',
+        now: 'LOCAL-A',
+        all: [primary, alternate],
+        hidden: false,
+      );
+      OwnerProfile.vpn.verify([valid], 512);
+      OwnerProfile.vpn.verify([valid.copyWith(now: 'LOCAL-B')], 512);
+      for (final groups in <List<Group>>[
+        [],
+        [valid, valid],
+        [valid.copyWith(name: 'other')],
+        [valid.copyWith(type: GroupType.URLTest)],
+        [valid.copyWith(hidden: true)],
+        [valid.copyWith(all: [primary, alternate.copyWith(providerName: 'remote')])],
+        [valid.copyWith(all: [primary, alternate.copyWith(type: 'http')])],
+        [valid.copyWith(all: [primary.copyWith(name: 'local-a'), alternate])],
+        [valid.copyWith(now: 'other')],
+        [
+          valid.copyWith(all: [primary]),
+        ],
+        [
+          valid.copyWith(all: [alternate, primary]),
+        ],
+        [
+          valid.copyWith(
+            all: [
+              primary,
+              alternate.copyWith(type: 'Direct'),
+            ],
+          ),
+        ],
+        [
+          valid.copyWith(
+            all: [
+              primary.copyWith(providerName: 'x'),
+              alternate,
+            ],
+          ),
+        ],
+      ]) {
+        expect(() => OwnerProfile.vpn.verify(groups, 512), throwsStateError);
+      }
+      expect(
+        () => OwnerProfile.loopback.verify([valid], 65537),
+        throwsStateError,
+      );
+    });
+
+    for (final profile in OwnerProfile.values) {
+      testWidgets(
+        'upstream attaches and drains seven feeds without writing: $profile',
+        (tester) async {
+          final manager = OwnerManagerCheck(platform, profile: profile);
+          final scope = manager.scope;
+          addTearDown(scope.dispose);
+          await tester.pumpWidget(manager.wrap(const SizedBox.shrink()));
+          await tester.runAsync(() async {
+            final previous = scope.read(patchClashConfigProvider);
+            final displays = <ProviderContainer?>[];
+            final finished = manager.check(onDashboard: displays.add);
+            await expectLater(manager.check(), throwsStateError);
+            await answerHello(localClient: false);
+            await _answerEngine();
+            final list = await host.requests({'provider.list': null});
+            await host.reply(list['provider.list']!, {'providers': <Object>[]});
+            final ids = await host.requests(_managerRequests);
+            expect(scope.read(coreStatusProvider), CoreStatus.connected);
+            await host.reply(ids['dns.watch']!, {'sub': 41});
+            await host.reply(ids['events.watch']!, {'sub': 42});
+            await host.open(ids['engine.state']!, 43, _engine);
+            await host.open(ids['connection.watch']!, 44, {
+              'connections': [_peer(91)],
+            });
+            await host.open(
+              ids['proxy.watch']!,
+              45,
+              profile == OwnerProfile.loopback
+                  ? _largeListing()
+                  : _vpnListing('LOCAL-B'),
+            );
+            await scope.read(proxiesActionProvider.notifier).groupsListed();
+            expect(host.writes, [for (var i = 41; i <= 45; i++) _credit(i, 4)]);
+            host.writes.clear();
+            final firstExtra = host.nextWrite = Completer<void>();
+            await host.reply(ids['config.general']!, _config);
+            await Future.any([firstExtra.future, finished])
+                .timeout(const Duration(seconds: 3));
+            final extra = await host.requests({
+              'connection.watch': {'credit': 0, 'maxBatchMs': 250},
+              'log.watch': {'level': 'debug', 'credit': 0},
+            });
+            await host.reply(extra['log.watch']!, {'sub': 47});
+            await host.open(extra['connection.watch']!, 46, {
+              'connections': [_peer(91)],
+            });
+            expect(host.writes.take(2), [_credit(47, 4), _credit(46, 4)]);
+            expect(
+              host.writes.skip(2).take(2),
+              unorderedEquals(extra.values.map(_cancel)),
+            );
+            host.writes.removeRange(0, 4);
+            final traffic = await host.requests({
+              'traffic.watch': {
+                'intervalMs': 1000,
+                'onlyProxy': false,
+                'credit': 0,
+                'maxBatchMs': 0,
+              },
+            });
+            final id = traffic['traffic.watch']!;
+            await host.open(id, 48, _sample(0));
+            expect(displays, [scope]);
+            expect(scope.read(trafficsProvider).length, 1);
+            expect(host.writes, [_credit(48, 4)]);
+            host.writes.clear();
+            await host.event(48, [for (var i = 1; i <= 33; i++) _sample(i)]);
+            await finished;
+            expect(displays, [scope, null]);
+            expect(scope.read(trafficsProvider).list, [
+              for (var i = 4; i <= 33; i++) Traffic(up: i, down: i * 2),
+            ]);
+            expect(
+              scope.read(totalTrafficProvider),
+              const Traffic(up: 133, down: 266),
+            );
+            expect(
+              host.writes,
+              unorderedEquals([
+                _cancel(id),
+                for (final entry in ids.entries)
+                  if (entry.key != 'config.general') _cancel(entry.value),
+              ]),
+            );
+            expect(host.releases, [1]);
+            expect(host.disconnects, isEmpty);
+            await expectLater(manager.check(), throwsStateError);
+            await manager.close();
+            expect(host.observes, 1);
+            expect(scope.read(coreStatusProvider), CoreStatus.disconnected);
+            expect(scope.read(patchClashConfigProvider), previous);
+            expect(
+              scope.read(coreCapabilitiesStateProvider).restricted,
+              isTrue,
+            );
           });
-          await host.open(ids['proxy.watch']!, 45, _largeListing());
-          await scope.read(proxiesActionProvider.notifier).groupsListed();
-          expect(host.writes, [for (var i = 41; i <= 45; i++) _credit(i, 4)]);
-          host.writes.clear();
-          final firstExtra = host.nextWrite = Completer<void>();
-          await host.reply(ids['config.general']!, _config);
-          await Future.any([
-            firstExtra.future,
-            finished,
-          ]).timeout(const Duration(seconds: 3));
-          final extra = await host.requests({
-            'connection.watch': {'credit': 0, 'maxBatchMs': 250},
-            'log.watch': {'level': 'debug', 'credit': 0},
-          });
-          await host.reply(extra['log.watch']!, {'sub': 47});
-          await host.open(extra['connection.watch']!, 46, {
-            'connections': [_peer(91)],
-          });
-          expect(host.writes.take(2), [_credit(47, 4), _credit(46, 4)]);
-          expect(
-            host.writes.skip(2).take(2),
-            unorderedEquals(extra.values.map(_cancel)),
-          );
-          host.writes.removeRange(0, 4);
-          final traffic = await host.requests({
-            'traffic.watch': {
-              'intervalMs': 1000,
-              'onlyProxy': false,
-              'credit': 0,
-              'maxBatchMs': 0,
-            },
-          });
-          final id = traffic['traffic.watch']!;
-          await host.open(id, 48, _sample(0));
-          expect(displays, [scope]);
-          expect(scope.read(trafficsProvider).length, 1);
-          expect(host.writes, [_credit(48, 4)]);
-          host.writes.clear();
-          await host.event(48, [for (var i = 1; i <= 33; i++) _sample(i)]);
-          await finished;
-          expect(displays, [scope, null]);
-          expect(scope.read(trafficsProvider).list, [
-            for (var i = 4; i <= 33; i++) Traffic(up: i, down: i * 2),
-          ]);
-          expect(
-            scope.read(totalTrafficProvider),
-            const Traffic(up: 133, down: 266),
-          );
-          expect(
-            host.writes,
-            unorderedEquals([
-              _cancel(id),
-              for (final entry in ids.entries)
-                if (entry.key != 'config.general') _cancel(entry.value),
-            ]),
-          );
-          expect(host.releases, [1]);
-          expect(host.disconnects, isEmpty);
-          expect(scope.read(coreStatusProvider), CoreStatus.disconnected);
-          expect(scope.read(patchClashConfigProvider), previous);
-          expect(scope.read(coreCapabilitiesStateProvider).restricted, isTrue);
-        });
-        await tester.pumpWidget(const SizedBox.shrink());
-      },
-    );
+          await tester.pumpWidget(const SizedBox.shrink());
+        },
+      );
+    }
 
     testWidgets(
       'the upstream proxy page filters a large owner snapshot locally',

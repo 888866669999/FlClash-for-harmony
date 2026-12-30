@@ -1,22 +1,28 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'owner_lab.dart' show inspectOwner, runOwnerCheck;
+import 'owner_lab.dart'
+    show OwnerManagerCheck, OwnerTrafficApp, inspectOwner, runOwnerCheck;
 
 void main() {
-  runApp(const MaterialApp(home: _Check()));
+  runApp(const MaterialApp(home: VpnOwnerCheck()));
 }
 
-class _Check extends StatefulWidget {
-  const _Check();
+class VpnOwnerCheck extends StatefulWidget {
+  const VpnOwnerCheck({super.key});
 
   @override
-  State<_Check> createState() => _CheckState();
+  State<VpnOwnerCheck> createState() => _CheckState();
 }
 
-class _CheckState extends State<_Check> {
+class _CheckState extends State<VpnOwnerCheck> {
   String? _owner;
-  bool _started = false;
+  OwnerManagerCheck? _manager;
+  ValueChanged<ProviderContainer?>? _show;
+  bool _inspecting = false;
   bool? _passed;
+
+  bool get _started => _manager != null || _passed != null;
 
   @override
   void initState() {
@@ -25,19 +31,45 @@ class _CheckState extends State<_Check> {
   }
 
   Future<void> _inspect() async {
+    if (_started || _inspecting) return;
+    _inspecting = true;
     if (_owner != null) setState(() => _owner = null);
-    final owner = await inspectOwner();
-    if (mounted) setState(() => _owner = owner);
+    try {
+      final owner = await inspectOwner();
+      if (mounted) setState(() => _owner = owner);
+    } finally {
+      _inspecting = false;
+    }
   }
 
   Future<void> _start({bool recover = false, bool exitClient = false}) async {
     if (_started || _owner != (recover ? 'running' : 'absent')) return;
-    setState(() => _started = true);
-    final passed = await runOwnerCheck(
-      recover: recover,
-      exitClient: exitClient,
-    );
-    if (mounted) setState(() => _passed = passed);
+    final manager = OwnerManagerCheck.vpn();
+    setState(() => _manager = manager);
+    var passed = false;
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _show == null) return;
+      passed = await runOwnerCheck(
+        recover: recover,
+        exitClient: exitClient,
+        manager: manager,
+        onDashboard: _show,
+      );
+    } catch (_) {
+      passed = false;
+    } finally {
+      await manager.close();
+      if (mounted) {
+        setState(() {
+          _manager = null;
+          _show = null;
+          _passed = passed;
+        });
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      manager.scope.dispose();
+    }
   }
 
   @override
@@ -50,7 +82,7 @@ class _CheckState extends State<_Check> {
         zh ? '未通过，请检查系统 VPN 状态' : 'Check failed. Inspect system VPN status.',
       null => zh ? '正在验证，请稍候…' : 'Checking…',
     };
-    return Scaffold(
+    final prompt = Scaffold(
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -64,9 +96,7 @@ class _CheckState extends State<_Check> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  zh
-                      ? '仅测试本应用到 192.0.2.2 的流量。已有 VPN 可能断开。测试结束后自动停止。'
-                      : 'Only this app to 192.0.2.2. May disconnect another VPN. Stops after the check.',
+                  zh ? '仅测试本应用到 192.0.2.2 的流量。已有 VPN 可能断开。测试结束后自动停止。' : 'Only this app to 192.0.2.2. May disconnect another VPN. Stops after the check.',
                 ),
                 const SizedBox(height: 24),
                 if (_started) Text(label),
@@ -88,9 +118,7 @@ class _CheckState extends State<_Check> {
                   ),
                 if (!_started && _owner == 'unknown')
                   Text(
-                    zh
-                        ? '无法确认上次服务已清理，已阻止启动。请先核对系统 VPN 状态。'
-                        : 'Previous cleanup is unconfirmed. Start blocked. Check system VPN status.',
+                    zh ? '无法确认上次服务已清理，已阻止启动。请先核对系统 VPN 状态。' : 'Previous cleanup is unconfirmed. Start blocked. Check system VPN status.',
                   ),
                 if (!_started && _owner == 'running')
                   TextButton(
@@ -109,6 +137,11 @@ class _CheckState extends State<_Check> {
           ),
         ),
       ),
+    );
+    final manager = _manager;
+    if (manager == null) return prompt;
+    return manager.wrap(
+      OwnerTrafficApp(onReady: (show) => _show = show, waiting: prompt),
     );
   }
 }

@@ -11,7 +11,7 @@ import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/ohos_dashboard.dart';
 import 'package:fl_clash/core/ohos_observation.dart';
 import 'package:fl_clash/enum/enum.dart'
-    show CoreStatus, DashboardWidget, TrafficFeed;
+    show CoreStatus, DashboardWidget, GroupType, TrafficFeed;
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/manager/core_manager.dart';
 import 'package:fl_clash/manager/theme_manager.dart';
@@ -65,7 +65,9 @@ final class _OwnerStatus {
     if (phase is! String ||
         generation is! int ||
         seq is! int ||
+        seq < 1 ||
         checks is! int ||
+        checks < 0 ||
         sameInstance is! bool ||
         endpointAbsent is! bool) {
       throw StateError('Invalid owner status');
@@ -86,11 +88,26 @@ final class _OwnerStatus {
   final int checks;
   final bool sameInstance;
   final bool endpointAbsent;
+
+  bool get current => sameInstance && generation == 1 && !endpointAbsent;
+  bool get running => current && phase == 'running' && checks > 0;
+  bool get active =>
+      current &&
+      const ['preparing', 'attaching', 'running', 'stopping'].contains(phase);
+
+  bool follows(_OwnerStatus previous) =>
+      active &&
+      checks >= previous.checks &&
+      (seq > previous.seq ||
+          seq == previous.seq &&
+              phase == previous.phase &&
+              checks == previous.checks);
 }
 
 Future<String> inspectOwner() async {
   try {
-    return await _channel.invokeMethod<String>('inspect') ?? 'unknown';
+    final status = await _channel.invokeMethod<String>('inspect');
+    return status == 'running' || status == 'absent' ? status! : 'unknown';
   } catch (_) {
     return 'unknown';
   }
@@ -132,7 +149,7 @@ Future<int> observeOwner(
   HarmonyObservationChannel channel,
   CoreClient client,
   ValueChanged<ProviderContainer?> showDashboard, {
-  bool largeSnapshot = false,
+  OwnerProfile? profile,
 }) async {
   final elapsed = Stopwatch()..start();
   await channel.attach();
@@ -165,6 +182,7 @@ Future<int> observeOwner(
     ).wait;
     if (!ready) throw StateError('Missing owner snapshots');
     await waitForFeeds();
+    profile?.verify(scope.read(groupsProvider), channel.largestFrameBytes);
     showDashboard(scope);
     await Future.any([sampled.future, dashboard.ended]);
     await waitForFeeds();
@@ -195,9 +213,7 @@ Future<int> observeOwner(
         client.pendingCount != 0) {
       throw StateError('Invalid owner snapshot');
     }
-    if (largeSnapshot) {
-      _verifyLargeSnapshot(groups.first, channel.largestFrameBytes);
-    }
+    profile?.verify(groups, channel.largestFrameBytes);
     packets = received;
   } finally {
     try {
@@ -216,9 +232,8 @@ Future<int> observeOwner(
 Future<bool> runOwnerCheck({
   bool recover = false,
   bool exitClient = false,
-  bool largeSnapshot = false,
+  required OwnerManagerCheck manager,
   ValueChanged<ProviderContainer?>? onDashboard,
-  OwnerManagerCheck? manager,
 }) async {
   final channel = HarmonyObservationChannel(_channel);
   final client = CoreClient(channel);
@@ -236,9 +251,9 @@ Future<bool> runOwnerCheck({
         channel,
         client,
         show,
-        largeSnapshot: largeSnapshot,
+        profile: manager.profile,
       ).timeout(_observationLimit);
-      if (largeSnapshot) {
+      if (manager.profile == OwnerProfile.loopback) {
         await _report('snapshot.bytes.${channel.largestFrameBytes}');
       }
       return packets;
@@ -248,24 +263,18 @@ Future<bool> runOwnerCheck({
   }
 
   var stage = recover ? 'recover' : 'start';
+  _OwnerStatus? active;
   try {
     var state = recover ? await _status('recover') : await _status('start');
-    if (recover &&
-        (state.phase != 'running' ||
-            state.generation != 1 ||
-            !state.sameInstance ||
-            state.checks < 1)) {
+    if (!state.active || (recover && !state.running)) {
       throw StateError('No active owner');
     }
+    active = state;
     await _report('$stage.ok');
     stage = 'running';
     final runningDeadline = DateTime.now().add(_runningTimeout);
-    while (state.phase != 'running' ||
-        state.generation != 1 ||
-        state.checks < 1) {
-      if (state.phase == 'cleanupUnknown' ||
-          state.phase == 'idle' ||
-          state.generation != 1) {
+    while (!state.running) {
+      if (state.phase != 'preparing' && state.phase != 'attaching') {
         throw StateError('Owner did not run');
       }
       if (!DateTime.now().isBefore(runningDeadline)) {
@@ -273,14 +282,13 @@ Future<bool> runOwnerCheck({
       }
       await Future<void>.delayed(_pollDelay);
       final next = await _status('snapshot');
-      if (!next.sameInstance ||
-          next.generation != 1 ||
-          next.checks < state.checks ||
-          next.seq < state.seq) {
+      if (!next.follows(state) ||
+          !const ['preparing', 'attaching', 'running'].contains(next.phase)) {
         throw StateError('Owner changed while starting');
       }
       state = next;
     }
+    active = state;
     await _report('running.ok');
 
     stage = 'observe';
@@ -288,7 +296,8 @@ Future<bool> runOwnerCheck({
     await _report('observe.ok');
 
     stage = 'disconnect';
-    channel.disconnect();
+    await channel.detach();
+    active = null;
     await _channel.invokeMethod<void>('disconnect');
     await _report('disconnect.ok');
     if (exitClient && !recover) {
@@ -299,13 +308,12 @@ Future<bool> runOwnerCheck({
 
     stage = 'attach';
     final attached = await _status('attach');
-    if (!attached.sameInstance ||
-        attached.generation != 1 ||
-        attached.phase != 'running' ||
+    if (!attached.running ||
         attached.seq <= state.seq ||
         attached.checks <= state.checks) {
       throw StateError('Owner reattach unconfirmed');
     }
+    active = attached;
     final baselineChecks = attached.checks;
     await _report('attach.ok');
 
@@ -322,60 +330,32 @@ Future<bool> runOwnerCheck({
         throw TimeoutException('Owner check timeout');
       }
       await Future<void>.delayed(_pollDelay);
+      active = null;
       final next = await _status('snapshot');
-      if (!next.sameInstance ||
-          next.generation != 1 ||
-          next.phase != 'running' ||
-          next.checks < state.checks ||
-          next.seq < state.seq) {
+      if (!next.running || !next.follows(state)) {
         throw StateError('Owner changed after reattach');
       }
+      active = next;
       state = next;
-    }
-    if (state.checks <= baselineChecks) {
-      throw StateError('Owner checks unchanged');
     }
     await _report('checks.ok');
 
-    (Object, StackTrace)? managerFailure;
-    if (manager != null) {
-      stage = 'manager';
-      try {
-        await channel.detach();
-        await manager.check(onDashboard: onDashboard);
-        await _report('manager.ok');
-      } catch (error, stack) {
-        managerFailure = (error, stack);
-      }
-    }
+    stage = 'manager';
+    await channel.detach();
+    await manager.check(onDashboard: onDashboard);
+    await _report('manager.ok');
 
     stage = 'stop';
-    channel.disconnect();
-    final stopping = await _status('stop');
-    if (stopping.generation != 1 ||
-        (stopping.phase != 'stopping' && stopping.phase != 'idle')) {
-      throw StateError('Owner stop unconfirmed');
-    }
-    await _report('stop.ok');
-
-    stage = 'cleanup';
-    final cleaned = await _status('cleanup');
-    if (cleaned.generation != 1 ||
-        cleaned.phase != 'idle' ||
-        !cleaned.endpointAbsent) {
-      throw StateError('Owner cleanup unconfirmed');
-    }
-    await _report('cleanup.ok');
-    if (managerFailure != null) {
-      stage = 'manager';
-      Error.throwWithStackTrace(managerFailure.$1, managerFailure.$2);
-    }
+    active = null;
+    await _stopOwner(state, () => stage = 'cleanup');
     await _report('PASS');
     return true;
   } catch (error, stack) {
-    final line = RegExp(
-      r'owner_lab\.dart:(\d+)',
-    ).allMatches(stack.toString()).take(2).map((match) => match[1]).join('.');
+    final line = RegExp(r'owner_lab\.dart:(\d+)')
+        .allMatches(stack.toString())
+        .take(2)
+        .map((match) => match[1])
+        .join('.');
     final kind = switch (error) {
       StateError() => 'StateError',
       TimeoutException() => 'TimeoutException',
@@ -383,6 +363,15 @@ Future<bool> runOwnerCheck({
       _ => 'Error',
     };
     final failure = 'FAIL.$stage.$kind.${line.isEmpty ? '0' : line}';
+    channel.disconnect();
+    if (active != null) {
+      var cleanup = 'stop';
+      try {
+        await _stopOwner(active, () => cleanup = 'cleanup');
+      } catch (_) {
+        await _safeReport('FAIL.$cleanup.StateError.0');
+      }
+    }
     try {
       await _channel.invokeMethod<void>('disconnect');
     } catch (_) {}
@@ -391,12 +380,34 @@ Future<bool> runOwnerCheck({
   } finally {
     await client.close();
     await channel.close();
+    await manager.close();
   }
 }
 
-class OwnerTrafficApp extends StatefulWidget {
-  const OwnerTrafficApp({super.key, required this.onReady});
+Future<void> _stopOwner(_OwnerStatus state, VoidCallback onCleanup) async {
+  final stopping = await _status('stop');
+  if (stopping.phase != 'stopping' || !stopping.follows(state)) {
+    throw StateError('Owner stop unconfirmed');
+  }
+  await _safeReport('stop.ok');
+  onCleanup();
+  final cleaned = await _status('cleanup');
+  if (!cleaned.sameInstance ||
+      cleaned.generation != state.generation ||
+      cleaned.seq < stopping.seq ||
+      cleaned.phase != 'idle' ||
+      !cleaned.endpointAbsent ||
+      cleaned.seq <= stopping.seq ||
+      cleaned.checks != stopping.checks) {
+    throw StateError('Owner cleanup unconfirmed');
+  }
+  await _report('cleanup.ok');
+}
 
+class OwnerTrafficApp extends StatefulWidget {
+  const OwnerTrafficApp({super.key, required this.onReady, this.waiting});
+
+  final Widget? waiting;
   final void Function(ValueChanged<ProviderContainer?> showDashboard) onReady;
 
   @override
@@ -489,6 +500,7 @@ class _OwnerTrafficAppState extends State<OwnerTrafficApp> {
 
   @override
   Widget build(BuildContext context) {
+    if (_book == null && widget.waiting != null) return widget.waiting!;
     return UncontrolledProviderScope(
       container: _display,
       child: Consumer(
@@ -586,13 +598,8 @@ void main() {
   runApp(
     manager.wrap(
       OwnerTrafficApp(
-        onReady: (show) => unawaited(
-          runOwnerCheck(
-            onDashboard: show,
-            largeSnapshot: true,
-            manager: manager,
-          ),
-        ),
+        onReady: (show) =>
+            unawaited(runOwnerCheck(onDashboard: show, manager: manager)),
       ),
     ),
   );

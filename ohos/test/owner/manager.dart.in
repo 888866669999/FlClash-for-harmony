@@ -1,5 +1,35 @@
 part of 'owner_lab.dart';
 
+enum OwnerProfile {
+  loopback,
+  vpn;
+
+  void verify(List<Group> groups, int bytes) {
+    if (groups.isEmpty || groups.first.name != 'GLOBAL') {
+      throw StateError('Missing owner group');
+    }
+    final group = groups.first;
+    if (this == loopback) {
+      _verifyLargeSnapshot(group, bytes);
+      return;
+    }
+    const members = ['LOCAL-A', 'LOCAL-B'];
+    if (groups.length != 1 ||
+        group.type != GroupType.Selector ||
+        group.hidden != false ||
+        !members.contains(group.now) ||
+        group.all.length != members.length ||
+        group.all.indexed.any(
+          (entry) =>
+              entry.$2.name != members[entry.$1] ||
+              entry.$2.type != 'Http' ||
+              entry.$2.providerName != null,
+        )) {
+      throw StateError('Unexpected local selector');
+    }
+  }
+}
+
 void _verifyLargeSnapshot(Group group, int bytes) {
   final names = group.all
       .map((proxy) => proxy.name)
@@ -15,7 +45,7 @@ void _verifyLargeSnapshot(Group group, int bytes) {
   }
 }
 
-// The loopback owner deliberately has no listener. Adopting port zero would
+// The diagnostic owner deliberately has no listener. Adopting port zero would
 // trigger the desktop mixed-port repair and send a patch back to the owner.
 final class _ObserveGeneral extends CoreGeneralAction {
   late final first = Completer<GeneralSettings>();
@@ -32,10 +62,17 @@ final class _ObserveUsage extends UsageAction {
 }
 
 final class OwnerManagerCheck {
-  OwnerManagerCheck(MethodChannel host) : _owner = AttachedOwner(host);
+  OwnerManagerCheck(MethodChannel host, {this.profile = OwnerProfile.loopback})
+    : _owner = AttachedOwner(host);
 
+  OwnerManagerCheck.vpn() : this(_channel, profile: OwnerProfile.vpn);
+
+  final OwnerProfile profile;
   final AttachedOwner _owner;
   final _general = _ObserveGeneral();
+  bool _started = false;
+  Future<void>? _closing;
+  bool get _closed => _closing != null;
 
   late final scope = ProviderContainer(
     overrides: [
@@ -59,52 +96,74 @@ final class OwnerManagerCheck {
   );
 
   Future<void> check({ValueChanged<ProviderContainer?>? onDashboard}) async {
+    if (_started || _closed) throw StateError('Owner check already consumed');
+    _started = true;
     try {
       await _check(onDashboard).timeout(_checkTimeout);
     } finally {
-      scope.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+      await close();
+    }
+  }
+
+  Future<void> close() => _closing ??= _close();
+
+  Future<void> _close() async {
+    try {
+      if (_started) {
+        scope.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+      }
+    } finally {
       await _owner.close();
     }
   }
 
   Future<void> _check(ValueChanged<ProviderContainer?>? onDashboard) async {
+    final previous = scope.read(patchClashConfigProvider);
     await scope.read(coreActionProvider.notifier).startCore();
-    if (scope.read(coreStatusProvider) != CoreStatus.connected ||
+    if (_closed ||
+        scope.read(coreStatusProvider) != CoreStatus.connected ||
         !scope.read(coreCapabilitiesStateProvider).restricted ||
         scope.read(providersProvider).isNotEmpty) {
       throw StateError('Manager did not attach');
     }
     await scope.read(proxiesActionProvider.notifier).groupsListed();
+    if (_closed) throw StateError('Owner check expired');
     final general = await _general.first.future;
     final client = _owner.api.client;
     await _waitForFeeds(client, _feedCount);
+    if (_closed) throw StateError('Owner check expired');
     final groups = scope.read(groupsProvider);
     final book = scope.read(connectionBookProvider);
     if (general.mode != 'rule' ||
         general.allowLan ||
         general.mixedPort != 0 ||
-        groups.isEmpty ||
-        groups.first.name != 'GLOBAL' ||
         scope.read(serviceFaultsProvider).isNotEmpty ||
         book.count != scope.read(requestsProvider).activeCount) {
       throw StateError('Invalid manager snapshot');
     }
-    _verifyLargeSnapshot(groups.first, _owner.largestFrameBytes);
+    profile.verify(groups, _owner.largestFrameBytes);
     final settings = scope.read(appSettingProvider.notifier);
     book.demand.acquire();
     try {
       settings.update((value) => value.copyWith(openLogs: true));
       await _waitForFeeds(client, _feedCount + 2);
     } finally {
-      settings.update((value) => value.copyWith(openLogs: false));
+      if (!_closed) settings.update((value) => value.copyWith(openLogs: false));
       book.demand.release();
     }
     await _waitForFeeds(client, _feedCount);
+    if (_closed) throw StateError('Owner check expired');
     await _traffic(client, onDashboard);
     await _waitForFeeds(client, _feedCount);
+    if (_closed || scope.read(patchClashConfigProvider) != previous) {
+      throw StateError('Unexpected manager edit');
+    }
+    profile.verify(scope.read(groupsProvider), _owner.largestFrameBytes);
     scope.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
     await _waitForFeeds(client, 0);
-    if (book.count != 0 || scope.read(requestsProvider).activeCount != 0) {
+    if (_closed ||
+        book.count != 0 ||
+        scope.read(requestsProvider).activeCount != 0) {
       throw StateError('Manager retained active connections');
     }
   }
@@ -124,9 +183,9 @@ final class OwnerManagerCheck {
       await _waitForFeeds(client, _feedCount + 1);
       await sampled.future.timeout(_observationLimit);
     } finally {
-      common.setTrafficFeed(TrafficFeed.off);
+      if (!_closed) common.setTrafficFeed(TrafficFeed.off);
       listener.close();
-      onDashboard?.call(null);
+      if (!_closed) onDashboard?.call(null);
     }
   }
 }

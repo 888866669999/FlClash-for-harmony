@@ -387,7 +387,9 @@ for (const [mode, files] of Object.entries(modes)) {
       put(dir, controller, adapt(controller, source(controller), { mode }));
       required.push(controller);
       put(dir, coreWatch, adapt(coreWatch, source(coreWatch), { mode }));
-      for (const from of ownerFixtures) {
+      const fixtures = mode === 'vpn-owner'
+        ? [...ownerFixtures, 'ohos/test/owner/vpn_owner_test.dart.in'] : ownerFixtures;
+      for (const from of fixtures) {
         const file = from.replace('ohos/test/owner/', 'test/ohos_native/').slice(0, -3);
         put(dir, file, source(from));
         required.push(file);

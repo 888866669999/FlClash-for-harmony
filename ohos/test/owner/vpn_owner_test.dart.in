@@ -1,0 +1,173 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:fl_clash/manager/core_manager.dart';
+import 'package:fl_clash/owner_lab.dart' show OwnerTrafficApp;
+import 'package:fl_clash/views/dashboard/widgets/connection_stats.dart';
+import 'package:fl_clash/views/dashboard/widgets/traffic.dart';
+import 'package:fl_clash/vpn_owner.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+const _channel = MethodChannel('org.flclash.harmony/ownerLab');
+const _failure = 'Check failed. Inspect system VPN status.';
+
+String _state(String phase, int seq, {bool same = true, bool absent = false}) =>
+    jsonEncode({
+      'phase': phase,
+      'generation': 1,
+      'checks': 1,
+      'seq': seq,
+      'sameInstance': same,
+      'endpointAbsent': absent,
+    });
+
+void main() {
+  late List<String> methods;
+  late List<String> reports;
+
+  Future<void> finish(WidgetTester tester) async {
+    // Stream subscription cancellation crosses out of the widget test clock.
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => pumpEventQueue(times: 10));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> mount(
+    WidgetTester tester,
+    Future<Object?> Function(String) respond,
+  ) async {
+    methods = [];
+    reports = [];
+    final platform = tester.binding.defaultBinaryMessenger;
+    platform.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'report') {
+        reports.add((call.arguments as Map)['stage'] as String);
+        return null;
+      }
+      methods.add(call.method);
+      return respond(call.method);
+    });
+    addTearDown(() => platform.setMockMethodCallHandler(_channel, null));
+    tester.platformDispatcher.localesTestValue = const [Locale('en')];
+    addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+    await tester.pumpWidget(const MaterialApp(home: VpnOwnerCheck()));
+    await tester.pumpAndSettle();
+    expect(methods, ['inspect']);
+    expect(find.byType(CoreManager), findsNothing);
+    expect(find.byType(OwnerTrafficApp), findsNothing);
+  }
+
+  testWidgets('unknown and malformed inspections never enable Start', (
+    tester,
+  ) async {
+    final replies = ['unknown', 'other', 'running'];
+    await mount(tester, (_) async => replies.removeAt(0));
+    for (var i = 0; i < 2; i++) {
+      expect(find.textContaining('Start blocked'), findsOneWidget);
+      expect(find.text('Start check'), findsNothing);
+      expect(find.text('Resume and stop existing check'), findsNothing);
+      await tester.tap(find.text('Check again'));
+      await tester.pumpAndSettle();
+    }
+    expect(methods, ['inspect', 'inspect', 'inspect']);
+    expect(find.text('Start check'), findsNothing);
+    expect(find.text('Resume and stop existing check'), findsOneWidget);
+  });
+
+  for (final recover in [false, true]) {
+    testWidgets(
+      'one explicit request, observation failure and cleanup: recover=$recover',
+      (tester) async {
+        final begin = recover ? 'recover' : 'start';
+        final first = Completer<Object?>();
+        await mount(
+          tester,
+          (method) async => switch (method) {
+            'inspect' => recover ? 'running' : 'absent',
+            'start' || 'recover' => first.future,
+            'observe' => throw PlatformException(code: 'closed'),
+            'stop' => _state('stopping', 4),
+            'cleanup' => _state('idle', 5, absent: true),
+            _ => null,
+          },
+        );
+        final start = find.text(
+          recover ? 'Resume and stop existing check' : 'Start check',
+        );
+        await tester.tap(start);
+        await tester.tap(start);
+        await tester.pump();
+        await tester.pump();
+        expect(find.byType(CoreManager), findsOneWidget);
+        expect(find.byType(OwnerTrafficApp), findsOneWidget);
+        expect(find.text('Checking…'), findsOneWidget);
+        expect(find.byType(ConnectionStatsCard), findsNothing);
+        expect(find.byType(SpeedCard), findsNothing);
+        expect(find.byType(NetworkSpeedCard), findsNothing);
+        for (final size in [const Size(380, 400), const Size(1050, 750)]) {
+          await tester.binding.setSurfaceSize(size);
+          await tester.pump();
+          expect(methods, ['inspect', begin]);
+        }
+        await tester.binding.setSurfaceSize(null);
+        first.complete(_state('running', 3));
+        await finish(tester);
+        expect(methods, [
+          'inspect',
+          begin,
+          'observe',
+          'endObservation',
+          'stop',
+          'cleanup',
+          'disconnect',
+        ]);
+        expect(reports, [
+          '$begin.ok',
+          'running.ok',
+          'stop.ok',
+          'cleanup.ok',
+          startsWith('FAIL.observe.PlatformException.'),
+        ]);
+        expect(find.byType(CoreManager), findsNothing);
+        expect(find.byType(OwnerTrafficApp), findsNothing);
+        expect(find.text(_failure), findsOneWidget);
+        expect(start, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('identity mismatch never issues a stop against another owner', (
+    tester,
+  ) async {
+    await mount(
+      tester,
+      (method) async => switch (method) {
+        'inspect' => 'running',
+        'recover' => _state('running', 3, same: false),
+        _ => null,
+      },
+    );
+    await tester.tap(find.text('Resume and stop existing check'));
+    await finish(tester);
+    expect(methods, ['inspect', 'recover', 'disconnect']);
+    expect(reports, [startsWith('FAIL.recover.StateError.')]);
+    expect(find.text(_failure), findsOneWidget);
+  });
+
+  testWidgets('unmount before the next frame cannot dispatch a queued start', (
+    tester,
+  ) async {
+    await mount(tester, (_) async => 'absent');
+    await tester.tap(find.text('Start check'));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await finish(tester);
+    expect(methods, ['inspect']);
+    expect(tester.takeException(), isNull);
+  });
+}

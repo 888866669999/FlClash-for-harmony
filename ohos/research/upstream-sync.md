@@ -262,7 +262,7 @@ if ($LASTEXITCODE) { throw 'arm64 service lab build failed' }
 
    另外串行构建 [系统验收包](../flutter/README.md#arm64-系统隧道验收)（ARM64，`-VpnCheck`，`org.flclash.harmony.vpncheck`）。检查 [验收投影](../test/vpn/project.mjs)中手动电源、配置串行队列和控制器的上游锚点；不改上游页面或复用普通包标识。此投影通过非导出 VPN 扩展交付描述符，专用桥为 `libflclash_vpn.so`，不加载模拟器对端。升级 Concord 时比对 `config.validate`、`config.apply`、`config.general`、`rule.list`、`core.stats` 及平台回调签名，复验真实 TUN 交付、同一隧道上三条连接的独立保护与逐次统计、停止后不再发起下一条连接和路由回收，不能仅靠主机测试。
 
-   串行构建 [扩展持核验收包](../flutter/README.md#arm64-扩展持核验收)（ARM64，`-VpnOwnerCheck`）。它和 `-VpnCheck` 共用包名，不并装；前者由非导出扩展加载 `libflclash_bridge.so` 和 Concord，UI 只用 `libflclash_client.so` 交换控制帧、请求只读观察端点和读取清理回执。[手动入口](../test/owner/vpn.dart.in)共用五路只读观察检查，不接 x64 的流量卡片与统计卡展示回调。核对 `material_ui` 直接依赖变更只出现在该测试投影，普通版另核固定的二维码依赖，实验包内不得带入普通版资源宿主。分别验证控制端断开、进程退出、冷启动复查及主动停止；不得因授权成功、端点失联或扩展退出就判定可重新持核。
+   串行构建 [扩展持核验收包](../flutter/README.md#arm64-扩展持核验收)（ARM64，`-VpnOwnerCheck`）。它和 `-VpnCheck` 共用包名，不并装；前者由非导出扩展加载 `libflclash_bridge.so` 和 Concord，UI 只用 `libflclash_client.so` 交换控制帧、请求只读观察端点和读取清理回执。[手动入口](../test/owner/vpn.dart.in)在五路观察后接上游流量卡和只读连接统计卡，并由隔离容器运行上游 `CoreManager` 与受限两节点选择器；首次等待和断开时回到原手动提示页，接回绑定新卡片会话。CPF 覆盖此 ARM64 投影，但未在 MatePad 验证系统 VPN 全流程。检查 `material_ui` 依赖范围与普通版二维码依赖，保持实验包不带普通资源宿主；后续设备验收核对控制端断开、进程退出、冷启动和主动停止，不以授权、端点失联或进程退出替代清理确认。
 6. **系统行为**：仅用真实 MatePad 按[路线](roadmap.md)验证当前支持的项目，其余保留未测。真实授权、路由、物理网络、后台、帧率与功耗另经许可验证。`bash tool/check_changed.sh` 按实际范围运行；合入 `main` 前必须本地 `dart run tool/test.dart` 跑全套，记录未通过/未运行项。
 
 ## 4. 回退与长期节奏

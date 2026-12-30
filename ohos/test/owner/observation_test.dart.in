@@ -15,9 +15,9 @@ import 'package:fl_clash/core/ohos_observation.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/manager/core_manager.dart';
 import 'package:fl_clash/models/models.dart'
-    show AppSettingProps, Group, Traffic;
+    show AppSettingProps, Group, Proxy, Traffic;
 import 'package:fl_clash/owner_lab.dart'
-    show OwnerManagerCheck, OwnerTrafficApp, observeOwner;
+    show OwnerManagerCheck, OwnerProfile, OwnerTrafficApp, observeOwner;
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/views/dashboard/widgets/connection_stats.dart';
 import 'package:fl_clash/views/dashboard/widgets/traffic.dart';
