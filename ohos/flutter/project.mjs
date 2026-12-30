@@ -248,6 +248,11 @@ Future<void> _exitAfterInitFailure() async {`),
     ['Platform.isAndroid ? androidLinks() : desktopLinks()',
       "(Platform.isAndroid || Platform.operatingSystem == 'ohos') ? androidLinks() : desktopLinks()"],
   ],
+  'lib/common/recipe.dart': [
+    ["(redir: os != 'windows', tproxy: os == 'linux' || os == 'android');",
+      "(redir: os != 'windows' && os != 'ohos', tproxy: os == 'linux' || os == 'android');"],
+    ["final outboundRows = os != 'android';", "final outboundRows = os != 'android' && os != 'ohos';"],
+  ],
   [profileExport]: [
     ordinaryEdit("import 'package:fl_clash/common/common.dart';",
       "import 'package:fl_clash/common/common.dart';\nimport 'package:fl_clash/common/ohos_picker.dart' show harmonyProfileExportName;"),
@@ -620,6 +625,7 @@ export function checkFrontend(out, ordinary = false) {
     Object.hasOwn(memoryEdits, file) || file === recordFeed ||
     (ordinary && ordinaryUi.has(file)));
   checkSources(out, ordinary, documentSources, () => ordinary);
+  checkSources(out, ordinary, ['lib/common/recipe.dart'], () => true);
   const input = ['plugins/dynamic_color/lib', 'plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
     'lib/application.dart', 'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
   checkSources(out, ordinary, input, file => Object.hasOwn(edits, file), loadSources(windowSources));

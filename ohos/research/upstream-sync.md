@@ -146,6 +146,8 @@ if ($LASTEXITCODE) { throw 'resolve integration conflicts separately' }
 | native 的 `link` Dart 接口、Rust API 和 `src/window/link.rs` | `profiles`、`lifecycle`、`build` | 外部配置链接通道与ARM64 构建 |
 | `lib/common/app_update.dart` | `lifecycle`、`ui` | 版本检查时机、开关、确认及外部链接回退 |
 | `lib/views/config/general.dart` | `lifecycle`、`ui` | 普通包启动限制与偏好保留，其他投影不改此页 |
+| `lib/common/recipe.dart` | `profiles`、`ui` | 同步端口能力、桌面备份的出站网卡和标记；对照 Concord 的 OHOS 平台实现与上游 `port_form.dart`，勿仅按桌面输入模式判断 |
+| `lib/views/config/general/port_form.dart` | `ui` | 核对表单与最终配方使用相同的 `transparentPortsOf` |
 | `lib/common/preferences.dart`、`lib/common/preferences_store.dart` | `profiles`、`lifecycle` | 已存设置、排除 SSID 与重启恢复 |
 | `lib/models/common.dart`、`lib/models/config.dart`、`lib/providers/app.dart`、`lib/providers/action.dart`、`lib/providers/config.dart`、`lib/providers/actions/{setup,store,system,system_exit,update}.dart` | `profiles`、`lifecycle`、`ui` | 普通包启动限制、最小化、更新入口及偏好读写 |
 | `lib/models/profile.dart`、`lib/views/profiles/profiles.dart`、`lib/common/picker.dart` | `profiles`、`ui` | 普通包导出建议名、二维码分流，原标签与字节不变 |

@@ -23,6 +23,7 @@ const addProfile = 'lib/views/profiles/add.dart';
 const documentSources = ['lib/models/profile.dart', ...Object.keys(backupEdits)];
 const generalView = 'lib/views/config/general.dart';
 const recordFeed = 'lib/features/connection/record_feed.dart';
+const recipe = 'lib/common/recipe.dart';
 const sharedUiEdits = [...memoryFiles, recordFeed];
 const responsive = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart'];
 const source = path => readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
@@ -64,6 +65,21 @@ test('OS checks work on both the CPF host tester and the device runtime', () => 
   for (const path of Object.keys(edits)) {
     assert.doesNotMatch(adapt(path, source(path)), /Platform\.isOhos\b/);
   }
+});
+
+test('the shared port form and the core recipe use the same HarmonyOS capabilities', () => {
+  const upstream = source(recipe);
+  const patched = upstream.replace("redir: os != 'windows'", "redir: os != 'windows' && os != 'ohos'")
+    .replace("outboundRows = os != 'android';", "outboundRows = os != 'android' && os != 'ohos';");
+  for (const ordinary of [false, true]) {
+    assert.equal(adapt(recipe, upstream, { ordinary }), patched);
+    for (const drift of [upstream.replace("os != 'windows'", 'false'), upstream.replace('outboundRows =', 'rows ='),
+      upstream + upstream]) {
+      assert.throws(() => adapt(recipe, drift, { ordinary }), /expected 1 occurrences/);
+    }
+  }
+  const form = source('lib/views/config/general/port_form.dart');
+  for (const port of ['redir', 'tproxy']) assert.ok(form.includes('if (transparentPorts.' + port + ')'));
 });
 
 test('only the process check changes for RSS and both memory editor layouts', () => {
@@ -235,7 +251,7 @@ function projectedFrontend(t) {
     cpSync(join(root, 'lib', name), join(dir, 'lib', name), { recursive: true });
   }
   for (const path of [...responsive, ...documentSources]) cpSync(join(root, path), join(dir, path));
-  for (const file of sharedUiEdits) writeFileSync(join(dir, file), adapt(file, source(file)));
+  for (const file of [...sharedUiEdits, recipe]) writeFileSync(join(dir, file), adapt(file, source(file)));
   for (const path of ['plugins/dynamic_color/lib', 'plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml']) {
     cpSync(join(root, path), join(dir, path), { recursive: true });
   }
@@ -426,7 +442,7 @@ for (const [mode, files] of Object.entries(modes)) {
 
 test('frontend gate detects a changed page and an extra file in a disposable projection', t => {
   const dir = projectedFrontend(t);
-  for (const file of sharedUiEdits) {
+  for (const file of [...sharedUiEdits, recipe]) {
     const expected = adapt(file, source(file));
     for (const content of [source(file), expected + 'changed']) {
       writeFileSync(join(dir, file), content);

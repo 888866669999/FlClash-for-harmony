@@ -93,6 +93,7 @@ API 26 电脑模拟器：进入「工具 → 主题 → 字体」，[原版选�
 - [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
 - [配置导出](../test/profile_export_test.dart.in)只在普通包处理上游计算的建议名。替换控制符和文件名禁用字符，对点开头或保留设备名加前缀。不改显示标签、内部文件名、扩展名大小写和字节；文档通道仍拒绝路径。
 - [本地恢复](backup-projection.mjs)在系统选择器没有文件路径时直接读取已选 ZIP 的字节，在原有后台任务内使用内存流解压，不写第二份 ZIP。取消不提示，选择器报错只提示一次，两者均不发起恢复。路径与 WebDAV 入口共用原有暂存、版本检查、确认和应用流程。见[路径与字节对照](../test/backup_bytes_test.dart.in)。
+- [常规 → 端口](../../lib/views/config/general/port_form.dart)和[配置生成](../../lib/common/recipe.dart)共用端口能力表。鸿蒙内核不支持 Redir 和 TProxy；恢复桌面备份时，生成的配置将这两项及路由标记设为 0、出站网卡设为空，不改写备份的偏好。MatePad 自由多窗实测仅显示混合、HTTP 和 Socks 三项。此处验证表单和[配置内容](../test/startup_settings_test.dart.in)，不代表开发包已启动监听。
 - [后端](ohos_backend.dart)通过 `concord_start`、`FfiFrameChannel`、`CoreClient` 与 `RpcCoreApi` 接入真实核心，校验协议 1、OHOS、非特权身份与会话代次。重连只重建会话。UI 与核心同进程，内存卡只计一次进程 RSS。
 - 普通包和 `-VpnOwnerCheck` 仅声明 `INTERNET` 与 `GET_NETWORK_INFO`：前者由 UI 进程观察默认网络，后者由扩展监听。两个模拟器实验包及 `-VpnCheck` 只声明 `INTERNET`。API 26 真机使用普通调试 Profile 安装含 `READ_PASTEBOARD` 的验收包时曾返回 `9568289`。保留系统文件选择入口；键盘输入不等于应用获准读取其他应用的剪贴板，跨应用粘贴导入仍待验证。
 - 普通包沿用上游启动时的资源检查。声明流程通过并完成初始化后，应用每 20 分钟按上游设置检查到期资源，已启用自动更新的订阅可能访问网络。没有后台准时执行保证，Android 专用的崩溃降级机制也未移植。实验及验收包不挂载这两个更新入口。用合成配置验证，不要导入个人订阅。
@@ -289,6 +290,6 @@ node ohos/flutter/project.mjs verify arm64 vpn-owner
 | `lib/views/dashboard/widgets/memory_info.dart` | 同进程只计一次 RSS |
 | `lib/views/profiles/add.dart` | 仅普通包：二维码入口分流 |
 
-三处内存判断共用 `SupportPlatform.coreInProcess`。Prism、备份动作与解压入口、应用与主题管理器、编辑器和各模式注入源码另行比对，不计入这个分母。应用侧只重新导出 Prism 的 `harmonyDesktop`。持核等模式的差异须各看当次 `verify` 输出，失败时先排查副本与源码是否匹配，不能从普通包数量推算。更新上游时不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
+三处内存判断共用 `SupportPlatform.coreInProcess`。端口配方、Prism、备份动作与解压入口、应用与主题管理器、编辑器和各模式注入源码另行比对，不计入这个分母。应用侧只重新导出 Prism 的 `harmonyDesktop`。持核等模式的差异须各看当次 `verify` 输出，失败时先排查副本与源码是否匹配，不能从普通包数量推算。更新上游时不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
 
 普通包的日志由上游任务生成文本，经 UTF-8 编码后直接交给系统文档通道，不在应用目录写入明文临时日志。取消保存不生成文件，错误仍按原调用链上报；备份归档与恢复目录的生命周期仍由上游 BackupAction 管理。

@@ -1,4 +1,7 @@
 import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/common/recipe.dart';
+import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/models/clash_config.dart';
 import 'package:fl_clash/models/config.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
@@ -15,6 +18,60 @@ import 'helpers/test_app.dart';
 import 'helpers/test_profiles.dart';
 
 void main() {
+  test('a desktop backup uses only supported HarmonyOS inbounds', () {
+    const saved = PatchClashConfig(
+      mixedPort: 7890,
+      port: 7891,
+      socksPort: 7893,
+      redirPort: 7892,
+      tproxyPort: 7894,
+      allowLan: true,
+      interfaceNameMode: InterfaceNameMode.custom,
+      interfaceName: 'desktop-adapter',
+      routingMark: 42,
+    );
+    const auth = ['fixture'];
+    Map<String, Object?> options(String os) {
+      final patch = recipePatchOf(
+        PatchInputs(
+          os: os,
+          patchConfig: saved,
+          authentication: auth,
+          appendSystemDns: false,
+          defaultUA: 'FlClash-Test',
+        ),
+      );
+      return {
+        for (final entry in patch)
+          if (entry.path.length == 1) entry.path.single: entry.value,
+      };
+    }
+
+    expect(transparentPortsOf('ohos'), (redir: false, tproxy: false));
+    final applied = options('ohos');
+    final expected = {
+      'mixed-port': 7890,
+      'port': 7891,
+      'socks-port': 7893,
+      'redir-port': 0,
+      'tproxy-port': 0,
+      'allow-lan': true,
+      'authentication': auth,
+      'interface-name': '',
+      'routing-mark': 0,
+    };
+    expect({for (final key in expected.keys) key: applied[key]}, expected);
+    expect(transparentPortsOf('windows'), (redir: false, tproxy: false));
+    expect(transparentPortsOf('linux'), (redir: true, tproxy: true));
+    expect(transparentPortsOf('android'), (redir: true, tproxy: true));
+    expect(transparentPortsOf('macos'), (redir: true, tproxy: false));
+    final linux = options('linux');
+    expect(linux['redir-port'], saved.redirPort);
+    expect(linux['tproxy-port'], saved.tproxyPort);
+    expect(linux['interface-name'], saved.interfaceName);
+    expect(linux['routing-mark'], saved.routingMark);
+  });
+
   for (final (savedAutoRun, size, locale) in const [
     (false, Size(420, 900), Locale('en')),
     (true, Size(320, 900), Locale('fr')),

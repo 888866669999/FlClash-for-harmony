@@ -345,6 +345,8 @@ for (const [index, [path, checks]] of [
   ['plugins/native/rust/src/editor/folds.rs', editorChecks],
   ['lib/common/system_fonts.dart', ['ui']],
   ['lib/common/common.dart', ['profiles']],
+  ['lib/common/recipe.dart', ['profiles', 'ui']],
+  ['lib/views/config/general/port_form.dart', ['ui']],
   ['lib/common/num.dart', ['ui']],
   ['lib/common/link.dart', ['profiles', 'lifecycle']],
   ['lib/common/protocol.dart', ['profiles', 'lifecycle']],
@@ -412,7 +414,7 @@ test('ordinary, lab and owner watch projection anchors all have a review owner',
 test('projection neighbors retain only their existing directory checks', () => {
   const unmapped = ['lib/common/link_receiver.dart', 'lib/common/protocols.dart', 'lib/common/app_update.dart.bak',
     'lib/common/app_localizations_test.dart', 'lib/common/l10n_labels_old.dart', 'lib/other/link.dart',
-    'lib/common/window.dart.bak', 'lib/common/app_ports_old.dart', 'lib/plugins/app_test.dart',
+    'lib/common/window.dart.bak', 'lib/common/recipe.dart.bak', 'lib/common/app_ports_old.dart', 'lib/plugins/app_test.dart',
     'lib/common/picker.dart.bak', 'lib/common/preferences_extra.dart', 'lib/common/preferences_store_old.dart',
     'l10n.yaml.old', 'shaders/flag_globe_test.frag'];
   const changed = [...unmapped, 'lib/views/config/general_settings.dart'];

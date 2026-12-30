@@ -34,7 +34,7 @@ const rules = [
   ['resources', /^(l10n\.yaml|shaders\/flag_globe\.frag)$/],
   ['resources', labels],
   ['ui', /^(plugins\/prism_ui$|lib\/(views|widgets|providers|features|pages|ui)\/)/],
-  ['ui', /^lib\/(common\/(dialog|keyboard|layout|num|picker|system_fonts)|enum\/enum|models\/profile|state)\.dart$/],
+  ['ui', /^lib\/(common\/(dialog|keyboard|layout|num|picker|recipe|system_fonts)|enum\/enum|models\/profile|state)\.dart$/],
   ['ui', /^lib\/(application|bootstrap|main|manager\/((app|hotkey|theme|window)_manager|held_escape_guard))\.dart$/],
   ['ui', /^plugins\/dynamic_color\/lib\//],
   ['ui', windowInputs],
