@@ -1,0 +1,126 @@
+import 'package:fl_clash/common/app_localizations.dart';
+import 'package:fl_clash/models/config.dart';
+import 'package:fl_clash/providers/providers.dart';
+import 'package:fl_clash/state.dart';
+import 'package:fl_clash/views/config/general.dart';
+import 'package:fl_clash/views/config/on_demand.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:prism_ui/prism_ui.dart'
+    show CardSurface, DecorationListItem, Switch;
+
+import 'helpers/test_app.dart';
+import 'helpers/test_profiles.dart';
+
+void main() {
+  for (final (savedAutoRun, size, locale) in const [
+    (false, Size(420, 900), Locale('en')),
+    (true, Size(320, 900), Locale('fr')),
+  ]) {
+    testWidgets(
+      'ordinary startup controls stay off with saved autoRun=$savedAutoRun',
+      (tester) async {
+        final saved = AppSettingProps(
+          autoRun: savedAutoRun,
+          minimizeOnExit: true,
+        );
+        const excluded = ['test-wifi'];
+        final container = ProviderContainer(
+          overrides: [
+            testViewSize(tester, size),
+            profilesProvider.overrideWith(TestProfiles.new),
+            appSettingProvider.overrideWithBuild((_, _) => saved),
+            excludeSSIDsProvider.overrideWithBuild((_, _) => excluded),
+          ],
+        );
+        addTearDown(container.dispose);
+        globalState.container = container;
+        container.listen(appSettingProvider, (_, _) {});
+        container.listen(excludeSSIDsProvider, (_, _) {});
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: TestApp(locale: locale, child: const GeneralView()),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final l = currentAppLocalizations;
+        expect(l.localeName, locale.languageCode);
+        Finder row(String title) =>
+            find.widgetWithText(DecorationListItem, title);
+        Finder toggle(String title) =>
+            find.descendant(of: row(title), matching: find.byType(Switch));
+
+        final autoRun = toggle(l.autoRun);
+        expect(tester.widget<Switch>(autoRun).value, isFalse);
+        expect(tester.widget<Switch>(autoRun).onChanged, isNull);
+        for (final title in [l.autoRun, l.onDemand]) {
+          final tile = row(title);
+          expect(tester.widget<DecorationListItem>(tile).onPressed, isNull);
+          final surface = find.descendant(
+            of: tile,
+            matching: find.byType(CardSurface),
+          );
+          expect(
+            tester.getSemantics(surface),
+            isSemantics(
+              hasEnabledState: true,
+              isEnabled: false,
+              hasTapAction: false,
+            ),
+          );
+        }
+        expect(find.text(l.autoRunDesc), findsNothing);
+        final unavailable = l.failedItem(
+          '${l.autoRun} / ${l.onDemand}',
+          l.serviceUnavailable,
+        );
+        for (final text in [
+          l.autoRun,
+          l.onDemand,
+          l.minimizeOnExit,
+          unavailable,
+        ]) {
+          final paragraph = tester.renderObject<RenderParagraph>(
+            find.text(text, findRichText: true),
+          );
+          expect(paragraph.didExceedMaxLines, isFalse, reason: text);
+        }
+        expect(
+          tester.getBottomLeft(find.text(unavailable)).dy,
+          lessThanOrEqualTo(tester.getTopLeft(find.text(l.requests)).dy),
+        );
+        for (final target in [
+          find.text(l.autoRun),
+          autoRun,
+          find.text(l.onDemand),
+        ]) {
+          await tester.tapAt(tester.getCenter(target));
+          await tester.pumpAndSettle();
+          expect(find.byType(OnDemandView), findsNothing);
+          expect(container.read(appSettingProvider), saved);
+          expect(container.read(excludeSSIDsProvider), excluded);
+        }
+
+        final minimize = toggle(l.minimizeOnExit);
+        expect(tester.widget<Switch>(minimize).onChanged, isNotNull);
+        await tester.tap(find.text(l.minimizeOnExit));
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(minimize).value, isFalse);
+        expect(
+          container.read(appSettingProvider),
+          saved.copyWith(minimizeOnExit: false),
+        );
+        await tester.tap(minimize);
+        await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(minimize).value, isTrue);
+        expect(container.read(appSettingProvider), saved);
+        expect(container.read(excludeSSIDsProvider), excluded);
+        expect(tester.widget<Switch>(autoRun).value, isFalse);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.ohos),
+    );
+  }
+}

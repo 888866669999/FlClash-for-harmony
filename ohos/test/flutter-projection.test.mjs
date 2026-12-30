@@ -4,20 +4,24 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { backupEdits, backupView } from '../flutter/backup-projection.mjs';
 import { fileURLToPath } from 'node:url';
+import { backupEdits, backupView } from '../flutter/backup-projection.mjs';
+import { coreWatch, ownerTests } from '../flutter/owner-projection.mjs';
 import { projectionPaths } from '../flutter/projection-sources.mjs';
 import { prepareDevice } from './vpn/project.mjs';
 import { adapt, checkBundleVersion, checkEditor, checkFrontend, checkInputs, checkResolution, edits,
   profileLinkSkill, verifyProjection } from '../flutter/project.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+const ownerFixtures = ownerTests.map(name => 'ohos/test/owner/observation_' + name + '.dart.in');
 const memoryFiles = [
   'lib/views/dashboard/widgets/memory_info.dart',
   'lib/views/dashboard/dashboard.dart',
   'lib/views/dashboard/flow.dart',
 ];
 const addProfile = 'lib/views/profiles/add.dart';
+const documentSources = ['lib/models/profile.dart', ...Object.keys(backupEdits)];
+const generalView = 'lib/views/config/general.dart';
 const recordFeed = 'lib/features/connection/record_feed.dart';
 const sharedUiEdits = [...memoryFiles, recordFeed];
 const responsive = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart'];
@@ -39,10 +43,12 @@ test('ordinary log export only swaps the file transfer for UTF-8 bytes', () => {
     { ordinary: true }), /expected 1 occurrences/);
 });
 
-test('the upstream entrypoint and pages only adapt process, feed input, local restore and QR dispatch', () => {
+test('the upstream entrypoint and pages only apply the expected platform adaptations', () => {
   checkInputs();
   for (const path of Object.keys(edits)) {
-    if (!sharedUiEdits.includes(path) && path !== addProfile && path !== backupView) assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
+    if (![...sharedUiEdits, addProfile, backupView, generalView].includes(path)) {
+      assert.doesNotMatch(path, /^lib\/(views|pages|widgets|ui|features)\//);
+    }
     assert.doesNotMatch(path, /(?:generated\/|\.g\.dart$|\.freezed\.dart$)/);
   }
   const main = adapt('lib/main.dart', source('lib/main.dart'));
@@ -225,13 +231,12 @@ test('CPF limits ordinary app dependency changes to the locked launcher interfac
 function projectedFrontend(t) {
   const dir = mkdtempSync(join(tmpdir(), 'flutter-ohos-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const name of ['pages', 'views', 'widgets', 'ui', 'features']) {
+  for (const name of ['pages', 'views', 'widgets', 'ui', 'features', 'core/api']) {
     cpSync(join(root, 'lib', name), join(dir, 'lib', name), { recursive: true });
   }
-  for (const path of [...responsive, ...Object.keys(backupEdits)]) cpSync(join(root, path), join(dir, path));
+  for (const path of [...responsive, ...documentSources]) cpSync(join(root, path), join(dir, path));
   for (const file of sharedUiEdits) writeFileSync(join(dir, file), adapt(file, source(file)));
-  for (const name of ['lib', 'shaders', 'pubspec.yaml']) {
-    const path = `plugins/prism_ui/${name}`;
+  for (const path of ['plugins/dynamic_color/lib', 'plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml']) {
     cpSync(join(root, path), join(dir, path), { recursive: true });
   }
   mkdirSync(join(dir, 'lib/manager'));
@@ -353,7 +358,7 @@ for (const [mode, files] of Object.entries(modes)) {
     put(dir, 'pubspec.lock', !mode ? ordinary : mode === 'vpn-owner' ? vpnOwner : projected);
     projectEditor(dir, !mode);
     if (!mode) {
-      for (const path of ['lib/application.dart', addProfile, 'lib/providers/app.dart', ...Object.keys(backupEdits)]) {
+      for (const path of ['lib/application.dart', addProfile, generalView, 'lib/providers/app.dart', ...documentSources]) {
         put(dir, path, adapt(path, source(path), { ordinary: true }));
       }
     }
@@ -363,6 +368,15 @@ for (const [mode, files] of Object.entries(modes)) {
       put(dir, dest, dest === 'lib/core/system_check.dart' ? text.replaceAll("'../../flutter/", "'") : text);
     }
     const required = Object.keys(adapters);
+    const observing = mode === 'owner-lab' || mode === 'vpn-owner';
+    if (observing) {
+      put(dir, coreWatch, adapt(coreWatch, source(coreWatch), { mode }));
+      for (const from of ownerFixtures) {
+        const file = from.replace('ohos/test/owner/', 'build/').slice(0, -3);
+        put(dir, file, source(from));
+        required.push(file);
+      }
+    }
     if (mode === 'vpn-check') {
       prepareDevice(source, (file, content) => {
         if (Object.hasOwn(files, file)) return;
@@ -371,7 +385,24 @@ for (const [mode, files] of Object.entries(modes)) {
       }, adapt);
     }
     const verify = () => verifyProjection(dir, mode);
-    verify();
+    const { total, identical, adapted } = verify();
+    const expected = mode ? [...sharedUiEdits] : [...sharedUiEdits, generalView, addProfile, backupView, 'lib/providers/app.dart'];
+    assert.deepEqual(adapted, expected.sort());
+    assert.equal(identical + adapted.length, total);
+    for (const file of [coreWatch, 'lib/core/api/channels/ffi_channel.dart']) {
+      const path = join(dir, file);
+      const original = readFileSync(path);
+      rmSync(path);
+      assert.throws(verify, /Unexpected file count in lib\/core\/api/);
+      const swap = observing ? source(file) : adapt(file, source(file), { mode: 'owner-lab' });
+      writeFileSync(path, file === coreWatch ? swap : 'changed');
+      assert.throws(verify, { message: 'Frontend differs from upstream: ' + file });
+      writeFileSync(path, original);
+    }
+    const extra = join(dir, 'lib/core/api/extra.dart');
+    writeFileSync(extra, 'unexpected');
+    assert.throws(verify, { message: 'Unexpected file count in lib/core/api' });
+    rmSync(extra);
     for (const file of required) {
       const path = join(dir, file);
       const original = readFileSync(path);
@@ -401,7 +432,7 @@ test('frontend gate detects a changed page and an extra file in a disposable pro
     writeFileSync(join(dir, file), expected);
   }
   checkFrontend(dir);
-  const ordinaryOnly = ['lib/providers/app.dart', ...Object.keys(backupEdits)];
+  const ordinaryOnly = [generalView, 'lib/providers/app.dart', ...documentSources];
   for (const path of ordinaryOnly) {
     writeFileSync(join(dir, path), adapt(path, source(path), { ordinary: true }));
   }
@@ -449,7 +480,7 @@ test('developer build cannot enable VPN via startup, restore, tile, or the power
 test('frontend gate rejects drift in Prism, shaders and the shared window adapters', t => {
   const dir = projectedFrontend(t);
   checkFrontend(dir);
-  for (const path of ['plugins/prism_ui/lib/app.dart', 'plugins/prism_ui/lib/selectable_text.dart',
+  for (const path of ['plugins/dynamic_color/lib/dynamic_color.dart', 'plugins/prism_ui/lib/app.dart', 'plugins/prism_ui/lib/selectable_text.dart',
     'plugins/prism_ui/lib/scroll_behavior.dart', 'plugins/prism_ui/lib/ohos_input.dart', 'plugins/prism_ui/lib/text_field.dart',
     'plugins/prism_ui/shaders/liquid_glass.frag', 'plugins/prism_ui/pubspec.yaml', 'lib/common/ohos_input.dart',
     'lib/common/ohos_window.dart', 'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart']) {
@@ -484,7 +515,7 @@ test('desktop mode selects Prism input, never overrides upstream breakpoints, na
 
 function projectScript(dir) {
   for (const file of ['flutter/project.mjs', 'flutter/projection-sources.mjs', 'flutter/backup-projection.mjs',
-    'flutter/selection-projection.mjs', 'flutter/input-projection.mjs', 'test/vpn/project.mjs']) {
+    'flutter/owner-projection.mjs', 'flutter/selection-projection.mjs', 'flutter/input-projection.mjs', 'test/vpn/project.mjs']) {
     cpSync(join(root, 'ohos', file), join(dir, 'ohos', file));
   }
   return join(dir, 'ohos/flutter/project.mjs');
@@ -552,7 +583,7 @@ test('the CLI rejects mismatched ABIs, multiple modes and mixed sources before s
   rejects(['project', 'x64', 'owner-lab', 'tunnel-lab'], /only one projection mode/);
   rejects(['project', 'arm64', 'tunnel-lab'], /Expected x64/);
   rejects(['project', 'x64', 'tunnel'], /Expected x64/);
-  for (const from of [...Object.values(shared), ...Object.values(owner), 'ohos/flutter/ohos_input.dart',
+  for (const from of [coreWatch, ...ownerFixtures, ...Object.values(shared), ...Object.values(owner), 'ohos/flutter/ohos_input.dart',
     'ohos/flutter/ohos_window.dart']) put(dir, from, source(from));
   const out = join(dir, 'build/ohos-flutter/x64');
   put(out, 'lib/tunnel_lab.dart', 'lab');

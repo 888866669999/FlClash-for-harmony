@@ -12,16 +12,16 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   const channel = MethodChannel('org.flclash.harmony/platform');
 
-  Future<void> change(bool enabled) async {
+  Future<Object?> send(String method, [Object? arguments]) async {
     final response = await messenger.handlePlatformMessage(
       channel.name,
-      channel.codec.encodeMethodCall(
-        MethodCall('desktopLayoutChanged', enabled),
-      ),
+      channel.codec.encodeMethodCall(MethodCall(method, arguments)),
       null,
     );
-    channel.codec.decodeEnvelope(response!);
+    return channel.codec.decodeEnvelope(response!);
   }
+
+  Future<Object?> change(bool enabled) => send('desktopLayoutChanged', enabled);
 
   tearDown(() {
     messenger.setMockMethodCallHandler(channel, null);
@@ -84,4 +84,66 @@ void main() {
     await init;
     expect(harmonyWindow.desktop, isFalse);
   });
+
+  test('background keeps the originating close id across awaits', () async {
+    final ids = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'background') ids.add(call.arguments);
+      return call.method == 'desktopLayout' ? true : null;
+    });
+    final saved = [Completer<void>(), Completer<void>()];
+    var calls = 0;
+    await harmonyWindow.initialize();
+    await harmonyWindow.observeClose(() async {
+      await saved[calls++].future;
+      await harmonyWindow.background();
+      return true;
+    });
+    for (final invalid in [null, 0, -1, '5']) {
+      expect(await send('windowCloseRequested', invalid), isFalse);
+    }
+    final first = send('windowCloseRequested', 5);
+    final next = send('windowCloseRequested', 6);
+    await harmonyWindow.background();
+    saved.last.complete();
+    expect(await next, isTrue);
+    saved.first.complete();
+    expect(await first, isTrue);
+    expect(ids, [null, 6, 5]);
+  });
+
+  for (final reset in ['window', 'mode', 'engine']) {
+    test('late $reset cleanup cannot release a newer close request', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        return call.method == 'desktopLayout' ? true : null;
+      });
+      final requests = <Completer<bool>>[];
+      Future<bool> action() {
+        final request = Completer<bool>();
+        requests.add(request);
+        return request.future;
+      }
+
+      await harmonyWindow.initialize();
+      await harmonyWindow.observeClose(action);
+      final first = send('windowCloseRequested', 1);
+      if (reset == 'engine') {
+        await harmonyWindow.initialize();
+        expect(await send('windowCloseRequested', 2), isFalse);
+        await harmonyWindow.observeClose(action);
+      } else if (reset == 'mode') {
+        await change(false);
+        expect(await send('windowCloseRequested', 2), isFalse);
+        await change(true);
+      }
+      final second = send('windowCloseRequested', 2);
+      requests.first.completeError(PlatformException(code: 'detached'));
+      expect(await first, isFalse);
+      final repeated = send('windowCloseRequested', 2);
+      expect(requests, hasLength(2));
+      requests.last.complete(true);
+      expect(await second, isTrue);
+      expect(await repeated, isTrue);
+    });
+  }
 }

@@ -17,7 +17,7 @@ export const backupEdits = {
     final path = file?.path;
     if (path == null || !mounted) return;
     await _restore(option, (_) async => path);`,
-      `    final file = await picker.pickerFile();
+      `    final file = await globalState.safeRun(picker.pickerFile);
     if (file == null || !mounted) return;
     final path = file.path;
     if (path == null) {

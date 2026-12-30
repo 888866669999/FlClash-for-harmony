@@ -4,15 +4,15 @@ import 'package:fl_clash/core/api/core_api.dart';
 import 'package:fl_clash/core/api/dto.dart';
 import 'package:fl_clash/core/api/mapping.dart';
 import 'package:fl_clash/enum/enum.dart';
-import 'package:fl_clash/models/models.dart' show Traffic;
-import 'package:fl_clash/providers/app.dart';
-import 'package:fl_clash/providers/core.dart';
+import 'package:fl_clash/models/models.dart' show Group, Traffic;
+import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// One read-only observation, never the application's live CoreManager scope.
 final class HarmonyDashboard {
   final ProviderContainer container = ProviderContainer(
     overrides: [
+      currentProfileProvider.overrideWithValue(null),
       coreHandlerProvider.overrideWith(
         (_) => throw StateError('No local Core in an observation'),
       ),
@@ -62,6 +62,41 @@ final class HarmonyDashboard {
       _checkSnapshots();
     });
     bind(api.watchConnections(), _connections);
+    bind(api.watchDns(), (batch) {
+      container
+          .read(dnsQueriesProvider.notifier)
+          .addQueries(batch.entries.map(dnsQueryOf).toList());
+      container
+          .read(dnsQueryCountProvider.notifier)
+          .update((count) => count + batch.entries.length + batch.dropped);
+    });
+    final worker = container.read(proxyWorkerProvider);
+    worker.onFailed = (_) => unawaited(stop());
+    bind(
+      api.watchProxies().asyncMap((update) async {
+        if (_stopped ||
+            api.readySession != generation ||
+            (!_groupsReady && update is! ProxiesReset)) {
+          throw StateError('No current proxy snapshot');
+        }
+        worker.apply(update);
+        final sort = container.read(proxiesStyleSettingProvider).sortType;
+        return await worker.build(
+              sortType: sort,
+              delayMap: sort == ProxiesSortType.delay
+                  ? container.read(delayDataSourceProvider)
+                  : const {},
+              selectedMap: const {},
+              defaultTestUrl: container.read(patchClashConfigProvider).testUrl,
+            ) ??
+            const <Group>[];
+      }),
+      (groups) {
+        _groupsReady = true;
+        container.read(groupsProvider.notifier).value = groups;
+        _checkSnapshots();
+      },
+    );
     bind(api.watchTraffic(intervalMs: intervalMs), (sample) {
       container.read(totalTrafficProvider.notifier).value = trafficOf(
         sample.totalUp,
@@ -75,6 +110,7 @@ final class HarmonyDashboard {
 
   EngineStatus? _engine;
   bool _hasSnapshot = false;
+  bool _groupsReady = false;
 
   EngineStatus? get engine => _engine;
   bool get hasSnapshot => _hasSnapshot;
@@ -83,6 +119,7 @@ final class HarmonyDashboard {
     if (!_stopped &&
         _engine != null &&
         _hasSnapshot &&
+        _groupsReady &&
         !_snapshots.isCompleted) {
       _snapshots.complete(true);
     }
@@ -119,16 +156,21 @@ final class HarmonyDashboard {
 
   Future<void> _stop() async {
     try {
+      container.read(proxyWorkerProvider).close();
       await Future.wait([for (final feed in _feeds) feed.cancel()]);
     } finally {
       _feeds.clear();
       _engine = null;
       _hasSnapshot = false;
+      _groupsReady = false;
+      container.read(groupsProvider.notifier).value = const [];
       container.read(coreStatusProvider.notifier).value =
           CoreStatus.disconnected;
       container.read(connectionBookProvider).clear();
       container.read(requestsProvider.notifier).startOver();
       container.read(requestCountProvider.notifier).value = 0;
+      container.read(dnsQueriesProvider.notifier).startOver();
+      container.read(dnsQueryCountProvider.notifier).value = 0;
       container.read(trafficsProvider.notifier).clear();
       container.read(totalTrafficProvider.notifier).value = const Traffic();
       if (!_snapshots.isCompleted) _snapshots.complete(false);

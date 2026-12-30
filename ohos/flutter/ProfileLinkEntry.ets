@@ -1,4 +1,6 @@
 import { AbilityConstant, Want } from '@kit.AbilityKit';
+import { window } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { EventChannel, FlutterEngine, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
 import { NetworkEvents } from './NetworkEvents';
 import { ProfileQr } from './ProfileQr';
@@ -71,6 +73,7 @@ export default class EntryAbility extends SharedEntry {
   private network?: NetworkEvents;
   private qr?: MethodChannel;
   private launcher?: MethodChannel;
+  private colors?: MethodChannel;
   private readonly links: ProfileLinks = new ProfileLinks();
 
   onCreate(want: Want, launch: AbilityConstant.LaunchParam): void {
@@ -81,6 +84,27 @@ export default class EntryAbility extends SharedEntry {
   onNewWant(want: Want, launch: AbilityConstant.LaunchParam): void {
     super.onNewWant(want, launch);
     this.links.receive(want, launch);
+  }
+
+  onWindowStageCreate(stage: window.WindowStage): void {
+    this.rememberWindow(stage);
+    super.onWindowStageCreate(stage);
+  }
+
+  private async rememberWindow(stage: window.WindowStage): Promise<void> {
+    try {
+      await stage.setWindowRectAutoSave(true);
+    } catch {
+      hilog.warn(0, 'FlClash', 'Window position cannot be saved');
+    }
+  }
+
+  private accentColor(): number | null {
+    try {
+      return this.context.resourceManager.getColorSync($r('sys.color.brand').id);
+    } catch {
+      return null;
+    }
   }
 
   configureFlutterEngine(engine: FlutterEngine): void {
@@ -95,6 +119,14 @@ export default class EntryAbility extends SharedEntry {
     this.qr.setMethodCallHandler(new ProfileQr(this.context));
     this.launcher = new MethodChannel(messenger, 'plugins.flutter.io/url_launcher');
     this.launcher.setMethodCallHandler(new PublicLinks(this.context));
+    this.colors = new MethodChannel(messenger, 'io.material.plugins/dynamic_color');
+    this.colors.setMethodCallHandler({
+      onMethodCall: (call: MethodCall, result: MethodResult): void => {
+        if (call.method === 'getAccentColor') result.success(this.accentColor());
+        else if (call.method === 'getCorePalette') result.success(null);
+        else result.notImplemented();
+      }
+    });
   }
 
   onForeground(): void {
@@ -111,6 +143,8 @@ export default class EntryAbility extends SharedEntry {
     this.qr = undefined;
     this.launcher?.setMethodCallHandler(null);
     this.launcher = undefined;
+    this.colors?.setMethodCallHandler(null);
+    this.colors = undefined;
     this.links.detach(this.engine);
     this.engine = undefined;
   }

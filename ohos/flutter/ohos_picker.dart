@@ -5,6 +5,18 @@ import 'package:image_picker/image_picker.dart' show XFile;
 const _channel = MethodChannel('org.flclash.harmony/documents');
 const _maxBytes = 32 * 1024 * 1024;
 
+String harmonyProfileExportName(String suggestion) {
+  final name = suggestion.replaceAll(
+    RegExp(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f\u2028\u2029]+'),
+    '_',
+  );
+  final reserved = RegExp(
+    r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])( *\.|$)',
+    caseSensitive: false,
+  );
+  return name.startsWith('.') || reserved.hasMatch(name) ? '_$name' : name;
+}
+
 bool _validName(String name) =>
     name.trim().isNotEmpty &&
     name != '.' &&

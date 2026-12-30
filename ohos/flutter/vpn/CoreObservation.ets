@@ -46,6 +46,7 @@ function allowed(method: string, params?: Object): boolean {
       return params === undefined || body === '{"credit":0}';
     case 'connection.watch':
     case 'proxy.watch':
+    case 'dns.watch':
       return body === '{"credit":0}';
     case 'traffic.watch':
       return body === '{"intervalMs":250,"onlyProxy":false,"credit":0,"maxBatchMs":0}' ||

@@ -34,16 +34,17 @@ test('only ordinary packages change the three upstream restore sources', () => {
   }
 });
 
-test('the picker supplies bytes without a path, after the original option dialog and mounted checks', () => {
+test('local restore guards the picker once before dispatching a path or bytes', () => {
   assert.match(source('ohos/flutter/ohos_picker.dart'), /Future<Uint8List> readAsBytes\(\) async => _bytes;/);
   assert.match(source('lib/common/picker.dart'), /Future<Uint8List> readBytes\(\) \{\s*return readAsBytes\(\);/);
   const original = source(backupView);
   const view = render(backupView, true);
   const local = section(view, '  Future<void> _restoreOnLocal()', '  void _handleChange');
-  assert.match(local, /await _pickRestoreOption\(\);\s*if \(option == null \|\| !mounted\) return;\s*final file = await picker\.pickerFile\(\);\s*if \(file == null \|\| !mounted\) return;/);
+  assert.match(local, /await _pickRestoreOption\(\);\s*if \(option == null \|\| !mounted\) return;\s*final file = await globalState\.safeRun\(picker\.pickerFile\);\s*if \(file == null \|\| !mounted\) return;/);
+  assert.equal(local.match(/picker\.pickerFile/g).length, 1);
   assert.match(local, /final path = file\.path;\s*if \(path == null\) \{\s*await _runRestore\(\(action\) => action\.restoreBytes\(option, file\.readBytes\)\);\s*return;\s*\}\s*await _restore\(option, \(_\) async => path\);/);
   assert.equal(section(view, '  void _handleChange'), section(original, '  void _handleChange'));
-  assert.doesNotMatch(local, /\bFile\(|writeAsBytes|\.uri|\.xFile|\.name/);
+  assert.doesNotMatch(local, /dialogs\.|\bFile\(|writeAsBytes|\.uri|\.xFile|\.name/);
 });
 
 test('local and WebDAV use one loading and success path; all exports and WebDAV callbacks stay upstream', () => {

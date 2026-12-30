@@ -18,12 +18,20 @@
 
 1. 在集成分支合入上游后按目标树的 gitlink 初始化两个子模块。不要把构建副本、CPF SDK 或依赖覆盖回写根项目。先在根目录跑原版 Flutter 检查，再按[独立构建说明](../flutter/README.md)跑两种 ABI。
 2. [构建投影](../flutter/project.mjs)按源片段及匹配次数失败即停。锚点不符时先读上游的新调用链，删除已不需要的适配，只改平台差异。`pubspec.lock` 仅允许已登记的 Material、Cupertino 差异，以及普通包将既有 `url_launcher_platform_interface` 改列为直接依赖和加入固定版本、来源及 SHA-256 的 zxing2。升级 CPF 时核查这些差异是否仍需要、OHOS 原生资产目标和 AOT。若上游已提供 OHOS 扫码，先验证无 ScanKit 电脑能否导入图片，再移除离线依赖。
-3. `checkFrontend` 比较五个界面目录及三份响应式源文件。普通包 257 份中 250 份逐字节一致；只允许内存卡、流式及网格编辑器的同进程判断、记录列表的输入事件、添加配置菜单的二维码分流条件、本地备份恢复入口和日志导出。实验包不改后三项。同步时逐项复核[输入快捷键](../flutter/input-projection.mjs)、[选区](../flutter/selection-projection.mjs)和[内存恢复](../flutter/backup-projection.mjs)的精确锚点；若上游已支持该场景，移除对应差异后重新验证。三个内存判断共用投影的 `SupportPlatform.coreInProcess`，不能按桌面模式判断。切到扩展进程时一并移除这三处适配，复测分项显示和编辑入口，并检查资源宿主不再注册。运行 [Node 负例](../test/flutter-projection.test.mjs)和 [CPF 断点测试](../test/desktop_test.dart.in)，不通过放宽整个目录绕过差异。
+3. 每个 ABI、模式在对应投影上单独运行 [`verify`](../flutter/README.md#投影统计与差异清单)，记录 `mode`、`frontend.total`、`identical` 和完整 `adapted`，逐路径与上次同模式结果比较。当前普通包 x64 为 **249/257**，八个例外见链接中的清单。日志导出、无路径备份恢复、常规启动设置和二维码分流只改普通包。此统计只覆盖五个界面目录和三份源文件，不是完成率。不要固定总数、用数量相等代替路径核对，或从普通包推算持核包例外数。命令失败不能沿用旧报告。
 
-[注入文件清单](../flutter/projection-sources.mjs)由同步预检、投影和打包复核共用。上游开始提供同名文件时，即使内容相同也必须先人工决定去掉哪个适配。预检检查基线和候选树，Prism 子模块内部的占用由本地投影前检查拦截。五种模式逐项比对各自的新增源码，拒绝跨包混入。持核实验还应对照上游 CoreManager 的连接计数、CommonAction 的采样和观察端的只读参数范围；不能直接挂载完整管理器。
-   用挂载的完整首页跨越侧栏和密度断点，确认电源按钮始终占据上游指定的正方形空间。复测窗口重建后旧引擎清理、旧查询返回、外部链接冷启动和热启动。CPF 主机不是 OHOS 运行时：当前普通包同进程内存卡总是显示趋势图。切到分进程时须复测英文分项图例；主机默认测试字体下 841 × 823 切至 1100 × 500 时曾在宽 158、高 92 的摘要区溢出 4 个逻辑像素，两种仪表盘平台参数均可复现。在测试副本加载 CPF SDK 自带的 Roboto 常规、中等和粗体后，英文分项模式的同一组 15 次缩放未复现。不能据此认定真实设备通过或同样溢出。
+   同步时逐项复核[输入快捷键](../flutter/input-projection.mjs)、[选区](../flutter/selection-projection.mjs)和[内存恢复](../flutter/backup-projection.mjs)的精确锚点。若上游已支持该场景，一并撤销适配和比对例外，更新对应测试后复验，不放宽整个目录。三个内存判断共用投影的 `SupportPlatform.coreInProcess`，不能按桌面模式判断。切到扩展进程时一并移除这三处适配，复测分项显示和编辑入口，并检查资源宿主不再注册。运行 [Node 负例](../test/flutter-projection.test.mjs)和 [CPF 断点测试](../test/desktop_test.dart.in)。
+
+   [启动设置](../flutter/README.md#普通包的启动与后台)须一起核对 `general.dart`、`setup.dart`、VPN 偏好和 `readSsid`。先跑 [Node 设置测试](../test/flutter-startup-settings.test.mjs)和[投影测试](../test/flutter-projection.test.mjs)，确认普通包忽略已存 `autoRun`、跳过定位权限刷新、网络事件固定传 `readSsid: () async => null`，且 VPN 偏好恢复和写入均为关。再用 [CPF 组件测试](../test/startup_settings_test.dart.in)复查已存 `autoRun` 两种值和 en/fr 窄窗：自动运行固定关、按需入口禁用并在语义上不可点击、页脚不溢出且不压到下一组、点击不改偏好和排除列表，最小化仍可切换并保存。只有启动恢复和按 SSID 判断各自具备实际能力并验收后，才撤销对应限制；网络类型回调不等于读到了 SSID。
+
+   普通包动态色沿用上游通道。[ProfileLinkEntry](../flutter/ProfileLinkEntry.ets)只读取系统 `sys.color.brand`，`getCorePalette` 返回空，不合成调色板。`checkInputs` 固定通道字符串、`invokeMethod<int>('getAccentColor')` 和 `invokeMethod<List<dynamic>>('getCorePalette')`；`checkFrontend` 纳入 `plugins/dynamic_color/lib`。先跑[Node 颜色通道用例](../test/flutter-links.test.mjs)和[投影测试](../test/flutter-projection.test.mjs)，设备上的系统品牌色、明暗对比度、自定义主题和恢复默认仍须人工验收。
+
+   普通包配置导出只改上游 `Profile.exportFileName` 的保存建议：`harmonyProfileExportName` 清理路径分隔符、控制字符、前导点和 Windows 保留名，原标签、配置字节与 `saveFile` 调用不变。`checkFrontend` 把它归入 `documentSources`；先跑[Node 文档用例](../test/flutter-documents.test.mjs)，再用 CPF [导出用例](../test/profile_export_test.dart.in)核对非法字符、保留名、原标签和字节。真实系统选择器的取消、目标非空拒绝与最终保存位置仍须人工验收。
+
+   [注入文件清单](../flutter/projection-sources.mjs)由同步预检、投影和打包复核共用。上游开始提供同名文件时，即使内容相同也必须先人工决定去掉哪个适配。预检检查基线和候选树，Prism 子模块内部的占用由本地投影前检查拦截。五种模式逐项比对各自的新增源码，拒绝跨包混入。持核实验还应对照上游 CoreManager 的连接与 DNS 计数、CommonAction 的采样、观察端的只读参数范围和统计卡依赖；不能直接挂载完整管理器。
+   窗口同步先跑 [Node 宿主用例](../test/flutter-host.test.mjs)、[输入用例](../test/flutter-input.test.mjs)和[投影测试](../test/flutter-projection.test.mjs)，再用根 Flutter 运行[窗口桥](../test/ohos_window_test.dart)、用 CPF 运行[关闭用例](../test/window_close_test.dart.in)，核对桌面/自由窗/API 15 门控、同窗、换窗与换引擎的迟到回调、重复关闭合并、最小化失败重试及返回键归属；主机和 CPF 替身不构成设备通过。用挂载的完整首页跨越侧栏和密度断点，确认电源按钮始终占据上游指定的正方形空间。复测窗口重建后旧引擎清理、旧查询返回、外部链接冷启动和热启动，并人工复核自由窗标题栏关闭、最小化与前台恢复。CPF 主机不是 OHOS 运行时：当前普通包同进程内存卡总是显示趋势图。切到分进程时须复测英文分项图例；主机默认测试字体下 841 × 823 切至 1100 × 500 时曾在宽 158、高 92 的摘要区溢出 4 个逻辑像素，两种仪表盘平台参数均可复现。在测试副本加载 CPF SDK 自带的 Roboto 常规、中等和粗体后，英文分项模式的同一组 15 次缩放未复现。不能据此认定真实设备通过或同样溢出。
    代理页须额外覆盖展开侧栏直接跳到最窄窗并恢复（含视口先到、导航晚一帧），检查首行列数、选中徽标和测速入口。若上游已让退场侧栏不再挤压内容，先移除 `app_manager.dart` 的窗口投影与 `HarmonySidebar`，再用相同缩放用例确认。
-   升级 Prism 时跑[同宽切换输入](../test/input_controls_test.dart.in)。`checkFrontend` 还对比 Prism 源码、着色器、依赖声明、应用与主题管理器以及三个窗口适配文件；不能在应用包和组件包中各建一份模式值。已挂载的滚动和文本选择控件要随自由多窗切换，不能依赖缩放或重建整个页面。若上游已能响应模式变化，撤掉 `HarmonyInputScope` 和对应的三处文件投影挂点后再测。
+   升级 Prism 时跑[同宽切换输入](../test/input_controls_test.dart.in)。`checkFrontend` 还对比动态色、Prism 源码、着色器、依赖声明、应用入口与应用/主题管理器以及三个窗口适配文件；不能在应用包和组件包中各建一份模式值。已挂载的滚动和文本选择控件要随自由多窗切换，不能依赖缩放或重建整个页面。若上游已能响应模式变化，撤掉 `HarmonyInputScope` 和对应的三处文件投影挂点后再测。
    [记录列表](../../lib/features/connection/record_feed.dart)的上游分支默认输入类型在挂载后不变。检查 `RecordFeedView` 在窗口模式变化时是否释放悬停和按压、保持滚动位置。若上游已支持动态切换，删除 `recordFeed` 投影及对应的比对例外，重跑相同测试。只要改了列表，就要一起核对连接、DNS、HTTP 三条路径，不改上游记录缓存、排序、跟随规则和选中逻辑。
 4. 用同一合成配置比较手机、平板和电脑：全屏 → 近方形 → 竖长窄窗，切页、切组后再放大。另验桌面和触控初始卡片、切换模式保留自定义顺序、系统自由多窗开关、选择保持、文件往返和服务接管。对照版本用相同的布局设置、可用逻辑宽度和输入设备。上游断点变化以新上游为准，不在鸿蒙侧复制一份布局算法。
 5. `CoreClient`、协议或 Concord 指针改变时，复核 [hello、状态和句柄约定](../flutter/ohos_tunnel.dart)，跑后端测试和[单核心实验包](../flutter/README.md#跨进程实验包)。核对取消、十次启停、回环代理及退出；再重建普通包，确认无实验入口或实验桥，只有四份预期 ELF。不能以模拟器替代真机系统 VPN 回归。
@@ -127,15 +135,34 @@ if ($LASTEXITCODE) { throw 'resolve integration conflicts separately' }
 
 `current` 只代表两个指定的上游 SHA 相同。`review` 表示要人工审阅，**不是允许合入**。`changed` 是禁用重命名检测的净路径差异，移动按旧/新路径分别计算；不会显示中间先改后撤的文件。`checks` 提醒检查核心、配置、生命周期、资源、UI、构建、测试，可重叠；对 `unmapped` 逐条决定去向。两者都不能代替逐提交审核和下文门禁。[隔离测试](../test/sync-check.test.mjs)用临时 Git 仓库验证正反例、UTF-8 路径及成功/失败后引用、索引和工作区不变。
 
-共享客户端按路径追加检查。同一次更新含多条路径时取并集；表中每一项都能[独立触发](../test/sync-check.test.mjs)。
+共享客户端按路径追加检查。同一次更新含多条路径时取并集。[分类测试](../test/sync-check.test.mjs)逐条断言下列路径的检查集合，另测近似文件名。除 `plugins/prism_ui/` 内部路径外，每条 `edits` 路径和持核专用的 `core_watch.dart` 至少须命中一类；`plugins/prism_ui` 本身按 gitlink 检查，不按子模块内部路径分类。新增路径规则时补单路径用例，新增投影锚点时补锚点测试，不能只检查混合变更的并集。
 
 | 上游改动 | `checks` | 鸿蒙复测 |
 | --- | --- | --- |
 | `lib/pages/editor.dart` 和 `editor_*.dart` | `profiles`、`ui` | 打开、查找、校验、保存和放弃更改 |
 | `plugins/code_forge/`、native 的 `editor` Dart 接口、Rust API 和 `src/editor/` | `profiles`、`ui`、`build` | [编辑器](../flutter/README.md#配置编辑器)的触控与桌面切换、折叠、撤销、双 ABI 构建 |
 | `lib/common/system_fonts.dart` | `ui` | 加载成功和失败时的原版主题页 |
+| `lib/common/link.dart`、`lib/common/protocol.dart` | `profiles`、`lifecycle` | 外部配置链接的协议、冷启动暂存、热启动和确认导入 |
+| native 的 `link` Dart 接口、Rust API 和 `src/window/link.rs` | `profiles`、`lifecycle`、`build` | 外部配置链接通道与双 ABI 构建 |
+| `lib/common/app_update.dart` | `lifecycle`、`ui` | 版本检查时机、开关、确认及外部链接回退 |
+| `lib/views/config/general.dart` | `lifecycle`、`ui` | 普通包启动限制与偏好保留，其他投影不改此页 |
+| `lib/common/preferences.dart`、`lib/common/preferences_store.dart` | `profiles`、`lifecycle` | 已存设置、排除 SSID 与重启恢复 |
+| `lib/models/common.dart`、`lib/models/config.dart`、`lib/providers/app.dart`、`lib/providers/action.dart`、`lib/providers/config.dart`、`lib/providers/actions/{setup,store,system,system_exit,update}.dart` | `profiles`、`lifecycle`、`ui` | 普通包启动限制、最小化、更新入口及偏好读写 |
+| `lib/models/profile.dart`、`lib/views/profiles/profiles.dart`、`lib/common/picker.dart` | `profiles`、`ui` | 普通包导出建议名、二维码分流，原标签与字节不变 |
+| `plugins/dynamic_color/lib/` | `ui`、`build` | 普通包品牌色通道，不合成调色板；设备取色与对比度 |
+| `plugins/dynamic_color/pubspec.yaml` | `build` | 动态色插件依赖声明 |
+| `lib/common/app_localizations.dart`、`lib/common/l10n_labels.dart` | `resources`、`ui` | 本地化键、格式参数和实际显示 |
+| `l10n.yaml` | `resources`、`build` | ARB 输入与生成配置 |
+| `shaders/flag_globe.frag` | `resources` | 着色器资源及打包结果 |
+| `lib/manager/core_manager.dart` | `core`、`profiles`、`lifecycle` | 对照连接计数、代理组与订阅释放，不在持核观察端挂完整管理器 |
+| `lib/core/` 下观察输入（含 `core_watch.dart`） | `core`、`lifecycle` | 协议序列化、额度和取消，以及 `core_watch.dart` 的七个持核锚点 |
+| `lib/providers/core.dart`、`lib/providers/actions/{common,proxies}.dart` | `core`、`profiles`、`lifecycle`、`ui` | 连接计数、代理组、流量采样和订阅释放 |
 | `lib/manager/app_manager.dart`、`lib/manager/theme_manager.dart` | `lifecycle`、`ui` | 侧栏缩放、同宽切换桌面交互和主题，保留当前页面及输入 |
+| `lib/common/{app_ports,tray,window}.dart`、`lib/{application,bootstrap,main}.dart`、`lib/manager/{held_escape_guard,hotkey_manager,window_manager}.dart`、`lib/pages/home.dart` | `lifecycle`、`ui` | 关窗、最小化、自由多窗、旧回调和返回键归属 |
+| native 的 `window` Dart 接口、Rust API 和 `src/window/`（除 `link.rs`） | `lifecycle`、`ui`、`build` | 原生窗口信号与生命周期，双 ABI 构建 |
 | native 的 `fonts` Dart 接口、Rust API 和 `src/fonts/` | `ui`、`build` | [系统字体](../flutter/README.md#系统字体)预览、搜索、持久化和五个 NDK 导入 |
+
+[分类测试](../test/sync-check.test.mjs)还扫描当前上游源码，对 profile 导出、窗口信号、关窗/生命周期观察及五路 watch 站点（`watchConnections`、`watchDns`、`watchEngineStatus`、`watchProxies`、`watchTraffic`）核对固定路径清单；当前测试已纳入 `watchDns`，清单外出现新站点会失败。分类只给检查线索，不执行候选代码。
 
 浅克隆先按需补历史，必要时重新做完整集成克隆，直到两个祖先检查都通过。不能为了通过而跳过 merge-base 或用无共同历史方式合并。`merge-tree` 不切换工作树，但会写 Git 对象，只在集成克隆运行。候选等于 `$base` 时无需合并，可直接做历史回放测试。发现上游重写、标签所指变化、同名目录或无法解释的 gitlink，都转人工决策。
 
@@ -221,11 +248,18 @@ if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 
 5. **产物检查**：`cargo --locked` 编译 `concord-ohos`，核对 `libconcord_ohos.so` 的 SONAME 为 `libconcord.so`，原生诊断包再与 `libflclash_bridge.so` 配对。现检 10 个导出：`concord_open`、`concord_init_dart_api`、`concord_start`、`concord_set_platform_host`、`concord_open_callback`、`concord_send`、`concord_close`、`concord_adopt_fd`、`concord_listen`、`concord_listen_stop`。检查架构、依赖、强导入、入口、扩展非导出、权限、资源及包内文件哈希。两种架构均须核对[桥方法清单](../build-native.mjs)的 13 个实验方法（包括 `prepareAlternateProxy`、`checkServiceDelay`）只出现在实验包。[build-hap.ps1](../build-hap.ps1) 限普通包仅 `INTERNET`，实验包另有 `GET_NETWORK_INFO`；[共享客户端](../flutter/build.ps1)中普通包与 `-VpnOwnerCheck` 可同时声明 `INTERNET` 和 `GET_NETWORK_INFO`，其余投影只允许 `INTERNET`。普通包核对无扩展、Flutter 资源与四个 ELF（`libflutter.so`、`libconcord.so`、`libflclash_sqlite3.so`、`libnative.so`），非引擎库另对比打包前后 SHA-256。不要因模拟器允许安装就恢复 `READ_PASTEBOARD`；变更权限时须用匹配的调试 Profile 验证真机安装。每次变更配置应用、CPF 或编译工具链，再执行 `./ohos/flutter/build.ps1 -Abi arm64-v8a -Aot`，核对 Release HAR 中引擎的 SHA-256、Dart 快照符号及无 JIT 资产；引擎升级时先从固定版本 HAR 独立核实新哈希，不要直接信任成品。debug 去符号和未签名 AOT Developer 包都不等于正式发布。
 
-   串行构建 [独立持核实验包](../flutter/README.md#独立进程持有内核)（x86_64，`-OwnerLab`）。复核 [宿主投影](../test/owner/project.mjs)和延迟加载边界；上游升级后确认控制请求仍不加载 Concord、同一实例跨离线心跳继续收包、仅完成一次内核启动和逆序回收。同步检查两轮真实 CoreClient 握手和六项读取；[观察协议](../flutter/vpn/CoreObservation.ets)与核心请求序列化、订阅额度、取消和快照解码须一起复核。先跑[协议](../test/flutter-observation.test.mjs)、[生命周期](../test/flutter-owner-link.test.mjs)及 [CPF 契约](../test/owner/observation_test.dart.in)再验模拟器。双进程回环结果不能替代系统 VPN 验收。
+   串行构建 [独立持核实验包](../flutter/README.md#独立进程持有内核)（x86_64，`-OwnerLab`）。[持核投影](../flutter/owner-projection.mjs)固定 `core_watch.dart` 的七个模式补丁锚点，`core_client.dart` 另核初始额度、超时、pending 清理和取消；只有 `owner-lab`、`vpn-owner` 写这七处，其余模式保持上游，缺锚或重复锚直接失败。每轮持核投影固定注入 `observation_{test,fixture,channel,dashboard,widgets}.dart` 五个测试模板，`verify` 比对新增文件并拒绝 `lib/core/api` 多文件或少文件。复核[宿主投影](../test/owner/project.mjs)和延迟加载边界，确认控制请求仍不加载 Concord、同一实例跨离线心跳继续收包、仅完成一次内核启动和逆序回收。先跑[投影锚点](../test/flutter-owner-projection.test.mjs)、[协议](../test/flutter-observation.test.mjs)、[生命周期](../test/flutter-owner-link.test.mjs)及 [CPF 契约](../test/owner/observation_test.dart.in)，再按[当前检查项](../flutter/README.md#持核实验复核)重验模拟器。旧版三轮回环不覆盖以下变化；投影、主机和 CPF 模板通过也不能替代当前模拟器或真机检查及系统 VPN 验收。
+
+   - **观察协议**：对照 [CoreClient](../../lib/core/api/core_client.dart)、[RpcCoreApi](../../lib/core/api/rpc_core_api.dart) 和[持核侧白名单](../flutter/vpn/CoreObservation.ets)的序列化、帧上限、零初始额度、按 `sub` 补额度和按请求 `id` 取消。断开前后各验一次握手、常规配置和详细统计；`engine.state`、`connection.watch`、`traffic.watch`、`proxy.watch`、`dns.watch` 五路持续订阅，全部打开后核对 `watchCount/pendingCount` 为 `5/0`，释放后为 `0/0`，不放开写入或控制命令。`dns.watch` 只接受 `{"credit":0}` 首请，按 `sub` 补额度并按请求 `id` 取消。
+   - **第四路 `proxy.watch`**：联查 [ProxyWorker](../../lib/core/api/proxy_worker.dart)、[ProxyBook](../../lib/core/api/proxy_book.dart) 和[观察容器](../flutter/ohos_dashboard.dart)。复测首帧重置、顺序增量、远端选择、组成员增删、空 `order` 清空可见组、`resync` 新快照和旧订阅迟到，worker 失败只结束观察。不能退回 `.first` 或用本地选择覆盖远端。`ProxyCard` 徽标是组件用例，不代表实验入口有代理操作页。
+   - **第五路 `dns.watch`**：联查 [RpcCoreApi](../../lib/core/api/rpc_core_api.dart)、[DnsEntry](../../lib/core/api/dto.dart) 与[映射](../../lib/core/api/mapping.dart)，以及[持核白名单](../flutter/vpn/CoreObservation.ets)和[观察容器](../flutter/ohos_dashboard.dart)。`watchDns()` 只把实际条目交给查询历史，`dropped` 只计入查询数而不伪造条目；复测零额度首请、按 `sub` 补额度、按请求 `id` 取消和旧代迟到事件隔离。解绑时查询历史与计数一起清零，当前 [watch 站点扫描测试](../test/sync-check.test.mjs)已包含 `watchDns`。
+   - **流量卡片**：对照[上游卡片](../../lib/views/dashboard/widgets/traffic.dart)和 [x64 展示容器](../test/owner/main.dart.in)，核对 `onlyProxy: false`、250 ms 采样、每段至少六份样本、30 点速率窗口和核心累计值。复测移动单卡、桌面双卡及峰值，解绑后图表清空、数值归零，接回不混入旧代数据。
+   - **只读统计卡依赖**：对照 [ConnectionStatsCard](../../lib/views/dashboard/widgets/connection_stats.dart)、[ConnectionBook](../../lib/core/api/connection_book.dart)、[ConnectionsPolling](../../lib/views/dashboard/widgets/connections_table.dart)、[计数 provider](../../lib/providers/app.dart) 和 [x64 展示容器](../test/owner/main.dart.in)。连接数由卡片挂载即轮询、之后每 2 秒读取 `connectionBookProvider.count`（`pollsConnections` 为 false）；请求数来自 `requestCountProvider`，只加本次观察中新开的连接，`resync` 中已知 ID 不重复计数；DNS 数来自 `dnsQueryCountProvider`，按 `entries.length + dropped` 更新。`TrafficBeatMixin` 只借流量节拍合并重绘，不把速率或累计值当统计来源。x64 容器把源容器状态镜像到独立 `_display` 并复用同一 `ConnectionBook`，卡片外包 `ExcludeFocus`、`IgnorePointer`；复测缩放保持、点击不导航不写帧、解绑归零和接回换实例。
+   - **观察起止条件**：`HarmonyDashboard` 只在 `api.readySession` 存在且省略间隔或传入 250 ms 时创建，构造后立即打开五路零额度订阅；`snapshots` 只等引擎状态、连接重置快照和首次代理组构建，DNS 与流量不参与该就绪判定。任一订阅报错或结束、`readySession` 代次变化、接收处理抛错、连接或代理首帧不合约定、worker 失败，或显式 `stop()/dispose()` 时结束观察；`stop()` 幂等，取消全部订阅并清空引擎、连接、请求、DNS 与流量状态，不停止持核服务。`observeOwner` 要求五路持续存在并在释放后回到 `0/0`；代理重构暂停期间不得用第六份流量样本绕过未完成的重同步或发布。
 
    另外串行构建 [系统验收包](../flutter/README.md#arm64-系统隧道验收)（ARM64，`-VpnCheck`，`org.flclash.harmony.vpncheck`）。检查 [验收投影](../test/vpn/project.mjs)中手动电源、配置串行队列和控制器的上游锚点；不改上游页面或复用普通包标识。此投影通过非导出 VPN 扩展交付描述符，专用桥为 `libflclash_vpn.so`，不加载模拟器对端。升级 Concord 时比对 `config.validate`、`config.apply`、`config.general`、`rule.list`、`core.stats` 及平台回调签名，复验真实 TUN 交付、同一隧道上三条连接的独立保护与逐次统计、停止后不再发起下一条连接和路由回收，不能仅靠主机测试。
 
-   串行构建 [扩展持核验收包](../flutter/README.md#arm64-扩展持核验收)（ARM64，`-VpnOwnerCheck`）。它和 `-VpnCheck` 共用包名，不并装；前者由非导出扩展加载 `libflclash_bridge.so` 和 Concord，UI 只用 `libflclash_client.so` 交换控制帧、请求只读观察端点和读取清理回执。核对 `material_ui` 直接依赖变更只出现在该测试投影，普通版另核固定的二维码依赖，实验包内不得带入普通版资源宿主。分别验证控制端断开、进程退出、冷启动复查及主动停止；不得因授权成功、端点失联或扩展退出就判定可重新持核。
+   串行构建 [扩展持核验收包](../flutter/README.md#arm64-扩展持核验收)（ARM64，`-VpnOwnerCheck`）。它和 `-VpnCheck` 共用包名，不并装；前者由非导出扩展加载 `libflclash_bridge.so` 和 Concord，UI 只用 `libflclash_client.so` 交换控制帧、请求只读观察端点和读取清理回执。[手动入口](../test/owner/vpn.dart.in)共用五路只读观察检查，不接 x64 的流量卡片与统计卡展示回调。核对 `material_ui` 直接依赖变更只出现在该测试投影，普通版另核固定的二维码依赖，实验包内不得带入普通版资源宿主。分别验证控制端断开、进程退出、冷启动复查及主动停止；不得因授权成功、端点失联或扩展退出就判定可重新持核。
 6. **系统行为**：模拟器按[路线](roadmap.md)测试支持的项目，其余保留未测。真实授权、路由、物理网络、后台、帧率与功耗另经许可验证。`bash tool/check_changed.sh` 按实际范围运行；合入 `main` 前必须本地 `dart run tool/test.dart` 跑全套，记录未通过/未运行项。
 
 ## 4. 回退与长期节奏
@@ -247,6 +281,8 @@ if ($LASTEXITCODE) { throw 'x86_64 service lab build failed' }
 | 回退 | 最后可用构建、兼容数据版本、是否完成实际演练、阻塞问题和下一步 |
 
 ## 历史树合并演练
+
+下列检查类别和未分类数量按演练时的规则记录。分类规则更新后重放，以当次 `sync-check.mjs` 的 `checks` 和 `unmapped` 为准，不把历史数量当作断言。
 
 2026-12-28，Git 2.56.0.windows.1，`upstream/main` 仍是 `3bd22c49`，`pre` 仍是 `d488ab61`。用已推送的鸿蒙提交 [`6d99bbaf`](https://github.com/888866669999/FlClash-for-harmony/commit/6d99bbafef525db356b16ab2f02fd2a1451bc52f) 对当前基线预检，结果 `current`，两个指针一致，不合空更新。
 

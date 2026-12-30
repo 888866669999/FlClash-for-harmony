@@ -1,22 +1,38 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
-import 'package:fl_clash/core/api/core_api.dart';
+import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/api/connection_book.dart';
 import 'package:fl_clash/core/api/core_client.dart';
 import 'package:fl_clash/core/api/dto.dart';
 import 'package:fl_clash/core/api/rpc_core_api.dart';
 import 'package:fl_clash/core/ohos_dashboard.dart';
 import 'package:fl_clash/core/ohos_observation.dart';
-import 'package:fl_clash/enum/enum.dart' show CoreStatus;
+import 'package:fl_clash/enum/enum.dart' show CoreStatus, DashboardWidget;
+import 'package:fl_clash/l10n/l10n.dart';
+import 'package:fl_clash/manager/theme_manager.dart';
+import 'package:fl_clash/models/models.dart' show Traffic;
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/core.dart';
+import 'package:fl_clash/providers/state.dart' show currentProfileProvider;
+import 'package:fl_clash/views/dashboard/grid.dart';
+import 'package:fl_clash/views/dashboard/layout.dart';
+import 'package:fl_clash/views/dashboard/style.dart';
+import 'package:fl_clash/views/dashboard/widgets/connection_stats.dart';
+import 'package:fl_clash/views/dashboard/widgets/traffic.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:prism_ui/prism_ui.dart' show PrismApp, Surface;
 
 const _channel = MethodChannel('org.flclash.harmony/ownerLab');
 const _runningTimeout = Duration(seconds: 20);
+const _observationLimit = Duration(seconds: 6);
 const _checkTimeout = Duration(seconds: 9);
 const _pollDelay = Duration(milliseconds: 500);
+const _feedCount = 5;
 
 final class _OwnerStatus {
   const _OwnerStatus({
@@ -90,10 +106,12 @@ Future<void> _safeReport(String stage) async {
   } catch (_) {}
 }
 
-Future<int> _observe(
+Future<int> observeOwner(
   HarmonyObservationChannel channel,
   CoreClient client,
+  ValueChanged<ProviderContainer?> showDashboard,
 ) async {
+  final elapsed = Stopwatch()..start();
   await channel.attach();
   final hello = await client.ready();
   if (hello.os != 'ohos' ||
@@ -119,18 +137,32 @@ Future<int> _observe(
     previous = current;
     if (series.length >= 6 && !sampled.isCompleted) sampled.complete();
   });
+  Future<void> waitForFeeds() async {
+    while (client.watchCount == _feedCount) {
+      final progress = client.ownerWatchProgress;
+      if (progress == null) return;
+      final remaining = _observationLimit - elapsed.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('Owner watches');
+      await progress.timeout(remaining);
+    }
+    throw StateError('Missing owner watch');
+  }
+
   final int packets;
   try {
-    final (config, stats, proxies, ready, _) = await (
+    final (config, stats, ready) = await (
       api.general(),
       api.stats(view: StatsView.detail),
-      api.watchProxies().first,
       dashboard.snapshots,
-      Future.any([sampled.future, dashboard.ended]),
     ).wait;
+    if (!ready) throw StateError('Missing owner snapshots');
+    await waitForFeeds();
+    showDashboard(scope);
+    await Future.any([sampled.future, dashboard.ended]);
+    await waitForFeeds();
     final received = stats.tun?.rxPackets;
-    if (!ready ||
-        dashboard.engine != hello.engine ||
+    final groups = scope.read(groupsProvider);
+    if (dashboard.engine != hello.engine ||
         !dashboard.hasSnapshot ||
         scope.read(coreStatusProvider) != CoreStatus.connected ||
         scope.read(serviceFaultsProvider).isNotEmpty ||
@@ -144,18 +176,25 @@ Future<int> _observe(
         config.general.mixedPort != 0 ||
         received == null ||
         received < 1 ||
-        proxies is! ProxiesReset ||
-        proxies.groups.groups.any((group) => group.name.isEmpty) ||
-        proxies.groups.nodes.any((node) => node.name.isEmpty) ||
+        groups.isEmpty ||
+        groups.first.name != 'GLOBAL' ||
+        groups.any(
+          (group) =>
+              group.name.isEmpty || group.all.any((node) => node.name.isEmpty),
+        ) ||
         client.readyGeneration != channel.generation ||
-        client.watchCount != 3 ||
+        client.watchCount != _feedCount ||
         client.pendingCount != 0) {
       throw StateError('Invalid owner snapshot');
     }
     packets = received;
   } finally {
-    listener.close();
-    await dashboard.dispose();
+    try {
+      showDashboard(null);
+    } finally {
+      listener.close();
+      await dashboard.dispose();
+    }
   }
   if (client.watchCount != 0 || client.pendingCount != 0) {
     throw StateError('Owner feeds still active');
@@ -166,10 +205,30 @@ Future<int> _observe(
 Future<bool> runOwnerCheck({
   bool recover = false,
   bool exitClient = false,
+  ValueChanged<ProviderContainer?>? onDashboard,
 }) async {
   final channel = HarmonyObservationChannel(_channel);
   final client = CoreClient(channel);
-  const observationLimit = Duration(seconds: 6);
+  Future<int> observe() async {
+    // A timeout does not cancel a pending handshake or its eventual finally.
+    var closed = false;
+    void show(ProviderContainer? scope) {
+      if (closed) return;
+      closed = scope == null;
+      onDashboard?.call(scope);
+    }
+
+    try {
+      return await observeOwner(
+        channel,
+        client,
+        show,
+      ).timeout(_observationLimit);
+    } finally {
+      show(null);
+    }
+  }
+
   var stage = recover ? 'recover' : 'start';
   try {
     var state = recover ? await _status('recover') : await _status('start');
@@ -207,7 +266,7 @@ Future<bool> runOwnerCheck({
     await _report('running.ok');
 
     stage = 'observe';
-    final before = await _observe(channel, client).timeout(observationLimit);
+    final before = await observe();
     await _report('observe.ok');
 
     stage = 'disconnect';
@@ -233,7 +292,7 @@ Future<bool> runOwnerCheck({
     await _report('attach.ok');
 
     stage = 'resume';
-    final after = await _observe(channel, client).timeout(observationLimit);
+    final after = await observe();
     if (after <= before) throw StateError('Owner counters did not advance');
     await _report('resume.ok');
 
@@ -301,13 +360,195 @@ Future<bool> runOwnerCheck({
   }
 }
 
+class OwnerTrafficApp extends StatefulWidget {
+  const OwnerTrafficApp({super.key, required this.onReady});
+
+  final void Function(ValueChanged<ProviderContainer?> showDashboard) onReady;
+
+  @override
+  State<OwnerTrafficApp> createState() => _OwnerTrafficAppState();
+}
+
+class _OwnerTrafficAppState extends State<OwnerTrafficApp> {
+  // The widget tree can outlive both observations without rendering a frame.
+  final _display = ProviderContainer(
+    overrides: [
+      currentProfileProvider.overrideWithValue(null),
+      coreHandlerProvider.overrideWith(
+        (_) => throw StateError('No local Core in the traffic display'),
+      ),
+    ],
+  );
+  final _subscriptions = <ProviderSubscription<Object?>>[];
+  ConnectionBook? _book;
+  Key? _session;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onReady(_showDashboard);
+  }
+
+  void _detach() {
+    for (final subscription in _subscriptions) {
+      subscription.close();
+    }
+    _subscriptions.clear();
+  }
+
+  void _showDashboard(ProviderContainer? source) {
+    if (!mounted) return;
+    _detach();
+    final series = _display.read(trafficsProvider.notifier);
+    final total = _display.read(totalTrafficProvider.notifier);
+    final requests = _display.read(requestCountProvider.notifier);
+    final dns = _display.read(dnsQueryCountProvider.notifier);
+    final status = _display.read(coreStatusProvider.notifier);
+    if (source == null ||
+        source.read(coreStatusProvider) != CoreStatus.connected) {
+      status.value = CoreStatus.disconnected;
+      requests.value = 0;
+      dns.value = 0;
+      series.clear();
+      total.value = const Traffic();
+      if (_book != null) setState(() => _book = null);
+      return;
+    }
+    status.value = CoreStatus.connected;
+    _subscriptions.addAll([
+      source.listen<CoreStatus>(coreStatusProvider, (_, value) {
+        if (value != CoreStatus.connected) _showDashboard(null);
+      }),
+      source.listen<Traffic>(
+        totalTrafficProvider,
+        (_, value) => total.value = value,
+        fireImmediately: true,
+      ),
+      source.listen<FixedList<Traffic>>(
+        trafficsProvider,
+        (_, value) => series.value = value,
+        fireImmediately: true,
+      ),
+      source.listen<int>(
+        requestCountProvider,
+        (_, value) => requests.value = value,
+        fireImmediately: true,
+      ),
+      source.listen<int>(
+        dnsQueryCountProvider,
+        (_, value) => dns.value = value,
+        fireImmediately: true,
+      ),
+    ]);
+    setState(() {
+      _book = source.read(connectionBookProvider);
+      _session = UniqueKey();
+    });
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    _display.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return UncontrolledProviderScope(
+      container: _display,
+      child: Consumer(
+        builder: (context, ref, _) => PrismApp(
+          debugShowCheckedModeBanner: false,
+          theme: watchAppTheme(ref, Brightness.light),
+          darkTheme: watchAppTheme(ref, Brightness.dark),
+          minTextScale: minTextScale,
+          maxTextScale: maxTextScale,
+          localizationsDelegates: const [
+            appLocalizationsDelegate,
+            AppUiLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, _) => AppViewScope(
+            size: MediaQuery.sizeOf(context),
+            child: Surface(
+              color: DashboardColors.of(context).page,
+              child: SafeArea(child: _TrafficCards(key: _session, book: _book)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TrafficCards extends StatelessWidget {
+  const _TrafficCards({super.key, required this.book});
+
+  final ConnectionBook? book;
+
+  static const _maxColumnWidth = 440.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = math.max(1.0, MediaQuery.textScalerOf(context).scale(1));
+    final mode = getViewMode(MediaQuery.sizeOf(context).width);
+    final gap = cardSpacingOf(context, mode);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final density = DashboardDensity.of(constraints.biggest / scale);
+        final heights = DashboardRowHeights(density, scale);
+        final side = density.isDesktop
+            ? math.max(
+                16.0,
+                (constraints.maxWidth - gap) / 2 - _maxColumnWidth * scale,
+              )
+            : dashboardMobileSideOf(constraints.maxWidth);
+        return DashboardDensityScope(
+          density: density,
+          scale: scale,
+          child: Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.symmetric(horizontal: side, vertical: 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                spacing: gap,
+                children: [
+                  if (density.isDesktop)
+                    SizedBox(
+                      height: heights.top,
+                      child: DashboardWidget.networkSpeed.gridCard(gap: gap),
+                    )
+                  else
+                    const NetworkSpeedCard(),
+                  if (book case final current?)
+                    SizedBox(
+                      height: heights.summary,
+                      child: ProviderScope(
+                        overrides: [
+                          connectionBookProvider.overrideWithValue(current),
+                        ],
+                        child: const ExcludeFocus(
+                          child: IgnorePointer(child: ConnectionStatsCard()),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(
-    const Directionality(
-      textDirection: TextDirection.ltr,
-      child: Center(child: Text('OwnerLab')),
+    OwnerTrafficApp(
+      onReady: (show) => unawaited(runOwnerCheck(onDashboard: show)),
     ),
   );
-  unawaited(runOwnerCheck());
 }

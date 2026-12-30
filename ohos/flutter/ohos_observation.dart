@@ -16,6 +16,7 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
   bool _closed = false;
   int? _active;
   int _pending = 0;
+  Future<bool>? _hostDisconnect;
 
   HarmonyObservationChannel(this._host);
 
@@ -35,6 +36,13 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
     final revision = ++_revision;
     _opening = true;
     try {
+      final disconnect = _hostDisconnect;
+      if (disconnect != null) {
+        if (!await disconnect || _revision != revision) {
+          throw StateError('Observation cannot reopen');
+        }
+        _hostDisconnect = null;
+      }
       final reply = await _host.invokeMethod<String>('observe');
       if (_revision != revision || reply != 'attached') {
         throw StateError('Observation not attached');
@@ -85,15 +93,29 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
   @override
   void send(List<int> frame) {
     final revision = _active;
-    if (revision == null ||
-        frame.isEmpty ||
-        frame.length > 1024 ||
-        _pending >= 32) {
+    if (revision == null || frame.isEmpty || frame.length > 1024) {
       throw StateError('Unable to queue observation');
     }
     final message = utf8.decode(frame);
+    if (_pending >= 32) {
+      // A dropped cancel or credit would leave the peer's watches alive.
+      _lost(revision, 'Observation write queue full');
+      _hostDisconnect = _disconnectHost();
+      throw StateError('Unable to queue observation');
+    }
     ++_pending;
     unawaited(_write(message, revision));
+  }
+
+  Future<bool> _disconnectHost() async {
+    try {
+      await _host
+          .invokeMethod<void>('disconnect')
+          .timeout(const Duration(seconds: 6));
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _write(String message, int revision) async {

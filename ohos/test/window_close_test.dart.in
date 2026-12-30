@@ -1,0 +1,122 @@
+import 'dart:async';
+
+import 'package:fl_clash/common/ohos_window.dart';
+import 'package:fl_clash/main.dart' show observeHarmonyClose;
+import 'package:fl_clash/models/config.dart';
+import 'package:fl_clash/providers/providers.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _CloseAction extends SystemAction {
+  final calls = <bool>[];
+  Completer<void>? gate;
+
+  @override
+  Future<void> handleClose([bool exit = true]) async {
+    calls.add(exit);
+    await gate?.future;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('org.flclash.harmony/platform');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late ProviderContainer container;
+  late _CloseAction action;
+
+  Future<Object?> send(String method, [Object? value]) async {
+    final reply = await messenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(MethodCall(method, value)),
+      null,
+    );
+    return channel.codec.decodeEnvelope(reply!);
+  }
+
+  Future<Object?> close() => send('windowCloseRequested', 1);
+
+  setUp(() async {
+    action = _CloseAction();
+    container = ProviderContainer(
+      overrides: [
+        systemActionProvider.overrideWith(() => action),
+        appSettingProvider.overrideWithBuild(
+          (_, _) => const AppSettingProps(minimizeOnExit: true),
+        ),
+      ],
+    );
+    container.listen(appSettingProvider, (_, _) {});
+    final methods = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      methods.add(call.method);
+      return call.method == 'desktopLayout' ? true : null;
+    });
+    await harmonyWindow.initialize();
+    expect(await close(), isFalse);
+    await observeHarmonyClose(container);
+    expect(methods, ['desktopLayout', 'observeWindowClose']);
+    expect(action.calls, isEmpty);
+  });
+
+  tearDown(() {
+    messenger.setMockMethodCallHandler(channel, null);
+    channel.setMethodCallHandler(null);
+    container.dispose();
+  });
+
+  test('the title bar follows live settings and calls handleClose()', () async {
+    expect(await close(), isTrue);
+    container.read(appSettingProvider.notifier).value =
+        const AppSettingProps(minimizeOnExit: false);
+    expect(await close(), isFalse);
+    expect(action.calls, [true, true]);
+  });
+
+  test('duplicate clicks share a decision until the action completes', () async {
+    final gate = action.gate = Completer<void>();
+    final first = close();
+    final second = close();
+    gate.complete();
+    expect(await first, isTrue);
+    expect(await second, isTrue);
+    expect(action.calls, [true]);
+  });
+
+  test('failed minimize keeps the window and allows a retry', () async {
+    final gate = action.gate = Completer<void>();
+    final pending = close();
+    gate.completeError(PlatformException(code: 'background'));
+    expect(await pending, isTrue);
+    action.gate = null;
+    expect(await close(), isTrue);
+    expect(action.calls, [true, true]);
+  });
+
+  test('unrelated errors and explicit exits never trap the window', () async {
+    for (final minimize in [true, false]) {
+      container.read(appSettingProvider.notifier).value = AppSettingProps(
+        minimizeOnExit: minimize,
+      );
+      final gate = action.gate = Completer<void>();
+      final pending = close();
+      gate.completeError(
+        PlatformException(code: minimize ? 'detached' : 'background'),
+      );
+      expect(await pending, isFalse);
+    }
+    expect(action.calls, [true, true]);
+  });
+
+  test('touch mode and a fresh engine ignore a stale close callback', () async {
+    await send('desktopLayoutChanged', false);
+    expect(await close(), isFalse);
+    await send('desktopLayoutChanged', true);
+    expect(await close(), isTrue);
+    await harmonyWindow.initialize();
+    expect(await close(), isFalse);
+    expect(action.calls, [true]);
+  });
+}

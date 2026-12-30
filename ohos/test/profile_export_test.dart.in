@@ -1,0 +1,64 @@
+@TestOn('vm')
+library;
+
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:fl_clash/common/ohos_picker.dart';
+import 'package:fl_clash/common/picker.dart';
+import 'package:fl_clash/models/profile.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'helpers/app_paths.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('org.flclash.harmony/documents');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  test('profile export only normalizes the document suggestion', () async {
+    final root = await Directory.systemTemp.createTemp('profile-export-');
+    addTearDown(() => root.delete(recursive: true));
+    await useAppPaths(root);
+    final previous = FilePickerPlatform.instance;
+    addTearDown(() => FilePickerPlatform.instance = previous);
+    registerHarmonyPicker();
+    final calls = <MethodCall>[];
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const selected = 'document:///selected.yml';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return selected;
+    });
+
+    final bytes = Uint8List.fromList([0xef, 0xbb, 0xbf, 35, 10, 13]);
+    const cases = {
+      '工作/备用.YmL': '工作_备用.YmL',
+      'NUL': '_NUL.yaml',
+      'Home #2.yaml': 'Home #2.yaml',
+    };
+    for (final entry in cases.entries) {
+      final profile = Profile(
+        id: 47,
+        label: entry.key,
+        autoUpdateDuration: const Duration(hours: 1),
+      );
+      final file = await profile.file;
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(bytes);
+      final uri = await picker.saveFile(
+        profile.exportFileName,
+        file.readAsBytesSync(),
+      );
+      expect(uri, Uri.parse(selected));
+      expect(calls.last.method, 'save');
+      expect(calls.last.arguments, {'name': entry.value, 'bytes': bytes});
+      expect(profile.realLabel, entry.key);
+      expect(profile.fileName, '47.yaml');
+      expect(await file.readAsBytes(), bytes);
+    }
+    expect(calls, hasLength(cases.length));
+  });
+}

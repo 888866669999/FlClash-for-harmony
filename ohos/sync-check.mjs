@@ -2,22 +2,48 @@ import { execFileSync } from 'node:child_process';
 import { projectionPaths } from './flutter/projection-sources.mjs';
 
 const links = ['concord', 'plugins/prism_ui'];
+const profileLinks = /^lib\/common\/(link|protocol)\.dart$/;
+const preferences = /^lib\/common\/preferences(_store)?\.dart$/;
+const nativeLinks = /^plugins\/native\/(lib\/(src\/rust\/api\/)?link\.dart|rust\/src\/(api|window)\/link\.rs)$/;
+const windowInputs = /^lib\/(common\/(app_ports|tray|window)|models\/(common|config))\.dart$/;
+const nativeWindow = /^plugins\/native\/(lib\/(src\/rust\/api\/)?window\.dart|rust\/src\/(api\/window|window\/(mod|linux|unsupported|(macos|windows)\/mod))\.rs)$/;
+const appUpdate = /^lib\/common\/app_update\.dart$/;
+const labels = /^lib\/common\/(app_localizations|l10n_labels)\.dart$/;
 const editorPlugin = /^plugins\/(code_forge\/|native\/(lib\/(src\/rust\/api\/)?editor\.dart$|rust\/src\/(editor\/|api\/editor\.rs$)))/;
 const rules = [
   ['core', /^(concord$|lib\/(core\/|manager\/core_manager\.dart$|models\/(generated\/)?core[.]))/],
+  ['core', /^lib\/providers\/(core|actions\/(common|proxies))\.dart$/],
   ['profiles', /^(concord$|lib\/(database\/|models\/|providers\/|views\/profiles\/|features\/(editor|form)\/))/],
-  ['profiles', /^lib\/(common\/(cidr|javascript|recipe|path|preferences(_store)?|proxy(_index)?|yaml(_writer)?)|manager\/core_manager|enum\/enum|state)\.dart$/],
+  ['profiles', /^lib\/(common\/(cidr|common|javascript|recipe|path|picker|proxy(_index)?|yaml(_writer)?)|manager\/core_manager|enum\/enum|state)\.dart$/],
   ['profiles', /^lib\/pages\/editor(_\w+)?\.dart$/],
+  ['profiles', preferences],
+  ['profiles', profileLinks],
+  ['profiles', nativeLinks],
   ['profiles', editorPlugin],
   ['lifecycle', /^(concord$|android\/|lib\/(core\/|manager\/|providers\/|(application|bootstrap|main|state)\.dart$))/],
-  ['lifecycle', /^lib\/common\/(mitm_network|network|system(_dns)?|task(_mesh|_pool)?)\.dart$/],
+  ['lifecycle', /^lib\/common\/(boot_guard|mitm_network|network|system(_dns)?|task(_mesh|_pool)?)\.dart$/],
+  ['lifecycle', preferences],
+  ['lifecycle', profileLinks],
+  ['lifecycle', nativeLinks],
+  ['lifecycle', windowInputs],
+  ['lifecycle', nativeWindow],
+  ['lifecycle', appUpdate],
+  ['lifecycle', /^lib\/(pages\/(home|scan)|plugins\/app|views\/config\/general)\.dart$/],
+  ['lifecycle', /^lib\/(features\/connection\/tracker_clock|views\/dashboard\/widgets\/memory_trend|widgets\/active_polling)\.dart$/],
   ['resources', /^(pubspec\.yaml$|arb\/|assets\/|lib\/(common\/constant\.dart$|l10n\/))/],
+  ['resources', /^(l10n\.yaml|shaders\/flag_globe\.frag)$/],
+  ['resources', labels],
   ['ui', /^(plugins\/prism_ui$|lib\/(views|widgets|providers|features|pages|ui)\/)/],
-  ['ui', /^lib\/(common\/(dialog|keyboard|layout|picker|system_fonts|tray|window)|enum\/enum|state)\.dart$/],
-  ['ui', /^lib\/manager\/(app|theme)_manager\.dart$/],
+  ['ui', /^lib\/(common\/(dialog|keyboard|layout|num|picker|system_fonts)|enum\/enum|models\/profile|state)\.dart$/],
+  ['ui', /^lib\/(application|bootstrap|main|manager\/((app|hotkey|theme|window)_manager|held_escape_guard))\.dart$/],
+  ['ui', /^plugins\/dynamic_color\/lib\//],
+  ['ui', windowInputs],
+  ['ui', nativeWindow],
+  ['ui', appUpdate],
+  ['ui', labels],
   ['ui', editorPlugin],
   ['ui', /^plugins\/native\/(lib\/src\/rust\/api\/fonts\.dart$|rust\/src\/(fonts\/|api\/fonts\.rs$))/],
-  ['build', /^(concord$|plugins\/|pubspec\.(yaml|lock)$|\.github\/|tool\/|setup\.dart$|\.fvmrc$)/],
+  ['build', /^(concord$|plugins\/|pubspec\.(yaml|lock)$|l10n\.yaml$|\.github\/|tool\/|setup\.dart$|\.fvmrc$)/],
   ['tests', /^test\//],
 ];
 

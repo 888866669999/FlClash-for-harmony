@@ -1,4 +1,5 @@
 import 'package:file_picker/file_picker.dart';
+import 'package:fl_clash/models/profile.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -60,6 +61,39 @@ void main() {
     expect(calls.single.arguments, {'name': name, 'bytes': bytes});
   });
 
+  test('only the suggested profile name changes on export', () async {
+    const cases = {
+      '本地/工作': '本地_工作.yaml',
+      r'订阅\备用.YmL': '订阅_备用.YmL',
+      'a:b*c?d"e<f>g|h.YAML': 'a_b_c_d_e_f_g_h.YAML',
+      'a\x00\n\t\x7fb': 'a_b.yaml',
+      '../目录/配置.yml': '_.._目录_配置.yml',
+      '***': '_.yaml',
+      'NUL': '_NUL.yaml',
+      'com1.yaml': '_com1.yaml',
+      'COM10 #1 👨‍👩‍👧‍👦 cafe\u0301.YML': 'COM10 #1 👨‍👩‍👧‍👦 cafe\u0301.YML',
+    };
+    const uri = 'file://docs/Documents/selected.yaml';
+    response = uri;
+    for (final entry in cases.entries) {
+      final profile = Profile(
+        id: 7,
+        label: entry.key,
+        autoUpdateDuration: const Duration(hours: 1),
+      );
+      final name = harmonyProfileExportName(profile.exportFileName);
+      expect(
+        await FilePicker.saveFile(fileName: name, bytes: bytes),
+        Uri.parse(uri),
+      );
+      expect(calls.last.method, 'save');
+      expect(calls.last.arguments, {'name': entry.value, 'bytes': bytes});
+      expect(profile.realLabel, entry.key);
+      expect(profile.fileName, '7.yaml');
+    }
+    expect(calls, hasLength(cases.length));
+  });
+
   test('cancel does not create a document or retry', () async {
     expect(await FilePicker.pickFile(), isNull);
     expect(
@@ -81,7 +115,20 @@ void main() {
   );
 
   test('rejects malformed names in both directions', () async {
-    for (final name in ['', ' ', '.', '..', 'a/b', r'a\b', 'a\x00', 'a\n']) {
+    for (final name in [
+      '',
+      ' ',
+      '.',
+      '..',
+      'a/b',
+      r'a\b',
+      'a\x00',
+      'a\n',
+      'a/b.yaml',
+      r'a\b.YmL',
+      'a\x00b.yaml',
+      '../backup.zip',
+    ]) {
       response = {'name': name, 'bytes': bytes};
       await expectLater(FilePicker.pickFile(), throwsFormatException);
       await expectLater(

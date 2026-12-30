@@ -4,7 +4,7 @@
 
 **已经选定共享客户端路线。** 不再把上游页面翻译成 ArkUI。Stage 宿主加载上游 `lib/main.dart`，经 `bootstrap`、`Application` 进入原版界面，复用状态、路由、布局和 `prism_ui`。鸿蒙侧只补平台入口和不兼容的能力，原生诊断包不参与渲染。
 
-- [投影脚本](../flutter/project.mjs)仅改临时构建目录。同步时比对五个 UI 目录和三份导航/布局文件。当前普通包 257 个文件中 250 个逐字节一致，仅改内存卡、流式和网格编辑器的同进程条件、共享记录列表的输入事件、添加配置菜单的二维码分流条件、备份恢复的输入来源及日志导出，不改布局。它们不是 257 个已验收功能。
+- [投影脚本](../flutter/project.mjs)仅改临时构建目录。当前普通包 x64 的 `verify` 报告 **249/257** 份界面源文件逐字节一致。[八个差异路径](../flutter/README.md#投影统计与差异清单)涉及三处同进程内存判断、记录列表输入、日志导出、备份恢复、启动设置和二维码分流。按 ABI 和模式读取各自的 `frontend.adapted`，不能据此推算持核包差异或功能完成率。
 - [窗口桥](../flutter/EntryAbility.ets)把 `TYPE_2IN1` 和系统自由多窗状态交给 Prism 选择输入交互，不用屏幕尺寸猜设备。桌面窄窗也按上游使用底栏。普通浮窗不等于进入系统自由多窗。
 - 路径、包信息、单文件选择与保存接入 Stage。偏好用上游 `AtomicFilePreferencesStore`。SQLite 由鸿蒙 NDK 编译。Material 暂用 CPF SDK 导出，需继续做渲染和输入对照。
 - [本地后端](../flutter/ohos_backend.dart)在独立开发包内使用上游 FFI。另一个[跨进程实验包](../flutter/README.md#跨进程实验包)验证同一核心与隔离对端的本机收发。两包都没有 VPN 扩展，原生诊断包的真机结果不计作共享客户端联网验收。
@@ -32,6 +32,10 @@
 Windows 上的 2in1 Emulator 26.0.1.200（API 26）最小化后恢复，曾出现可点击但全黑的内容区或局部黑块；另有三次宿主 `Emulator.exe` 异常退出，Windows 事件 1000 记录 `0xc0000374`，模拟器日志有 `makecurrent` 失败和 `busy_contexts`。这些是定位线索，不足以把责任归到 Flutter、显卡或模拟器某一方。
 
 启动时传入 `enable-software-rendering` 仍观察到 `OhosSurfaceGLSkia`。固定版本的 [ohos_main.cpp](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/6a06546f5753d1f8f8e30b7d59e3a8a376b5e0a9/engine/src/flutter/shell/platform/ohos/ohos_main.cpp#L150-L161) 先选软件渲染，再由另一个分支写回 Vulkan 或 GLES，不能把这次试验算作软件渲染通过。仅在临时构建副本换 `XComponentType.TEXTURE`，前三次恢复正常，第四次宿主仍退出；保留默认 `FlutterPage`，不在恢复时强制缩放。下一轮应在真机和新版模拟器分别核对首帧、稳定帧和点击反馈，不用单次前后台正常替代连续恢复验收。
+
+普通开发包在同一类电脑模拟器上打开「退出时最小化」后，点击标题栏关闭，约 446 ms 后回到原进程、窗口和设置页面。关闭该偏好后把窗口从 2091 × 1394 调整为 1833 × 1226 物理像素并移动，点击关闭后观察到 `onBackground → onWindowStageDestroy → onDestroy`，原进程退出。冷启动后新进程恢复了调整后的位置、尺寸和偏好；复测结束已复原开关和窗口。
+
+短后台不代表长后台通过。另一轮后台约 561 ms 能恢复，约 2.71 秒后恢复则在回收 GPU 资源后出现超过 40 秒的黑屏和 20 条着色器错误。API 26 MatePad 的较早普通开发包在后台约 4.38 秒和 21 秒后均恢复原进程、窗口和画面，未见同类错误。该平板版本尚无上述关窗和导出改动。
 
 ## 2. 当前工程的迁移面积
 
@@ -81,6 +85,9 @@ Windows 上的 2in1 Emulator 26.0.1.200（API 26）最小化后恢复，曾出�
 | --- | --- | --- |
 | 平台识别 | [main.dart](../../lib/main.dart)、[system.dart](../../lib/common/system.dart)、[enum.dart](../../lib/enum/enum.dart)、[OHOS TargetPlatform](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/packages/flutter/lib/src/foundation/platform.dart) | 仅在投影中补 `SupportPlatform.HarmonyOS` 和 Prism 的 `TargetPlatform.ohos` 分支，不把鸿蒙标成 Android 或 Windows。 |
 | 核心入口 | [CoreController](../../lib/core/controller.dart)、[CoreManager](../../lib/manager/core_manager.dart) | 投影为 OHOS 分派 `HarmonyBackend`，复用 `CoreClient` 与协议 1。系统隧道的所有权留在扩展，核心只运行一份。 |
+| [普通包启动与后台](../flutter/README.md#普通包的启动与后台) | [常规](../../lib/views/config/general.dart)、[启动恢复](../../lib/providers/actions/setup.dart)、[网络排除](../../lib/providers/state/system.dart) | 打开应用不启动代理，也不读取 SSID。「自动运行」固定关，「按需运行」不可进入，保留已存开关与排除列表；VPN 启用值另行强制关闭。桌面交互模式不能解锁桌面自启。 |
+| [窗口关闭](../flutter/EntryAbility.ets) | [系统动作](../../lib/providers/actions/system.dart)、[窗口桥](../flutter/ohos_window.dart) | 系统标题栏按实时偏好执行上游关闭或最小化。保存后按请求编号核验窗口，避免跨窗收起；系统记忆位置不等于应用后台保活。 |
+| [系统主题色](../flutter/README.md#系统主题色) | [启动](../../lib/bootstrap.dart)、[插件](../../plugins/dynamic_color/lib/dynamic_color.dart) | 原通道读取系统品牌色，失败时上游回退。保留自选颜色，不提供 Android 调色板或实时换色监听。 |
 | 状态与配置 | [state_sync](../../lib/core/state_sync.dart)、[recipe](../../lib/common/recipe.dart)、[proxies](../../lib/providers/actions/proxies.dart) | 复用原版输入、输出和状态同步。必要的跨进程操作限定用途、会话和代次，不向对端暴露任意 RPC。 |
 | 存储 | [路径](../../lib/common/path.dart)、[偏好](../../lib/common/preferences.dart)、[数据库](../../lib/database/profiles.dart) | 保留一个配置写入者，另一进程不另开同一数据库。迁移要覆盖旧样本、schema/version 和回退。 |
 | 视觉和交互 | [首页](../../lib/views/dashboard/dashboard.dart)、[prism_ui](../../plugins/prism_ui/)、[动效规范](../../.agents/architecture.md)、[玻璃](../../.agents/liquid-glass.md) | 先还原状态布局、字体、超椭圆、滚动、键盘、返回手势、分栏，再测 shader、模糊/截图、前后台和帧时；没有可靠渲染证据时采用明确的轻量样式，不默认为等价。 |
@@ -110,7 +117,11 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 
 [FlutterPage](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterPage.ets) / [FlutterEntry](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/embedding/ohos/FlutterEntry.ets) 是宿主嵌入入口；[MethodChannel](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/plugin/common/MethodChannel.ets) 和 [EventChannel](https://gitcode.com/CPF-Flutter/flutter_flutter/blob/9b4e3db89ed77afbfe625e074e78b70e4c6d928e/engine/src/flutter/shell/platform/ohos/flutter_embedding/flutter/src/main/ets/plugin/common/EventChannel.ets) 解决 Flutter 与宿主的通信，**不解决** UI 与 VPN 扩展不同进程的问题。
 
-**当前实验边界**：[只读观察通道](../flutter/ohos_observation.dart)复用上游 CoreClient、RpcCoreApi 和 DTO，不自行解析业务回复。独立持核端通过原有控制连接交付一对匿名套接字的一端；[持核侧](../flutter/vpn/CoreObservation.ets)限定请求方法和参数。API 26 电脑模拟器已完成断开前后两代观察、同一个引擎、跨断开心跳和停止回执。控制命令仍由 TunnelCoordinator 仲裁。它没有解决大快照分帧、全量配置写入、持核进程被系统回收或真机 VPN 生命周期问题。
+**当前实验边界**：[只读观察通道](../flutter/ohos_observation.dart)复用上游 `CoreClient`、`RpcCoreApi` 和 DTO。持核端通过原有控制连接交付匿名套接字；[持核侧](../flutter/vpn/CoreObservation.ets)限定方法和参数，控制命令仍由 `TunnelCoordinator` 仲裁。观察通道不负责切组、测速、应用配置或启停服务。
+
+- [观察容器](../flutter/ohos_dashboard.dart)按会话隔离引擎、连接、流量、代理组和 DNS，不挂完整 `CoreManager`。第四路 `proxy.watch` 持续接收快照和增量，交给上游 `ProxyWorker` 与 [ProxyBook](../../lib/core/api/proxy_book.dart) 构组。只反映远端选择，不合并本地配置选择。重同步重新取快照。第五路 `dns.watch` 没有初始快照，真实条目进入历史，计数另含核心报告的丢弃数。断开时清空本代状态，释放订阅不等于停止唯一核心。
+- [只读仪表盘卡片](../flutter/README.md#五路只读观察与仪表盘卡片)在五路订阅就绪后接入 x64 持核实验入口。原版流量卡区分速率和累计值，原版连接统计卡只读本代连接、请求和 DNS 数据。代理组选中徽标只在组件测试中挂载。ARM64 扩展持核包仍用独立手动界面；两者均未把普通版首页接到远端核心。
+- **本轮证据**：API 26 电脑模拟器在两段五路持续订阅之间断开约 5.92 秒，三次回包分别落在断开前、离线中和接回后；停止回执、子进程退出和界面存活均已核对。DNS 事件与丢弃计数、代理增量、重同步、卡片解绑和迟到响应另有 CPF 测试。大快照分帧、全量配置写入、持核进程回收和真机 VPN 生命周期仍未解决。
 
 切换普通版前先确认未授权和未连接时的本地配置操作不依赖运行中的 VPN。上游页面仍调用原来的 `CoreBackend` 和 `CoreClient`，在鸿蒙侧替换会话通道，不把扩展的控制快照冒充完整 RPC 响应。接回必须校验刚检查的实例、代次和序号，控制端不得重放启动。主动退出须等清理回执；系统强制回收时，先以受支持的系统能力确认旧 VPN 清理，不能仅凭进程消失清除未确认标记。满足以上条件后再移除普通版的本地 FFI 启动入口和同进程内存条件，禁止并行持有两份核心。
 
@@ -131,6 +142,7 @@ VpnExtensionAbility → TunnelCoordinator → N-API → Concord
 | [编辑器](../flutter/README.md#配置编辑器) | 两种 ABI 的 FRB 库；电脑模拟器的运行时配置搜索、本地编辑、折叠、校验失败、撤销重做和覆盖安装；主机六种窗口输入组合与分段 UTF-8 | MatePad 上的输入法组合、长按选区与自由多窗中途切换、大文件峰值内存 |
 | [系统字体](../flutter/README.md#系统字体) | 两种 ABI 的系统绘图依赖和字体管理器导入；电脑模拟器的字体预览、搜索、覆盖安装保留选择、切回默认 | MatePad 的实际字体清单、中文和混排回退、系统字体变化后重新加载 |
 | 服务 | 本地核心握手和配置处理；[跨进程实验](../flutter/README.md#跨进程实验包)验证描述符交付与取消；共享验收包已在真机完成单应用、单地址系统 TUN 收发与回收 | 复测首次授权与撤销、后台冻结和切网；在接入常驻服务之前验证进程死亡重连、路由回滚、DNS 与真实出站 |
+| 持核观察 | [独立回环](../flutter/README.md#持核实验复核)与 [ARM64 分阶段记录](../flutter/README.md#arm64-扩展持核验收)仅对各自版本有效 | 真机扩展持核复查五路订阅的建立与释放，另验进程回收与系统清理；不能以模拟器回环代替 |
 | 维护 | 实际依赖锁、界面差异和锚点负例；保留独立诊断包 | 目标上游版本双 ABI 重建、冷启动和稳态/峰值 RSS、120 Hz 帧预算、升级与回退 |
 
 每次更新按[同步手册](upstream-sync.md)重新验收；不要由页面可见推断后端能力，也不要把模拟器帧率当作设备性能。

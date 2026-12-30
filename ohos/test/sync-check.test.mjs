@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { coreWatch } from '../flutter/owner-projection.mjs';
+import { edits } from '../flutter/project.mjs';
 import { projectionPaths } from '../flutter/projection-sources.mjs';
 
 const CLI = fileURLToPath(new URL('../sync-check.mjs', import.meta.url));
@@ -49,24 +51,18 @@ function candidateCommit(repo, base, name, mutate) {
   return git(repo, ['commit-tree', tree, '-p', base, '-m', `fixture: ${name}`]);
 }
 
-function commitHead(repo, message) {
-  git(repo, ['commit', '--quiet', '--no-verify', '-m', message]);
-  return git(repo, ['rev-parse', 'HEAD']);
-}
-
-async function buildFixture(repo) {
+function buildFixture(repo) {
   git(repo, ['init', '--quiet', '--initial-branch=main', '--object-format=sha1', '--template=']);
-  await writeFile(join(repo, '.gitmodules'), GITMODULES, 'utf8');
-  git(repo, ['add', '--', '.gitmodules']);
+  setFile(repo, '.gitmodules', GITMODULES);
   setGitlink(repo, 'concord', PINS.concord.base);
   setGitlink(repo, PRISM, PINS.prism.base);
-  const base = commitHead(repo, 'fixture: base');
-  for (const path of ['concord', PRISM]) await mkdir(join(repo, ...path.split('/')), { recursive: true });
-  git(repo, ['switch', '--quiet', '-c', 'harmony/next']);
-  await mkdir(join(repo, 'ohos'));
-  await writeFile(join(repo, 'ohos', 'README.md'), 'maintenance\n', 'utf8');
-  git(repo, ['add', '--', 'ohos/README.md']);
-  const local = commitHead(repo, 'fixture: maintenance');
+  const base = git(repo, ['commit-tree', git(repo, ['write-tree']), '-m', 'fixture: base']);
+  git(repo, ['update-ref', 'HEAD', base]);
+  git(repo, ['checkout-index', '--all']);
+  const local = candidateCommit(repo, base, 'maintenance', env => {
+    setFile(repo, 'ohos/README.md', 'maintenance\n', env);
+  });
+  git(repo, ['switch', '--quiet', '-c', 'harmony/next', local]);
   const core = candidateCommit(repo, base, 'core', env => {
     setGitlink(repo, 'concord', PINS.concord.candidate, env);
   });
@@ -167,7 +163,7 @@ test.before(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'flclash-sync-check-'));
   try {
     GIT_ENV.GIT_CONFIG_GLOBAL = join(dir, '.git', 'empty-config');
-    fx = await buildFixture(dir);
+    fx = buildFixture(dir);
     repo = dir;
   } catch (error) {
     await rm(dir, { recursive: true, force: true });
@@ -224,9 +220,122 @@ test('shared Flutter code can change profile, lifecycle and UI behavior', () => 
   });
 });
 
+const observationInputs = [
+  'lib/core/api/core_client.dart', coreWatch, 'lib/core/api/rpc_core_api.dart',
+  'lib/core/api/proxy_worker.dart', 'lib/core/api/proxy_book.dart', 'lib/core/api/connection_book.dart',
+  'lib/core/api/core_api.dart', 'lib/core/api/frame_channel.dart', 'lib/core/api/errors.dart',
+  'lib/core/api/dto.dart', 'lib/core/api/event_dto.dart', 'lib/core/api/mapping.dart',
+];
+
+test('owner observation inputs match the upstream Core API file names', async () => {
+  assert.equal(coreWatch, 'lib/core/api/core_watch.dart');
+  const entries = await readdir(new URL('../../lib/core/api/', import.meta.url), { withFileTypes: true });
+  const files = new Set(entries.filter(entry => entry.isFile()).map(entry => 'lib/core/api/' + entry.name));
+  for (const path of observationInputs) assert.ok(files.has(path), 'Missing upstream input: ' + path);
+});
+
 const editorChecks = ['profiles', 'ui', 'build'];
 const fontChecks = ['ui', 'build'];
+const windowChecks = ['lifecycle', 'ui'];
+const nativeLinkChecks = ['profiles', 'lifecycle', 'build'];
+const settingsChecks = ['profiles', 'lifecycle', 'ui'];
+const watchChecks = ['core', ...settingsChecks];
+const exportInputs = ['lib/models/profile.dart', 'lib/views/profiles/profiles.dart', 'lib/common/picker.dart'];
+const closeInputs = [
+  ['lib/application.dart', windowChecks],
+  ['lib/bootstrap.dart', windowChecks],
+  ['lib/main.dart', windowChecks],
+  ['lib/common/app_ports.dart', windowChecks],
+  ['lib/common/boot_guard.dart', ['lifecycle']],
+  ['lib/common/system.dart', ['lifecycle']],
+  ['lib/common/tray.dart', windowChecks],
+  ['lib/common/window.dart', windowChecks],
+  ['lib/manager/held_escape_guard.dart', windowChecks],
+  ['lib/manager/hotkey_manager.dart', windowChecks],
+  ['lib/manager/window_manager.dart', windowChecks],
+  ['lib/models/common.dart', settingsChecks],
+  ['lib/models/config.dart', settingsChecks],
+  ['lib/pages/home.dart', windowChecks],
+  ['lib/plugins/app.dart', ['lifecycle']],
+  ['lib/providers/action.dart', settingsChecks],
+  ['lib/providers/actions/store.dart', settingsChecks],
+  ['lib/providers/actions/system.dart', settingsChecks],
+  ['lib/providers/actions/system_exit.dart', settingsChecks],
+  ['lib/providers/actions/update.dart', settingsChecks],
+  ['lib/providers/config.dart', settingsChecks],
+  ['lib/views/config/general.dart', windowChecks],
+];
+const lifecycleObservers = [
+  'lib/features/connection/tracker_clock.dart', 'lib/manager/app_manager.dart', 'lib/pages/scan.dart',
+  'lib/views/dashboard/widgets/memory_trend.dart', 'lib/widgets/active_polling.dart',
+];
+const nativeWindows = [
+  'plugins/native/lib/window.dart', 'plugins/native/lib/src/rust/api/window.dart',
+  'plugins/native/rust/src/api/window.rs', 'plugins/native/rust/src/window/mod.rs',
+  'plugins/native/rust/src/window/linux.rs', 'plugins/native/rust/src/window/macos/mod.rs',
+  'plugins/native/rust/src/window/windows/mod.rs', 'plugins/native/rust/src/window/unsupported.rs',
+];
+
+async function* upstreamSources(dir) {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  for (const entry of await readdir(join(root, dir), { withFileTypes: true })) {
+    const path = dir + '/' + entry.name;
+    if (entry.isDirectory() && !['generated', 'l10n'].includes(entry.name)) {
+      yield* upstreamSources(path);
+    } else if (entry.isFile() && /\.(dart|rs)$/.test(path) && !entry.name.startsWith('frb_generated.')) {
+      const source = await readFile(join(root, path), 'utf8');
+      yield [path, source.replace(/^\s*\/\/.*$/gm, '')];
+    }
+  }
+}
+
+test('upstream window signals retain single-path coverage across the native bridge', async () => {
+  const signals = [];
+  for (const dir of ['plugins/native/lib', 'plugins/native/rust/src']) {
+    for await (const [path, source] of upstreamSources(dir)) {
+      if (/\b(WindowSignal|set_prevent_close|window_close|onWindowClose|onWindowShouldTerminate)\b/.test(source)) {
+        signals.push(path);
+      }
+    }
+  }
+  assert.deepEqual(signals.sort(), [...nativeWindows].sort());
+});
+
+test('upstream profile export, close, lifecycle and owner observation sites retain single-path coverage', async () => {
+  const profileExport = [];
+  const close = [];
+  const observers = [];
+  const watch = {};
+  for await (const [path, source] of upstreamSources('lib')) {
+    if (/\b(exportFileName|FilePicker\.saveFile)\b/.test(source)) profileExport.push(path);
+    if (/\b(handleClose|handleExit|onWindowClose|onWindowShouldTerminate|CloseWindowIntent|minimizeOnExit)\b/.test(source) ||
+        /\bwindowSettingProvider\b|\bpart\s+['"]actions\/system\.dart['"]/.test(source) ||
+        /\b(WindowPort|SystemExitCoordinator|HiddenWindowFocusGuard|HeldEscapeGuard|setPreventClose)\b/.test(source) ||
+        /\b(forceExit|moveTaskToBack|markClosed|SystemNavigator\.pop)\b/.test(source)) {
+      close.push(path);
+    }
+    if (/\bdidChangeAppLifecycleState\b/.test(source)) observers.push(path);
+    const matches = source.match(/\b(watch(EngineStatus|Connections|Dns|Proxies|Traffic)|ConnectionBook|ProxyWorker)\b/g);
+    if (matches) watch[path] = [...new Set(matches)].sort();
+  }
+  assert.deepEqual(profileExport.sort(), [...exportInputs].sort());
+  assert.deepEqual(close.sort(), closeInputs.map(([path]) => path).sort());
+  assert.deepEqual(observers.sort(), [...lifecycleObservers].sort());
+  const methods = ['watchConnections', 'watchDns', 'watchEngineStatus', 'watchProxies', 'watchTraffic'];
+  assert.deepEqual(watch, {
+    'lib/core/api/connection_book.dart': ['ConnectionBook'],
+    'lib/core/api/core_api.dart': methods,
+    'lib/core/api/proxy_worker.dart': ['ProxyWorker'],
+    'lib/core/api/rpc_core_api.dart': methods,
+    'lib/manager/core_manager.dart': ['watchConnections', 'watchDns', 'watchEngineStatus'],
+    'lib/providers/core.dart': ['ConnectionBook', 'ProxyWorker'],
+    'lib/providers/actions/common.dart': ['watchTraffic'],
+    'lib/providers/actions/proxies.dart': ['watchProxies'],
+  });
+});
+
 for (const [index, [path, checks]] of [
+  ...exportInputs.map(path => [path, ['profiles', 'ui']]),
   ['lib/pages/editor.dart', ['profiles', 'ui']],
   ['lib/pages/editor_find_panel.dart', ['profiles', 'ui']],
   ['plugins/code_forge/lib/code_forge/code_area/renderer.dart', editorChecks],
@@ -235,14 +344,47 @@ for (const [index, [path, checks]] of [
   ['plugins/native/rust/src/api/editor.rs', editorChecks],
   ['plugins/native/rust/src/editor/folds.rs', editorChecks],
   ['lib/common/system_fonts.dart', ['ui']],
-  ['lib/manager/app_manager.dart', ['lifecycle', 'ui']],
+  ['lib/common/common.dart', ['profiles']],
+  ['lib/common/num.dart', ['ui']],
+  ['lib/common/link.dart', ['profiles', 'lifecycle']],
+  ['lib/common/protocol.dart', ['profiles', 'lifecycle']],
+  ['plugins/native/lib/link.dart', nativeLinkChecks],
+  ['plugins/native/lib/src/rust/api/link.dart', nativeLinkChecks],
+  ['plugins/native/rust/src/api/link.rs', nativeLinkChecks],
+  ['plugins/native/rust/src/window/link.rs', nativeLinkChecks],
+  ['lib/common/app_update.dart', ['lifecycle', 'ui']],
+  ['lib/common/app_localizations.dart', ['resources', 'ui']],
+  ['lib/common/l10n_labels.dart', ['resources', 'ui']],
+  ['lib/common/preferences.dart', ['profiles', 'lifecycle']],
+  ['lib/common/preferences_store.dart', ['profiles', 'lifecycle']],
+  ['lib/providers/app.dart', settingsChecks],
+  ...closeInputs,
+  ...lifecycleObservers.map(path => [path, windowChecks]),
+  ...nativeWindows.map(path => [path, ['lifecycle', 'ui', 'build']]),
+  ['l10n.yaml', ['resources', 'build']],
+  ['shaders/flag_globe.frag', ['resources']],
   ['lib/manager/theme_manager.dart', ['lifecycle', 'ui']],
+  ['plugins/dynamic_color/lib/dynamic_color.dart', ['ui', 'build']],
+  ['plugins/dynamic_color/lib/src/palette.dart', ['ui', 'build']],
+  ['plugins/dynamic_color/pubspec.yaml', ['build']],
   ['lib/manager/core_manager.dart', ['core', 'profiles', 'lifecycle']],
+  ['lib/providers/core.dart', watchChecks],
+  ['lib/providers/actions/common.dart', watchChecks],
+  ['lib/providers/actions/proxies.dart', watchChecks],
+  ...observationInputs.map(path => [path, ['core', 'lifecycle']]),
   ['plugins/native/lib/src/rust/api/fonts.dart', fontChecks],
   ['plugins/native/rust/src/api/fonts.rs', fontChecks],
   ['plugins/native/rust/src/fonts/mod.rs', fontChecks],
   ['plugins/native/rust/src/api/editorial.rs', ['build']],
   ['plugins/native/rust/src/fonts_backup/mod.rs', ['build']],
+  ['plugins/native/rust/src/api/windowing.rs', ['build']],
+  ['plugins/native/rust/src/window/link.rs.bak', ['build']],
+  ['lib/manager/window_manager_extra.dart', ['lifecycle']],
+  ['lib/models/config_extra.dart', ['profiles']],
+  ['lib/models/profile_extra.dart', ['profiles']],
+  ['lib/views/profiles_extra/profiles.dart', ['ui']],
+  ['lib/providers/actions/common_extra.dart', settingsChecks],
+  ['lib/widgets/active_polling_test.dart', ['ui']],
 ].entries()) {
   test(`a single upstream change selects the right checks: ${path}`, () => {
     const candidate = candidateCommit(repo, fx.base, `path-${index}`, env => {
@@ -254,6 +396,34 @@ for (const [index, [path, checks]] of [
     });
   });
 }
+
+test('ordinary, lab and owner watch projection anchors all have a review owner', () => {
+  const paths = [...Object.keys(edits), coreWatch].filter(path => !path.startsWith(PRISM + '/'));
+  const candidate = candidateCommit(repo, fx.base, 'anchors', env => {
+    for (const path of paths) setFile(repo, path, 'anchor\n', env);
+    setGitlink(repo, PRISM, PINS.prism.candidate, env);
+  });
+  const result = succeed(repo, [fx.base, candidate]);
+  assert.deepEqual(result.changed.sort(), [...paths, PRISM].sort());
+  assert.ok(result.changed.includes('lib/core/api/core_watch.dart'));
+  assert.deepEqual(result.unmapped, []);
+});
+
+test('projection neighbors retain only their existing directory checks', () => {
+  const unmapped = ['lib/common/link_receiver.dart', 'lib/common/protocols.dart', 'lib/common/app_update.dart.bak',
+    'lib/common/app_localizations_test.dart', 'lib/common/l10n_labels_old.dart', 'lib/other/link.dart',
+    'lib/common/window.dart.bak', 'lib/common/app_ports_old.dart', 'lib/plugins/app_test.dart',
+    'lib/common/picker.dart.bak', 'lib/common/preferences_extra.dart', 'lib/common/preferences_store_old.dart',
+    'l10n.yaml.old', 'shaders/flag_globe_test.frag'];
+  const changed = [...unmapped, 'lib/views/config/general_settings.dart'];
+  const candidate = candidateCommit(repo, fx.base, 'near-misses', env => {
+    for (const path of changed) setFile(repo, path, 'neighbor\n', env);
+  });
+  expectResult(succeed(repo, [fx.base, candidate]), {
+    base: fx.base, candidate, local: fx.local, status: 'review', changed,
+    checks: ['ui'], unmapped, pins: expectedPins(),
+  });
+});
 
 test('upstream cannot claim injected sources, including case variants and directory entries', () => {
   const before = snapshot(repo);

@@ -95,8 +95,9 @@ test('the original held Escape guard and dirty editor confirmation are still on 
 test('handleClose(false) sends background on OHOS and returns before desktop or mobile fallback', () => {
   const system = project('lib/providers/actions/system.dart');
   const close = section(system, 'Future<void> handleClose(', 'Future<void> updateVisible()');
-  assert.match(close, /minimizeOnExit \|\| !exit\) \{[^]*if \(system\.isOhos\) \{\s*await const MethodChannel\('org\.flclash\.harmony\/platform'\)\.invokeMethod<void>\('background'\);\s*return;\s*\}\s*await app\?\.moveTaskToBack\(\);/);
-  assert.equal(close.match(/'background'/g)?.length, 1);
+  assert.match(project('lib/providers/action.dart'), /import 'package:fl_clash\/common\/ohos_window.dart';/);
+  assert.match(close, /minimizeOnExit \|\| !exit\) \{\s*if \(system\.isDesktop \|\| system\.isOhos\) \{\s*await _savePreferencesSafely\(\);\s*\}\s*if \(system\.isOhos\) \{\s*await harmonyWindow.background\(\);\s*return;\s*\}\s*await app\?\.moveTaskToBack\(\);/);
+  assert.equal(close.match(/harmonyWindow\.background/g)?.length, 1);
 });
 
 const sdk = process.env.HARMONY_CLI_HOME || process.env.DEVECO_SDK_HOME;
@@ -105,35 +106,39 @@ test('one background request minimizes once and reports window failures without 
 }, async () => {
   const { compile } = await import('./ets.mjs');
   const load = compile(new URL('../flutter/EntryAbility.ets', import.meta.url));
-  for (const failure of [null, 'lookup', 'minimize']) {
+  for (const failure of [null, 'lookup', 'minimize', 'replaced']) {
     const calls = [];
-    const window = {
-      async getLastWindow() {
-        calls.push('lookup');
-        if (failure === 'lookup') throw new Error('missing window');
-        return {
-          async minimize() {
-            calls.push('minimize');
-            if (failure === 'minimize') throw new Error('minimize failed');
-          },
-        };
+    const window = { getLastWindow() { calls.push('child'); } };
+    const main = {
+      isInFreeWindowMode: () => true,
+      on() {},
+      async minimize() {
+        calls.push('minimize');
+        if (failure === 'minimize') throw new Error('minimize failed');
       },
     };
     const entry = {};
     load(entry, id => ({
       '@kit.ArkUI': { window },
       '@kit.BasicServicesKit': { deviceInfo: { deviceType: '2in1', DeviceTypes: { TYPE_2IN1: '2in1' } } },
-      '@ohos/flutter_ohos': { FlutterAbility: class {} },
+      '@ohos/flutter_ohos': { FlutterAbility: class { onWindowStageCreate() {} } },
     })[id]);
     const app = new entry.default();
     app.context = { terminateSelf: async () => calls.push('exit') };
+    app.onWindowStageCreate({ getMainWindowSync() {
+      calls.push('lookup');
+      if (calls.length === 1) return main;
+      if (failure === 'lookup') throw new Error('missing window');
+      return failure === 'replaced' ? { ...main } : main;
+    } });
     app.onMethodCall({ method: 'background' }, {
       success: value => calls.push(['ok', value]),
       error: code => calls.push(['error', code]),
       notImplemented: () => calls.push('unsupported'),
     });
     await new Promise(resolve => setImmediate(resolve));
-    const expected = failure === 'lookup' ? ['lookup'] : ['lookup', 'minimize'];
+    const expected = ['lookup', 'lookup'];
+    if (!failure || failure === 'minimize') expected.push('minimize');
     expected.push(failure ? ['error', 'background'] : ['ok', null]);
     assert.deepEqual(calls, expected);
   }

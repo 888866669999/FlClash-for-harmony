@@ -1,0 +1,517 @@
+part of 'observation_test.dart';
+
+extension on _ObservationFixture {
+  void dashboardTests() {
+    test('dashboard refuses an attached channel without a hello', () async {
+      await channel.attach();
+      expect(() => HarmonyDashboard(api), throwsStateError);
+      await host.requests({});
+      expect((client.pendingCount, client.watchCount), (0, 0));
+    });
+
+    test('owner stop abandons an unconfirmed reopen exactly once', () async {
+      final (board, ids) = await dashboard();
+      final reopened = host.nextWrite = Completer<void>();
+      await host.deliver(
+        _notification(r'$/event', {'sub': 37, 'resync': true}),
+      );
+      await reopened.future.timeout(const Duration(seconds: 2));
+      const method = 'connection.watch';
+      ids[method] = (await host.requests({method: _requests[method]}))[method]!;
+      expect((client.pendingCount, client.watchCount), (1, 5));
+      await (board.stop(), board.stop()).wait;
+      final pending = client.pendingCount;
+      expect(host.writes, unorderedEquals(ids.values.map(_cancel)));
+      host.writes.clear();
+      final current = api.watchConnections().first;
+      final next = await host.requests({method: _requests[method]});
+      await host.open(ids[method]!, 39, {
+        'connections': [_peer(99)],
+      });
+      await host.event(39, [
+        {
+          'opened': [_peer(100)],
+        },
+      ]);
+      expect((pending, client.pendingCount), (0, 1));
+      expect(host.writes, isEmpty);
+      await host.open(next[method]!, 40, {'connections': <Object>[]});
+      expect((await current as ConnectionsReset).snapshot.connections, isEmpty);
+      expect(host.writes, [_credit(40, 4), _cancel(next[method]!)]);
+      expectCleared(board);
+    });
+
+    for (final phase in ['backoff', 'opening', 'publishing', 'timeout']) {
+      test('owner sample six waits during proxy $phase', () async {
+        final initial = Completer<void>();
+        late ProviderContainer scope;
+        var hidden = false;
+        String? selection;
+        final result = observeOwner(channel, client, (current) {
+          if (current == null) {
+            hidden = true;
+            selection = scope.read(groupsProvider).lastOrNull?.now;
+            return;
+          }
+          scope = current;
+          expect(scope.read(groupsProvider), isNotEmpty);
+          initial.complete();
+        }).then<Object>((value) => value, onError: (Object error) => error);
+        await answerHello();
+        final ids = await host.requests(_requests);
+        await host.reply(ids.remove('config.general')!, _config);
+        await host.reply(ids.remove('core.stats')!, {
+          'rss': 4096,
+          'tun': {'rxPackets': 17},
+        });
+        await host.open(ids['engine.state']!, 32, _engine);
+        await host.open(ids['connection.watch']!, 37, {
+          'connections': <Object>[],
+        });
+        await host.open(ids['traffic.watch']!, 35, _sample(0));
+        await host.open(ids['proxy.watch']!, 36, _listing());
+        expect(initial.isCompleted, isFalse);
+        await host.reply(ids['dns.watch']!, {'sub': 34});
+        await initial.future.timeout(const Duration(seconds: 3));
+        await host.event(35, [_sample(1), _sample(2)]);
+        await host.event(35, [_sample(3), _sample(4)]);
+        expect(scope.read(trafficsProvider).length, 5);
+        host.writes.clear();
+        final reopened = host.nextWrite = Completer<void>();
+        await host.deliver(
+          _notification(r'$/event', {'sub': 36, 'resync': true}),
+        );
+        Future<void> sixth() => host.event(35, [_sample(5)]);
+        if (phase == 'backoff') {
+          expect((client.pendingCount, client.watchCount), (0, 5));
+          await sixth();
+          expect(hidden, isFalse);
+        }
+        await reopened.future.timeout(const Duration(seconds: 2));
+        const method = 'proxy.watch';
+        ids[method] = (await host.requests({
+          method: _requests[method],
+        }))[method]!;
+        if (phase == 'opening' || phase == 'timeout') {
+          await sixth();
+          expect(hidden, isFalse);
+          expect((client.pendingCount, client.watchCount), (1, 5));
+        }
+        if (phase == 'timeout') {
+          expect(
+            await result.timeout(const Duration(seconds: 8)),
+            isA<TimeoutException>(),
+          );
+          expect(hidden, isTrue);
+          expect(host.writes, unorderedEquals(ids.values.map(_cancel)));
+          expect((client.pendingCount, client.watchCount), (0, 0));
+          return;
+        }
+        final opened = host.open(ids[method]!, 39, _listing('A'));
+        if (phase == 'publishing') {
+          await channel.frames.first;
+          expect((client.pendingCount, client.watchCount), (0, 5));
+          expect(scope.read(groupsProvider).last.now, 'B');
+          await sixth();
+        }
+        await opened;
+        expect(await result.timeout(const Duration(seconds: 3)), 17);
+        expect(selection, 'A');
+        expect(
+          host.writes,
+          unorderedEquals([_credit(39, 4), ...ids.values.map(_cancel)]),
+        );
+        expect((client.pendingCount, client.watchCount), (0, 0));
+      });
+    }
+
+    test(
+      'default one-second feeds start together and cancel exactly once',
+      () async {
+        final (board, ids) = await dashboard();
+        final generation = client.readyGeneration;
+        await (board.stop(), board.stop()).wait;
+        expectCleared(board);
+        expect(host.writes, unorderedEquals(ids.values.map(_cancel)));
+        host.writes.clear();
+        await host.event(35, [_sample(42)]);
+        expectCleared(board);
+        expect(client.readyGeneration, generation);
+        expect(host.writes, isEmpty);
+        expect(host.disconnects, isEmpty);
+      },
+    );
+
+    test(
+      'stopping with 32 held credits disconnects before observing again',
+      () async {
+        final (old, _) = await dashboard();
+        final generation = channel.generation!;
+        host.holdWrites = true;
+        for (var i = 0; i < 64; i++) {
+          await host.event(35, [_sample(i + 6)]);
+        }
+        expect(host.writes, List.filled(32, _credit(35, 2)));
+        expect(host.held, hasLength(32));
+        expect(client.readyGeneration, generation);
+        final lateRead = host.read;
+        final ack = host.disconnectAck = Completer<void>();
+        await (old.stop(), old.stop()).wait;
+        await pumpEventQueue(times: 1);
+        expect(host.disconnects, [1]);
+        expect(host.attached, isFalse);
+        expect(host.writes, hasLength(32));
+        expect(channel.generation, isNull);
+        expect(client.readyGeneration, isNull);
+        expectCleared(old);
+        final lost = events.whereType<ChannelDisconnected>().single;
+        expect(lost.generation, generation);
+        expect(
+          (lost.error as CoreMethodException).code,
+          'transport_disconnected',
+        );
+
+        host.writes.clear();
+        host.holdWrites = false;
+        host.attached = true;
+        final reopening = dashboard();
+        await pumpEventQueue(times: 1);
+        expect(host.observes, 1);
+        ack.complete();
+        final (current, ids) = await reopening;
+        final next = channel.generation!;
+        expect(next, greaterThan(generation));
+        lateRead.complete(_event(35, [_sample(999)]));
+        host.held.first.completeError(PlatformException(code: 'write'));
+        for (final write in host.held.skip(1)) {
+          write.complete();
+        }
+        await host.event(35, [_sample(7)]);
+        expect(current.container.read(trafficsProvider).list, const [
+          Traffic(up: 5, down: 10),
+          Traffic(up: 7, down: 14),
+        ]);
+        expect(client.readyGeneration, next);
+        expect(events.whereType<ChannelDisconnected>(), hasLength(1));
+        await current.stop();
+        expect(host.writes, unorderedEquals(ids.values.map(_cancel)));
+        expect(host.disconnects, [1]);
+      },
+    );
+
+    test(
+      'traffic keeps the latest 30 rates and the reported session totals',
+      () async {
+        final (board, _) = await dashboard();
+        final scope = board.container;
+        List<Traffic> series() => scope.read(trafficsProvider).list;
+        Traffic total() => scope.read(totalTrafficProvider);
+        expect(series(), [const Traffic(up: 5, down: 10)]);
+        expect(total(), const Traffic(up: 105, down: 210));
+        await host.event(35, [for (var i = 6; i <= 36; i++) _sample(i)]);
+        expect(series(), [
+          for (var i = 7; i <= 36; i++) Traffic(up: i, down: 2 * i),
+        ]);
+        expect(total(), const Traffic(up: 136, down: 272));
+        await host.event(35, [
+          {..._sample(36), 'up': 0, 'down': 0},
+        ]);
+        expect(series().last, const Traffic());
+        expect(total(), const Traffic(up: 136, down: 272));
+        expect(host.writes, [_credit(35, 2)]);
+      },
+    );
+
+    test('DNS history holds only actual queries and resets on detach', () async {
+      final (board, _) = await dashboard();
+      final scope = board.container;
+      expect(scope.read(dnsQueryCountProvider), 0);
+      await host.deliver(
+        _notification(r'$/event', {
+          'sub': 34,
+          'dropped': 3,
+          'data': [_dns],
+        }),
+      );
+      expect(scope.read(dnsQueryCountProvider), 4);
+      await host.deliver(_notification(r'$/event', {'sub': 34, 'dropped': 2}));
+      expect(scope.read(dnsQueryCountProvider), 6);
+      expect(scope.read(dnsQueriesProvider).list.single.domain, 'example.test');
+      expect(host.writes, [_credit(34, 2)]);
+      host.writes.clear();
+      final lateRead = host.read;
+      channel.disconnect();
+      await board.ended;
+      expectCleared(board);
+      final (next, _) = await dashboard();
+      lateRead.complete(_event(34, [_dns]));
+      await host.event(34, [_dns]);
+      expect(next.container.read(dnsQueryCountProvider), 1);
+      expect(next.container.read(dnsQueriesProvider).list, hasLength(1));
+      expect(scope.read(dnsQueryCountProvider), 0);
+    });
+
+    test('connection deltas and resync count each opening once', () async {
+      final (board, ids) = await dashboard();
+      final scope = board.container;
+      void check(int opened, int tcp, int udp, List<int> active) {
+        final log = scope.read(requestsProvider);
+        final snapshot = log.activeSnapshot();
+        expect(scope.read(requestCountProvider), opened);
+        expect(log.length, opened);
+        expect((snapshot.tcpCount, snapshot.udpCount), (tcp, udp));
+        expect(snapshot.active.map((t) => t.id), unorderedEquals(active));
+        final book = scope.read(connectionBookProvider);
+        expect(book.read().trackers.map((t) => t.id), unorderedEquals(active));
+      }
+
+      check(1, 1, 0, [91]);
+      await host.event(37, [
+        {
+          'opened': [_peer(92, 'udp'), _peer(93)],
+          'counters': [
+            {'id': 91, 'upload': 43, 'download': 56},
+            {'id': 93, 'upload': 78, 'download': 90},
+          ],
+          'closed': [93],
+          'ended': [
+            {'id': 93, 'reason': 'remote', 'endedAt': 456},
+          ],
+        },
+      ]);
+      check(3, 1, 1, [91, 92]);
+      final log = scope.read(requestsProvider);
+      expect((log[91]!.upload, log[91]!.download), (43, 56));
+      final closed = log[93]!;
+      expect((closed.upload, closed.download), (78, 90));
+      expect(closed.closedAt, isNotNull);
+      expect(closed.end?.reason, ConnectionEndReason.remote);
+      expect(closed.end?.endedAt.millisecondsSinceEpoch, 456);
+      final reopened = host.nextWrite = Completer<void>();
+      await host.deliver(
+        _notification(r'$/event', {'sub': 37, 'resync': true}),
+      );
+      await reopened.future.timeout(const Duration(seconds: 2));
+      final next = await host.requests({
+        'connection.watch': {'credit': 0},
+      });
+      ids['connection.watch'] = next['connection.watch']!;
+      await host.open(ids['connection.watch']!, 38, {
+        'connections': [
+          {..._peer(92, 'udp'), 'upload': 65, 'download': 87},
+          _peer(94, 'udp'),
+        ],
+      });
+      check(4, 0, 2, [92, 94]);
+      final updated = scope.read(requestsProvider);
+      expect(updated[91]!.closedAt, isNotNull);
+      expect((updated[92]!.upload, updated[92]!.download), (65, 87));
+      expect(host.writes, [_credit(38, 4)]);
+      host.writes.clear();
+      await board.stop();
+      expect(host.writes, unorderedEquals(ids.values.map(_cancel)));
+      expectCleared(board);
+    });
+
+    test(
+      'remote engine faults never signal a local start and clear on EOF',
+      () async {
+        final (board, _) = await dashboard();
+        final scope = board.container;
+        expect(scope.read(isStartProvider), isFalse);
+        await host.event(32, [
+          {
+            'state': 'failed',
+            'kind': 'listener',
+            'faults': [
+              {'service': 'dns', 'reason': 'address_in_use', 'message': 'busy'},
+            ],
+          },
+        ]);
+        const fault = ServiceFault(
+          service: FaultService.dns,
+          reason: FaultReason.addressInUse,
+          message: 'busy',
+        );
+        expect(
+          board.engine,
+          const EngineStatus(
+            state: EngineState.failed,
+            kind: 'listener',
+            faults: [fault],
+          ),
+        );
+        expect(scope.read(serviceFaultsProvider), [fault]);
+        expect(scope.read(coreStatusProvider), CoreStatus.connected);
+        expect(scope.read(runTimeProvider), isNull);
+        expect(scope.read(isStartProvider), isFalse);
+        await host.deliver('');
+        await board.ended;
+        expectCleared(board);
+        expect(client.readyGeneration, isNull);
+        expect(host.writes, isEmpty);
+      },
+    );
+
+    test(
+      'losing the owner before all snapshots releases pending watches',
+      () async {
+        await attach();
+        final board = HarmonyDashboard(api, intervalMs: 250);
+        addTearDown(board.dispose);
+        final ids = await host.requests({
+          for (final method in [
+            'engine.state',
+            'traffic.watch',
+            'connection.watch',
+            'proxy.watch',
+            'dns.watch',
+          ])
+            method: _requests[method],
+        });
+        await host.open(ids['engine.state']!, 32, _engine);
+        expect((client.pendingCount, client.watchCount), (4, 5));
+        await host.deliver('');
+        expect(await board.snapshots, isFalse);
+        await board.ended;
+        expectCleared(board);
+        expect(host.writes, [_credit(32, 4)]);
+      },
+    );
+
+    test('a late owner event cannot enter a reused subscription', () async {
+      final (old, _) = await dashboard();
+      final lateRead = host.read;
+      channel.disconnect();
+      await old.ended;
+      expectCleared(old);
+      final (current, _) = await dashboard();
+      lateRead.complete(_event(35, [_sample(999)]));
+      await host.event(35, [_sample(7)]);
+      expect(current.container.read(trafficsProvider).list, const [
+        Traffic(up: 5, down: 10),
+        Traffic(up: 7, down: 14),
+      ]);
+      expect(
+        current.container.read(totalTrafficProvider),
+        const Traffic(up: 107, down: 214),
+      );
+      expect(old.container.read(trafficsProvider).list, isEmpty);
+      expect(client.watchCount, 5);
+      expect(host.writes, isEmpty);
+    });
+
+    test(
+      'owner group deltas, resync and withdrawal replace the visible list',
+      () async {
+        final (board, ids) = await dashboard();
+        final scope = board.container;
+        List<Group> shown() => scope.read(currentGroupsStateProvider).value;
+        String? selected() => scope.read(selectedProxyNameProvider('本地'));
+        expect(scope.read(currentProfileProvider), isNull);
+        expect(scope.read(groupsProvider).first.name, 'GLOBAL');
+        expect(shown().single.name, '本地');
+        expect(shown().single.all.map((node) => node.name), ['B', 'A']);
+        expect(selected(), 'B');
+        await host.event(36, [
+          {
+            'groups': [_selector('A')],
+          },
+          {
+            'removed': ['B'],
+            'groups': [
+              _selector('A', members: ['A', 'C']),
+            ],
+            'nodes': [
+              {'name': 'C', 'type': 'direct', 'provider': 'fixture'},
+            ],
+          },
+        ]);
+        await waitForGroups(
+          board,
+          (groups) => groups.last.all.last.name == 'C',
+        );
+        expect(selected(), 'A');
+        expect(shown().single.all.map((node) => node.name), ['A', 'C']);
+        expect(shown().single.all.last.providerName, 'fixture');
+        expect(host.writes, [_credit(36, 1)]);
+        host.writes.clear();
+        final reopened = host.nextWrite = Completer<void>();
+        await host.deliver(
+          _notification(r'$/event', {'sub': 36, 'resync': true}),
+        );
+        await reopened.future.timeout(const Duration(seconds: 2));
+        final next = await host.requests({
+          'proxy.watch': {'credit': 0},
+        });
+        ids['proxy.watch'] = next['proxy.watch']!;
+        await host.open(ids['proxy.watch']!, 39, _listing());
+        await waitForGroups(board, (groups) => groups.last.now == 'B');
+        expect(selected(), 'B');
+        expect(shown().single.all.map((node) => node.name), ['B', 'A']);
+        await host.event(36, [
+          {
+            'groups': [_selector('A')],
+          },
+        ]);
+        await host.event(39, [
+          {'order': <String>[]},
+        ]);
+        await waitForGroups(board, (groups) => groups.isEmpty);
+        expect(selected(), isNull);
+        expect(shown(), isEmpty);
+        expect(client.watchCount, 5);
+        await host.event(39, [
+          {
+            'order': ['本地'],
+          },
+        ]);
+        await waitForGroups(board, (groups) => groups.isNotEmpty);
+        expect(selected(), 'B');
+        host.writes.clear();
+        await board.stop();
+        expect(host.writes, unorderedEquals(ids.values.map(_cancel)));
+        expectCleared(board);
+      },
+    );
+
+    test(
+      'a failed proxy worker retires the observation, not the owner',
+      () async {
+        await attach();
+        final board = HarmonyDashboard(api, intervalMs: 250);
+        addTearDown(board.dispose);
+        final ids = await host.requests({
+          for (final method in [
+            'engine.state',
+            'traffic.watch',
+            'connection.watch',
+            'proxy.watch',
+            'dns.watch',
+          ])
+            method: _requests[method],
+        });
+        await host.open(ids['connection.watch']!, 37, {
+          'connections': [_peer(91)],
+        });
+        await host.open(ids['traffic.watch']!, 35, _sample(1));
+        await host.open(ids['engine.state']!, 32, _engine);
+        host.writes.clear();
+        await host.open(ids['proxy.watch']!, 36, {
+          ..._listing(),
+          'groups': [
+            {'type': false},
+          ],
+        });
+        await board.ended.timeout(const Duration(seconds: 3));
+        expect(await board.snapshots, isFalse);
+        expect(client.readyGeneration, channel.generation);
+        expect(
+          host.writes,
+          unorderedEquals([_credit(36, 4), ...ids.values.map(_cancel)]),
+        );
+        expectCleared(board);
+      },
+    );
+  }
+}

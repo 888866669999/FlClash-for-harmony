@@ -1,17 +1,33 @@
+@TestOn('vm')
+library;
+
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:drift/native.dart';
+import 'package:file_picker/file_picker.dart' show FilePickerPlatform;
 import 'package:fl_clash/common/constant.dart'
     show backupDatabaseName, configJsonName;
+import 'package:fl_clash/common/ohos_picker.dart';
 import 'package:fl_clash/database/backup.dart';
 import 'package:fl_clash/database/database.dart' as db;
 import 'package:fl_clash/database/migration.dart';
 import 'package:fl_clash/models/state.dart' show MigrationData;
+import 'package:fl_clash/providers/database.dart' show profilesProvider;
+import 'package:fl_clash/state.dart';
+import 'package:fl_clash/ui/ui.dart' show AlertDialog;
+import 'package:fl_clash/views/backup_and_restore.dart';
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
+import 'package:flutter/widgets.dart' show Size;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart';
+
+import 'helpers/app_paths.dart';
+import 'helpers/test_app.dart';
+import 'helpers/test_profiles.dart';
 
 void main() {
   late Directory root;
@@ -69,6 +85,51 @@ void main() {
       ),
     );
   }
+
+  testWidgets('local restore cancels silently and reports a picker error once', (
+    tester,
+  ) async {
+    await useAppPaths(root);
+    final container = ProviderContainer(
+      overrides: [
+        testViewSize(tester, const Size(1200, 1400)),
+        profilesProvider.overrideWith(TestProfiles.new),
+      ],
+    );
+    addTearDown(container.dispose);
+    globalState.container = container;
+    const documents = MethodChannel('org.flclash.harmony/documents');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final previous = FilePickerPlatform.instance;
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(documents, null);
+      FilePickerPlatform.instance = previous;
+    });
+    registerHarmonyPicker();
+    var opens = 0;
+    messenger.setMockMethodCallHandler(documents, (call) async {
+      expect(call.method, 'open');
+      if (++opens == 1) return null;
+      throw PlatformException(code: 'document', message: 'Unreadable ZIP');
+    });
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const TestApp(child: BackupAndRestore()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final attempt in [1, 2]) {
+      await tester.tap(find.text('Restore'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Restore profiles only'));
+      await tester.pumpAndSettle();
+      expect(opens, attempt);
+      expect(find.textContaining('Unreadable ZIP'), findsNWidgets(attempt - 1));
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+  });
 
   test(
     'file and in-memory ZIP sources restore equivalent staged data',

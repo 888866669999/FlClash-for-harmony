@@ -1,8 +1,27 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { adapt } from '../flutter/project.mjs';
 import { compile } from './ets.mjs';
 
 const loadDocuments = compile(new URL('../flutter/Documents.ets', import.meta.url));
+
+test('only ordinary profile exports adapt the upstream document suggestion', () => {
+  const source = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const path = 'lib/models/profile.dart';
+  const original = source(path);
+  const projected = dart => adapt(path, dart, { ordinary: true });
+  const getter = '  String get exportFileName {';
+  assert.equal(adapt(path, original), original);
+  assert.equal(projected(original), original.replace("import 'package:fl_clash/common/common.dart';", match =>
+    match + "\nimport 'package:fl_clash/common/ohos_picker.dart' show harmonyProfileExportName;")
+    .replace(getter, '  String get exportFileName => harmonyProfileExportName(_exportSuggestion);\n\n  String get _exportSuggestion {'));
+  assert.match(source('lib/views/profiles/profiles.dart'),
+    /await picker\.saveFile\(\s*profile\.exportFileName,\s*mFile\.readAsBytesSync\(\),\s*\)/);
+  for (const drift of [original.replace(getter, ''), original + getter, projected(original)]) {
+    assert.throws(() => projected(drift), /expected 1 occurrences/);
+  }
+});
 
 function documents({ source = Uint8Array.of(7, 11, 13), size = source.length, fail, cancel, cancelSave } = {}) {
   const events = [];
@@ -116,6 +135,15 @@ test('failed document reads close their descriptor and permit a later selection'
     assert.deepEqual(retry.value.get('bytes'), Uint8Array.of(7, 11, 13));
     assert.equal(docs.events.filter(event => event === 'close').length, fail === 'open-read' ? 1 : 2);
   }
+});
+
+test('raw YAML and backup paths fail before opening the save picker', async () => {
+  const docs = documents({ size: 0 });
+  const bytes = Uint8Array.of(7);
+  for (const name of ['a/b.yaml', 'a\\b.YmL', 'a\0b.yaml', '../backup.zip']) {
+    assert.deepEqual(await docs.call('save', { name, bytes }), { code: 'document' });
+  }
+  assert.deepEqual(docs.events, []);
 });
 
 test('failed exports close their descriptor and permit another export', async () => {

@@ -2,6 +2,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { backupEdits, backupView } from './backup-projection.mjs';
+import { checkOwnerClient, coreWatch, ownerTests, ownerWatchEdits } from './owner-projection.mjs';
 import { selectionEdits } from './selection-projection.mjs';
 import { projectHarmonyInput } from './input-projection.mjs';
 import { projectionPaths, projectionSources, vpnCheckPaths, windowSources } from './projection-sources.mjs';
@@ -20,6 +21,11 @@ const memoryEdits = {
   ],
 };
 const addProfile = 'lib/views/profiles/add.dart';
+const profileExport = 'lib/models/profile.dart';
+const documentSources = [profileExport, ...Object.keys(backupEdits).filter(file => file !== backupView)];
+const generalView = 'lib/views/config/general.dart';
+const ordinaryEdit = (before, after) => [before, ordinary => ordinary ? after : before];
+const ordinaryUi = new Set([generalView, addProfile, backupView, 'lib/providers/app.dart']);
 const recordFeed = 'lib/features/connection/record_feed.dart';
 const rust = 'plugins/native/rust';
 const nativeTests = 'test/ohos_native';
@@ -198,9 +204,27 @@ export const edits = {
     ['case TargetPlatform.android:', 'case TargetPlatform.ohos:\n      case TargetPlatform.android:'],
   ],
   'lib/main.dart': [
+    ordinaryEdit("import 'package:flutter/widgets.dart';",
+      "import 'package:flutter/services.dart' show PlatformException;\nimport 'package:flutter/widgets.dart';"),
     ["import 'common/preferences_store.dart';", ordinary =>
       "import 'common/preferences_store.dart';\nimport 'common/ohos_picker.dart';\nimport 'common/ohos_window.dart';" +
-      (ordinary ? "\nimport 'common/ohos_public_links.dart';" : '')],
+      (ordinary ? "\nimport 'common/ohos_public_links.dart';\nimport 'providers/providers.dart' show appSettingProvider, systemActionProvider;" : '')],
+    ordinaryEdit('        runApp(guardedRoot(buildAppRoot(container)));',
+      '        if (system.isOhos) await observeHarmonyClose(container);\n        runApp(guardedRoot(buildAppRoot(container)));'),
+    ordinaryEdit('Future<void> _exitAfterInitFailure() async {', `Future<void> observeHarmonyClose(ProviderContainer container) {
+  return harmonyWindow.observeClose(() async {
+    final minimize = container.read(appSettingProvider).minimizeOnExit;
+    try {
+      await container.read(systemActionProvider.notifier).handleClose();
+    } on PlatformException catch (error) {
+      if (!minimize || error.code != 'background') rethrow;
+      commonPrint.log('Window minimization failed', logLevel: LogLevel.warning);
+    }
+    return minimize;
+  });
+}
+
+Future<void> _exitAfterInitFailure() async {`),
     ['      WidgetsFlutterBinding.ensureInitialized();', ordinary =>
       '      WidgetsFlutterBinding.ensureInitialized();\n      if (system.isOhos) {\n        registerHarmonyPicker();' +
       (ordinary ? '\n        registerHarmonyPublicLinks();' : '') + '\n      }'],
@@ -224,9 +248,31 @@ export const edits = {
     ['Platform.isAndroid ? androidLinks() : desktopLinks()',
       "(Platform.isAndroid || Platform.operatingSystem == 'ohos') ? androidLinks() : desktopLinks()"],
   ],
+  [profileExport]: [
+    ordinaryEdit("import 'package:fl_clash/common/common.dart';",
+      "import 'package:fl_clash/common/common.dart';\nimport 'package:fl_clash/common/ohos_picker.dart' show harmonyProfileExportName;"),
+    ordinaryEdit('  String get exportFileName {',
+      '  String get exportFileName => harmonyProfileExportName(_exportSuggestion);\n\n  String get _exportSuggestion {'),
+  ],
   [addProfile]: [
     ['    if (system.isDesktop) {', ordinary => ordinary
       ? '    if (system.isDesktop || system.isOhos) {' : '    if (system.isDesktop) {'],
+  ],
+  [generalView]: [
+    ordinaryEdit(`      _appSettingToggle(
+        title: (l) => l.autoRun,
+        select: (state) => state.autoRun,
+        update: (state, value) => state.copyWith(autoRun: value),
+      ),`, `      ListItem.toggle(
+        title: Text(appLocalizations.autoRun),
+        value: false,
+      ),`),
+    ordinaryEdit('        widget: const OnDemandView(),',
+      '        enabled: false,\n        widget: const OnDemandView(),'),
+    ordinaryEdit('footer: appLocalizations.autoRunDesc,', `footer: appLocalizations.failedItem(
+              '\${appLocalizations.autoRun} / \${appLocalizations.onDemand}',
+              appLocalizations.serviceUnavailable,
+            ),`),
   ],
   // Keep the scroller mounted: replace neither ancestor when a window changes input mode.
   [recordFeed]: [
@@ -337,9 +383,12 @@ export const edits = {
     ['  final inputs = (', '  final inputs = (\n    desktop: ref.watch(harmonyDesktopProvider),'],
     ['if (!system.isAndroid)', 'if (!system.isAndroid && !system.isOhos)'],
   ],
+  'lib/providers/action.dart': [windowImport],
   'lib/providers/actions/system.dart': [
+    ['      if (system.isDesktop) {\n        await _savePreferencesSafely();',
+      '      if (system.isDesktop || system.isOhos) {\n        await _savePreferencesSafely();'],
     ['      await app?.moveTaskToBack();', `      if (system.isOhos) {
-        await ${platform}.invokeMethod<void>('background');
+        await harmonyWindow.background();
         return;
       }
       await app?.moveTaskToBack();`],
@@ -385,8 +434,10 @@ export const edits = {
   ],
 };
 
-export function adapt(path, source, { ordinary = false } = {}) {
-  for (const [before, after, count = 1] of edits[path] ?? []) {
+export function adapt(path, source, { ordinary = false, mode = '' } = {}) {
+  const owner = mode === 'owner-lab' || mode === 'vpn-owner';
+  const replacements = owner && path === coreWatch ? ownerWatchEdits : edits[path];
+  for (const [before, after, count = 1] of replacements ?? []) {
     const matches = source.split(before);
     if (matches.length !== count + 1) {
       throw new Error(`${path}: expected ${count} occurrences of ${before}, found ${matches.length - 1}`);
@@ -400,8 +451,19 @@ function read(path) {
   return readFileSync(join(root, path), 'utf8').replaceAll('\r\n', '\n');
 }
 
+export function checkDynamicColor(plugin) {
+  const contract = ["'io.material.plugins/dynamic_color'", "invokeMethod<int>('getAccentColor')",
+    "invokeMethod<List<dynamic>>('getCorePalette')"];
+  if (contract.some(anchor => plugin.split(anchor).length !== 2)) {
+    throw new Error('Review Harmony system color channel');
+  }
+}
+
 export function checkInputs() {
   checkOwnership(projectionPaths);
+  checkDynamicColor(read('plugins/dynamic_color/lib/dynamic_color.dart'));
+  checkOwnerClient(read('lib/core/api/core_client.dart'));
+  adapt(coreWatch, read(coreWatch), { mode: 'owner-lab' });
   checkBundleVersion(JSON.parse(read('ohos/AppScope/app.json5')).app, read('pubspec.yaml'));
   for (const file of Object.keys(edits)) {
     for (const ordinary of [false, true]) adapt(file, read(file), { ordinary });
@@ -477,6 +539,11 @@ function loadSources(sources) {
 function prepareSources(mode) {
   const additions = loadSources(projectionSources(mode));
   const overrides = {};
+  if (mode === 'owner-lab' || mode === 'vpn-owner') {
+    for (const name of ownerTests) {
+      additions['build/observation_' + name + '.dart'] = read('ohos/test/owner/observation_' + name + '.dart.in');
+    }
+  }
   if (mode === 'vpn-check') {
     vpnCheck.prepareDevice(read, (file, content) => {
       if (Object.hasOwn(additions, file) || Object.hasOwn(overrides, file)) {
@@ -502,18 +569,24 @@ function checkAddedSource(out, file, content) {
   }
 }
 
-function checkSources(out, ordinary, paths, isEdited, additions = {}) {
+function checkSources(out, ordinary, paths, isEdited, additions = {}, mode = '') {
   const extra = Object.keys(additions);
+  let total = 0;
+  const adapted = [];
   checkOwnership(extra);
   for (const file of extra) checkAddedSource(out, file, additions[file]);
   function compare(path) {
     const file = path.replaceAll('\\', '/');
+    const upstream = readFileSync(join(root, path));
     const expected = isEdited(file)
-      ? Buffer.from(adapt(file, read(file), { ordinary }))
-      : readFileSync(join(root, path));
-    if (!expected.equals(readFileSync(join(out, path)))) {
-      throw new Error(`Frontend differs from upstream: ${path}`);
+      ? Buffer.from(adapt(file, upstream.toString('utf8').replaceAll('\r\n', '\n'), { ordinary, mode }))
+      : upstream;
+    const actual = readFileSync(join(out, path));
+    if (!expected.equals(actual)) {
+      throw new Error(`Frontend differs from upstream: ${file}`);
     }
+    total++;
+    if (!upstream.equals(actual)) adapted.push(file);
   }
   for (const path of paths) {
     const source = join(root, path);
@@ -531,17 +604,20 @@ function checkSources(out, ordinary, paths, isEdited, additions = {}) {
       if (lstatSync(join(source, file)).isFile()) compare(join(path, file));
     }
   }
+  return { total, identical: total - adapted.length, adapted: adapted.sort() };
 }
 
 export function checkFrontend(out, ordinary = false) {
   const paths = ['lib/common/layout.dart', 'lib/providers/app.dart', 'lib/providers/state/navigation.dart',
     'lib/views', 'lib/pages', 'lib/widgets', 'lib/ui', 'lib/features'];
-  checkSources(out, ordinary, paths, file =>
-    Object.hasOwn(memoryEdits, file) || file === recordFeed || (ordinary && (file === addProfile || file === backupView || file === 'lib/providers/app.dart')));
-  checkSources(out, ordinary, Object.keys(backupEdits).filter(file => file !== backupView), () => ordinary);
-  const input = ['plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
+  const report = checkSources(out, ordinary, paths, file =>
+    Object.hasOwn(memoryEdits, file) || file === recordFeed ||
+    (ordinary && ordinaryUi.has(file)));
+  checkSources(out, ordinary, documentSources, () => ordinary);
+  const input = ['plugins/dynamic_color/lib', 'plugins/prism_ui/lib', 'plugins/prism_ui/shaders', 'plugins/prism_ui/pubspec.yaml',
     'lib/application.dart', 'lib/manager/app_manager.dart', 'lib/manager/theme_manager.dart'];
   checkSources(out, ordinary, input, file => Object.hasOwn(edits, file), loadSources(windowSources));
+  return report;
 }
 
 export function checkEditor(out, ordinary) {
@@ -598,14 +674,14 @@ function project(out, mode) {
     copy(`${rust}/Cargo.lock`);
   }
   for (const path of Object.keys(edits)) {
-    if (!ordinary && (Object.hasOwn(editorEdits, path) || Object.hasOwn(backupEdits, path))) continue;
+    if (!ordinary && (ordinaryUi.has(path) || Object.hasOwn(editorEdits, path) || documentSources.includes(path))) continue;
     if (Object.hasOwn(overrides, path)) continue;
     write(join(out, path), adapt(path, read(path), { ordinary }));
   }
   for (const [path, content] of Object.entries(overrides)) write(join(out, path), content);
   for (const [path, content] of Object.entries(additions)) write(join(out, path), content, 'wx');
   if (mode === 'owner-lab' || mode === 'vpn-owner') {
-    write(join(out, 'build/observation_test.dart'), read('ohos/test/owner/observation_test.dart.in'));
+    write(join(out, coreWatch), adapt(coreWatch, read(coreWatch), { mode }));
     if (mode === 'vpn-owner') {
       const spec = adapt('pubspec.yaml', read('pubspec.yaml'));
       if (!/^dependencies:$/m.test(spec) || /^  material_ui:/m.test(spec)) throw new Error('Review VPN owner dependencies');
@@ -631,6 +707,9 @@ function project(out, mode) {
     write(join(out, nativeTests, 'backup_bytes_test.dart'), read('ohos/test/backup_bytes_test.dart.in'));
     write(join(out, nativeTests, 'input_test.dart'), read('ohos/test/input_test.dart.in'));
     write(join(out, nativeTests, 'log_export_test.dart'), read('ohos/test/log_export_test.dart.in'));
+    write(join(out, nativeTests, 'profile_export_test.dart'), read('ohos/test/profile_export_test.dart.in'));
+    write(join(out, nativeTests, 'startup_settings_test.dart'), read('ohos/test/startup_settings_test.dart.in'));
+    write(join(out, nativeTests, 'window_close_test.dart'), read('ohos/test/window_close_test.dart.in'));
     write(join(out, 'build/qr_test.dart'), read('ohos/test/qr_test.dart.in'));
     write(join(out, 'build/public_links_test.dart'), read('ohos/test/public_links_test.dart.in'));
   }
@@ -669,8 +748,11 @@ export function verifyProjection(out, mode = '') {
     if (!Object.hasOwn(windowSources, file)) checkAddedSource(out, file, content);
   }
   checkResolution(readFileSync(join(out, 'pubspec.lock'), 'utf8'), mode);
-  checkFrontend(out, !mode);
+  const owner = mode === 'owner-lab' || mode === 'vpn-owner';
+  checkSources(out, false, ['lib/core/api'], file => file === coreWatch && owner, {}, mode);
+  const report = checkFrontend(out, !mode);
   checkEditor(out, !mode);
+  return report;
 }
 
 async function host(out, target, mode, device) {
@@ -758,7 +840,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     out = checkPath(join(out, name));
   }
   if (step === 'project') project(out, mode);
-  else if (step === 'verify') verifyProjection(out, mode);
+  else if (step === 'verify') {
+    const report = verifyProjection(out, mode);
+    console.log(JSON.stringify({ mode: mode || 'ordinary', frontend: report }));
+  }
   else if (step === 'host') await host(out, target, mode, device);
   else if (step === 'clean') clean(out);
   else throw new Error('Expected project, verify, host or clean');

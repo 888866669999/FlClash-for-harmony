@@ -15,5 +15,5 @@ export function compile(name) {
     fileName: `${url.pathname}.ts`,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 },
   });
-  return Function('exports', 'require', 'canIUse', 'setTimeout', 'clearTimeout', outputText);
+  return Function('exports', 'require', 'canIUse', 'setTimeout', 'clearTimeout', '$r', outputText);
 }

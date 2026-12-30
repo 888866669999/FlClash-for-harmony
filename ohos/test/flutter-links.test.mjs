@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { compile } from './ets.mjs';
-import { profileLinkSkill } from '../flutter/project.mjs';
+import { checkDynamicColor, profileLinkSkill } from '../flutter/project.mjs';
 
 const load = compile(new URL('../flutter/ProfileLinkEntry.ets', import.meta.url));
 const launcher = {};
@@ -11,7 +11,7 @@ const cold = 'flclash://install-config?url=https%3A%2F%2Fexample.invalid%2Fone';
 const hot = 'clashmeta://install-config?url=https%3A%2F%2Fexample.invalid%2Ftwo';
 const action = 'ohos.want.action.viewData';
 
-function harness(openLink) {
+function harness(openLink, getColorSync) {
   const sends = [];
   const calls = [];
   const channels = [];
@@ -27,7 +27,8 @@ function harness(openLink) {
     setStreamHandler(handler) { this.messenger.network = handler; }
   }
   class SharedEntry {
-    context = { openLink };
+    context = { openLink, resourceManager: { getColorSync } };
+    onWindowStageCreate(stage) { calls.push(stage); }
     onForeground() {}
     onCreate() { calls.push('create'); }
     onNewWant() { calls.push('want'); }
@@ -37,6 +38,10 @@ function harness(openLink) {
   let channel;
   class MethodChannel {
     constructor(messenger, name) {
+      if (name === 'io.material.plugins/dynamic_color') {
+        messenger.colors = this;
+        return;
+      }
       if (name === 'plugins.flutter.io/url_launcher') {
         messenger.launcher = this;
         return;
@@ -61,8 +66,9 @@ function harness(openLink) {
     './ProfileQr': { ProfileQr: class {} },
     './PublicLinks': launcher,
     '@kit.AbilityKit': { AbilityConstant: { LaunchReason: { START_ABILITY: 1 } } },
+    '@kit.PerformanceAnalysisKit': { hilog: { warn() { calls.push('warn'); } } },
     './SharedEntry': { default: SharedEntry },
-  })[name]);
+  })[name], undefined, undefined, undefined, name => ({ id: name === 'sys.color.brand' ? 73 : 0 }));
   const app = new out.default();
   function createEngine() {
     const messenger = {
@@ -76,14 +82,26 @@ function harness(openLink) {
     return { getDartExecutor: () => ({ getBinaryMessenger: () => messenger }) };
   }
   const engine = createEngine();
+  let current = engine;
   return {
     calls, sends, channels, foreground: () => app.onForeground(),
+    createStage: stage => app.onWindowStageCreate(stage),
+    color(method) {
+      let value;
+      channels.at(-1).colors.handler.onMethodCall({ method }, {
+        success: result => { value = result; }, notImplemented: () => { value = 'missing'; },
+      });
+      return value;
+    },
     start: (uri, launchReason = 1) => app.onCreate({ action, uri }, { launchReason }),
     receive: (uri, verb = action, launchReason = 1) => app.onNewWant({ uri, action: verb }, { launchReason }),
-    attach: () => app.configureFlutterEngine(engine),
-    replace: () => app.configureFlutterEngine(createEngine()),
+    attach: () => app.configureFlutterEngine(current),
+    replace() {
+      current = createEngine();
+      app.configureFlutterEngine(current);
+    },
     cleanupOld: () => app.cleanUpFlutterEngine(engine),
-    detach() { app.cleanUpFlutterEngine(engine); assert.equal(channel.handler, null); },
+    detach() { app.cleanUpFlutterEngine(current); assert.equal(channel.handler, null); },
     launch(url, method = 'launch') {
       const call = { method, argument: key => key === 'url' ? url : null };
       return new Promise(resolve => channels.at(-1).launcher.handler.onMethodCall(call, {
@@ -97,6 +115,55 @@ function harness(openLink) {
     },
   };
 }
+
+test('each new stage requests native window memory without delaying Flutter startup', async () => {
+  for (const failure of ['none', 'throw', 'reject']) {
+    const h = harness();
+    const requested = [];
+    for (const id of [1, 2]) {
+      const stage = { setWindowRectAutoSave(enabled) {
+        requested.push([id, enabled]);
+        if (failure === 'throw') throw new Error('unsupported');
+        if (failure === 'reject') return Promise.reject(new Error('unavailable'));
+        return Promise.resolve();
+      } };
+      h.createStage(stage);
+      assert.equal(h.calls.at(-1), stage);
+      h.foreground();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(requested, [[1, true], [2, true]]);
+    assert.equal(h.calls.filter(item => item === 'warn').length, failure === 'none' ? 0 : 2);
+  }
+});
+
+test('a changed upstream color channel or result type requires host review', () => {
+  const plugin = readFileSync(new URL('../../plugins/dynamic_color/lib/dynamic_color.dart', import.meta.url), 'utf8');
+  checkDynamicColor(plugin);
+  for (const anchor of ['io.material.plugins/dynamic_color', 'getCorePalette', 'getAccentColor', '<int>', '<List<dynamic>>']) {
+    assert.throws(() => checkDynamicColor(plugin.replaceAll(anchor, 'other')), /system color channel/);
+  }
+  assert.throws(() => checkDynamicColor(plugin + plugin), /system color channel/);
+});
+
+test('the upstream color channel reads the system accent without inventing palette tones', () => {
+  const calls = [];
+  const h = harness(undefined, id => { calls.push(id); return 0xff123456; });
+  h.attach();
+  assert.equal(h.color('getCorePalette'), null);
+  assert.equal(h.color('unknown'), 'missing');
+  assert.equal(h.color('getAccentColor'), 0xff123456);
+  assert.deepEqual(calls, [73]);
+  h.replace();
+  h.cleanupOld();
+  assert.equal(h.channels[0].colors.handler, null);
+  assert.equal(h.color('getAccentColor'), 0xff123456);
+  h.detach();
+  assert.equal(h.channels[1].colors.handler, null);
+  const noColor = harness(undefined, () => { throw new Error('missing resource'); });
+  noColor.attach();
+  assert.equal(noColor.color('getAccentColor'), null);
+});
 
 test('launch and pre-listen links drain once, later ones reach the same Flutter engine', () => {
   const h = harness();

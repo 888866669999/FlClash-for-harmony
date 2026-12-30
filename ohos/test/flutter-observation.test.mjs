@@ -254,6 +254,21 @@ test('CoreClient hello, six outstanding owner calls, out-of-order replies, credi
   assert.deepEqual(await x.state(), before);
 });
 
+test('dns.watch opens with only a zero-credit request', async t => {
+  const x = owner(t);
+  const before = await x.start();
+  const pair = await connected(x);
+  const open = rpc(2, 'dns.watch', { credit: 0 });
+  pair.port.write(open);
+  await x.advance(0);
+  assert.deepEqual(pair.stream.sent, [hello(), open]);
+  const opened = result(2, { sub: 38, snapshot: {} });
+  pair.stream.deliver(opened);
+  assert.deepEqual(pair.port.sent, [opened]);
+  closed(pair, 0);
+  assert.deepEqual(await x.state(), before);
+});
+
 test('peer EOF releases only the observation; reattach sees advancing checks without another Start', async t => {
   const x = owner(t);
   const before = await x.start();
@@ -348,12 +363,17 @@ for (const [name, frames, handshake = true] of [
   ['different query or subscription options', [rpc(2, 'config.general', {}), rpc(2, 'core.stats', { view: 'summary' }),
     rpc(2, 'engine.state', { credit: 4 }), rpc(2, 'proxy.watch'), rpc(2, 'connection.watch', { credit: 1 }),
     rpc(2, 'traffic.watch', { intervalMs: 1, onlyProxy: false, credit: 0, maxBatchMs: 0 }),
-    rpc(2, 'traffic.watch', { intervalMs: 250, onlyProxy: true, credit: 0, maxBatchMs: 0 })]],
+    rpc(2, 'traffic.watch', { intervalMs: 250, onlyProxy: true, credit: 0, maxBatchMs: 0 }),
+    rpc(2, 'dns.watch'), rpc(2, 'dns.watch', {}), rpc(2, 'dns.watch', { credit: 1 }),
+    rpc(2, 'dns.watch', { credit: 0, maxBatchMs: 0 }), rpc(2, 'dns.watch', { credit: 0, maxBatchBytes: 0 }),
+    rpc(2, 'dns.watch', { credit: 0, extra: true })]],
   ['non-observation RPC', [rpc(2, 'core.init', { home: 'fixture' }), rpc(2, 'config.apply', {}),
     rpc(2, 'config.patch', { mode: 'direct' }), rpc(2, 'engine.start'), rpc(2, 'engine.stop'), rpc(2, 'tun.start'),
     rpc(2, 'tun.stop'), rpc(2, 'proxy.select', { group: 'fixture', proxy: 'sample' }), rpc(2, 'traffic.reset'),
     rpc(2, 'connection.close', { all: true }), rpc(2, 'network.reset'), rpc(2, 'delay.test', { proxy: 'sample' }),
-    rpc(2, 'log.watch', { credit: 0 }), rpc(undefined, 'engine.stop', {}), rpc(2, 'Stop')]],
+    rpc(2, 'log.watch', { credit: 0 }), rpc(2, 'route.watch', { credit: 0 }),
+    rpc(2, 'dns.query', { name: 'example.com' }), rpc(2, 'dns.clearCache', {}), rpc(2, 'dns.flushFakeIp', {}),
+    rpc(undefined, 'dns.watch', { credit: 0 }), rpc(undefined, 'engine.stop', {}), rpc(2, 'Stop')]],
 ]) {
   test('rejects ' + name + ' before forwarding, without stopping the owner', async t => {
     const x = owner(t);

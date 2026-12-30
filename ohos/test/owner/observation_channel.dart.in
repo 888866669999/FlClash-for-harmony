@@ -1,0 +1,333 @@
+part of 'observation_test.dart';
+
+extension on _ObservationFixture {
+  void channelTests() {
+    test(
+      'seven outstanding owner reads decode out of order and refill traffic',
+      () async {
+        final generation = await attach();
+        final result = (
+          api.watchEngineStatus().first,
+          api.general(),
+          api.stats(view: StatsView.detail),
+          api.watchTraffic(intervalMs: 250).take(6).toList(),
+          api.watchProxies().first,
+          api.watchConnections().first,
+          api.watchDns().first,
+        ).wait;
+        final ids = await host.requests(_requests);
+        expect(client.pendingCount, 7);
+        expect(client.watchCount, 5);
+        await host.reply(ids['dns.watch']!, {'sub': 34});
+        await host.event(34, [_dns]);
+        await host.open(ids['connection.watch']!, 37, {
+          'connections': [_peer(91)],
+        });
+        await host.reply(ids['core.stats']!, {
+          'rss': 4096,
+          'tun': {'rxPackets': 17},
+        });
+        await host.open(ids['proxy.watch']!, 36, {
+          'order': ['本地'],
+          'groups': [
+            {
+              'name': '本地',
+              'type': 'select',
+              'now': 'REJECT',
+              'all': ['REJECT'],
+              'testUrl': '',
+              'hidden': false,
+              'icon': '',
+              'emptyFallback': '',
+            },
+          ],
+          'nodes': [
+            {'name': 'REJECT', 'type': 'reject'},
+          ],
+        });
+        await host.open(ids['engine.state']!, 32, _engine);
+        const sub = 35;
+        await host.open(ids['traffic.watch']!, sub, _sample(0));
+        await host.reply(ids['config.general']!, _config);
+        expect(host.writes, [
+          _credit(34, 4),
+          _cancel(ids['dns.watch']!),
+          _credit(37, 4),
+          _cancel(ids['connection.watch']!),
+          _credit(36, 4),
+          _cancel(ids['proxy.watch']!),
+          _credit(32, 4),
+          _cancel(ids['engine.state']!),
+          _credit(sub, 4),
+        ]);
+        host.writes.clear();
+        expect(client.watchCount, 1);
+        for (var seq = 1; seq <= 5; seq++) {
+          await host.deliver(
+            _notification(r'$/event', {
+              'sub': sub,
+              'seq': seq,
+              'data': [_sample(seq)],
+            }),
+          );
+          expect(host.writes, [
+            if (seq.isEven) _credit(sub, 2),
+            if (seq == 5) _cancel(ids['traffic.watch']!),
+          ]);
+          host.writes.clear();
+        }
+        final (engine, config, stats, traffic, proxies, connections, dns) =
+            await result;
+        expect(dns.entries.single.domain, 'example.test');
+        expect(dns.dropped, 0);
+        expect(engine, client.session!.engine);
+        expect(config.seq, 9);
+        expect(config.selections, {'本地': 'REJECT'});
+        expect(config.general.mode, 'rule');
+        expect(config.general.mixedPort, 0);
+        expect(config.general.allowLan, isFalse);
+        expect(config.fellBack, isFalse);
+        expect((stats.rss, stats.tun?.rxPackets), (4096, 17));
+        expect(traffic.map((t) => (t.up, t.down, t.totalUp, t.totalDown)), [
+          for (var i = 0; i <= 5; i++) (i, 2 * i, 100 + i, 200 + 2 * i),
+        ]);
+        final groups = (proxies as ProxiesReset).groups;
+        expect(groups.order, ['本地']);
+        expect(groups.groups.single.now, groups.nodes.single.name);
+        expect(groups.nodes.single.type, 'reject');
+        final peer =
+            (connections as ConnectionsReset).snapshot.connections.single;
+        expect((peer.id, peer.host, peer.download), (91, 'example.test', 34));
+        expect(client.readyGeneration, generation);
+        expect(host.observes, 1);
+        expect((client.pendingCount, client.watchCount), (0, 0));
+      },
+    );
+
+    test(
+      'invalid stats reach the upstream decoder without ending the session',
+      () async {
+        final generation = await attach();
+        final failed = expectLater(api.stats(), _failsWith('invalid_response'));
+        final ids = await host.requests({'core.stats': null});
+        await host.reply(ids['core.stats']!, {'rss': -1});
+        await failed;
+        expect(client.readyGeneration, generation);
+        expect(client.pendingCount, 0);
+      },
+    );
+
+    test(
+      'the exact 64 KiB UTF-8 boundary survives off-isolate decoding',
+      () async {
+        final generation = await attach();
+        final stats = api.stats();
+        final ids = await host.requests({'core.stats': null});
+        String frame(String padding) => _response(ids['core.stats']!, {
+          'rss': 8192,
+          'tun': {'rxPackets': 27},
+          'extra': '界$padding',
+        });
+        final padding = 65536 - utf8.encode(frame('')).length;
+        await host.deliver(frame('x' * padding));
+        expect((await stats).tun?.rxPackets, 27);
+        expect(client.readyGeneration, generation);
+        expect(client.pendingCount, 0);
+      },
+    );
+
+    for (final rejectRead in [false, true]) {
+      test(
+        'reattach ignores late write failure and old read (error: $rejectRead)',
+        () async {
+          final old = await attach();
+          final previousRead = host.read;
+          host.holdWrites = true;
+          final ended = expectLater(
+            api.stats(),
+            _failsWith('transport_disconnected'),
+          );
+          await host.requests({'core.stats': null});
+          final previousWrite = host.held.single;
+          channel.disconnect();
+          await ended;
+          expect(client.session, isNull);
+          final disconnected = events.whereType<ChannelDisconnected>().single;
+          expect(disconnected.generation, old);
+          expect(disconnected.error, isNull);
+          host.holdWrites = false;
+          final current = await attach();
+          expect(current, greaterThan(old));
+          expect(host.observes, 2);
+          expect(channel.sendTo(utf8.encode(_cancel(1)), old), isFalse);
+          final stats = api.stats();
+          final id = (await host.requests({'core.stats': null}))['core.stats']!;
+          if (rejectRead) {
+            previousRead.completeError(PlatformException(code: 'read'));
+          } else {
+            previousRead.complete(_response(id, {'rss': 123}));
+          }
+          previousWrite.completeError(PlatformException(code: 'write'));
+          await pumpEventQueue(times: 1);
+          expect(client.pendingCount, 1);
+          expect(channel.generation, current);
+          expect(client.readyGeneration, current);
+          expect(events.whereType<ChannelDisconnected>(), hasLength(1));
+          await host.reply(id, {
+            'rss': 456,
+            'tun': {'rxPackets': 18},
+          });
+          expect((await stats).tun?.rxPackets, 18);
+          expect(host.writes, isEmpty);
+          expect(client.pendingCount, 0);
+        },
+      );
+    }
+
+    test(
+      'a late write acknowledgement cannot free a new session queue slot',
+      () async {
+        final old = await attach();
+        host.holdWrites = true;
+        final ended = expectLater(
+          api.stats(),
+          _failsWith('transport_disconnected'),
+        );
+        await host.requests({'core.stats': null});
+        final oldWrite = host.held.single;
+        channel.disconnect();
+        await ended;
+        host.holdWrites = false;
+        final current = await attach();
+        host.holdWrites = true;
+        final pending = [
+          for (var i = 0; i < 32; i++)
+            expectLater(api.stats(), _failsWith('transport_disconnected')),
+        ];
+        await pumpEventQueue(times: 1);
+        expect(host.writes, hasLength(32));
+        oldWrite.complete();
+        await pumpEventQueue(times: 1);
+        final id = (jsonDecode(host.writes.first) as JsonMap)['id'] as int;
+        expect(channel.sendTo(utf8.encode(_cancel(id)), old), isFalse);
+        expect(client.readyGeneration, current);
+        expect(host.disconnects, isEmpty);
+        expect(
+          () => channel.sendTo(utf8.encode(_cancel(id)), current),
+          throwsStateError,
+        );
+        expect(host.writes, hasLength(32));
+        expect(channel.generation, isNull);
+        await Future.wait(pending);
+        expect(host.disconnects, [2]);
+        expect(client.readyGeneration, isNull);
+        expect(client.pendingCount, 0);
+      },
+    );
+
+    test('failed overflow disconnect prevents a new observation', () async {
+      await attach();
+      host.holdWrites = true;
+      final ack = host.disconnectAck = Completer<void>();
+      final frame = utf8.encode(_credit(35, 2));
+      for (var i = 0; i < 32; i++) {
+        channel.send(frame);
+      }
+      expect(() => channel.send(frame), throwsStateError);
+      await pumpEventQueue(times: 1);
+      expect(host.disconnects, [1]);
+      ack.completeError(PlatformException(code: 'disconnect'));
+      await expectLater(channel.attach(), throwsStateError);
+      expect(channel.generation, isNull);
+      expect(host.observes, 1);
+      expect(host.writes, hasLength(32));
+      expect(events.whereType<ChannelDisconnected>(), hasLength(1));
+    });
+
+    for (final failure in ['EOF', 'read', 'write', 'oversize']) {
+      test(
+        'unexpected $failure retires both a live watch and a pending RPC',
+        () async {
+          final generation = await attach();
+          final watch = expectLater(
+            api.watchTraffic(intervalMs: 250).toList(),
+            _failsWith('transport_disconnected'),
+          );
+          final ids = await host.requests({
+            'traffic.watch': _requests['traffic.watch'],
+          });
+          await host.open(ids['traffic.watch']!, 35, _sample(0));
+          expect(host.writes, [_credit(35, 4)]);
+          host.writes.clear();
+          host.holdWrites = true;
+          final rpc = expectLater(
+            api.stats(),
+            _failsWith('transport_disconnected'),
+          );
+          final id = (await host.requests({'core.stats': null}))['core.stats']!;
+          expect((client.pendingCount, client.watchCount), (1, 1));
+          final read = host.read;
+          final write = host.held.single;
+          switch (failure) {
+            case 'read':
+              read.completeError(PlatformException(code: 'read'));
+            case 'write':
+              write.completeError(PlatformException(code: 'write'));
+            case 'EOF':
+              read.complete('');
+            case 'oversize':
+              read.complete(_response(id, {'rss': 1, 'extra': '界' * 22000}));
+          }
+          await pumpEventQueue(times: 1);
+          expect(channel.generation, isNull);
+          await (rpc, watch).wait;
+          expect(client.session, isNull);
+          expect(client.readyGeneration, isNull);
+          expect((client.pendingCount, client.watchCount), (0, 0));
+          if (!write.isCompleted) {
+            write.completeError(PlatformException(code: 'write'));
+          }
+          if (!read.isCompleted) {
+            read.completeError(PlatformException(code: 'read'));
+          }
+          await pumpEventQueue(times: 1);
+          final lost = events.whereType<ChannelDisconnected>().single;
+          expect(lost.generation, generation);
+          expect(
+            lost.error,
+            isA<CoreMethodException>().having(
+              (e) => e.code,
+              'code',
+              'transport_disconnected',
+            ),
+          );
+          expect(host.writes, isEmpty);
+        },
+      );
+    }
+
+    test(
+      'owner cancellation between response and open sends no second cancel',
+      () async {
+        await attach();
+        const method = 'traffic.watch';
+        final watch = api
+            .watchTraffic(intervalMs: 250)
+            .listen((_) => fail('late sample'));
+        final id = (await host.requests({method: _requests[method]}))[method]!;
+        final cancelled = Completer<void>();
+        final frames = channel.frames.listen((_) {
+          expect(client.pendingCount, 0);
+          expect(client.watchCount, 1);
+          cancelled.complete(watch.cancel());
+        });
+        await host.open(id, 35, _sample(0));
+        await cancelled.future.timeout(const Duration(seconds: 2));
+        await frames.cancel();
+        await host.event(35, [_sample(1)]);
+        expect(host.writes, [_cancel(id)]);
+        expect((client.pendingCount, client.watchCount), (0, 0));
+      },
+    );
+  }
+}

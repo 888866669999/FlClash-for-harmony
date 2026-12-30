@@ -1,0 +1,352 @@
+part of 'observation_test.dart';
+
+final class _NoPlatform extends Fake implements BinaryMessenger {}
+
+const _engine = {'state': 'running', 'faults': <Object>[]};
+const _config = {
+  'seq': 9,
+  'mode': 'rule',
+  'logLevel': 'info',
+  'allowLan': false,
+  'ipv6': false,
+  'mixedPort': 0,
+  'tcpConcurrent': false,
+  'findProcessMode': 'off',
+  'selections': {'本地': 'REJECT'},
+  'fellBack': false,
+};
+const _requests = <String, JsonMap?>{
+  'engine.state': {'credit': 0},
+  'config.general': null,
+  'core.stats': {'view': 'detail'},
+  'traffic.watch': {
+    'intervalMs': 250,
+    'onlyProxy': false,
+    'credit': 0,
+    'maxBatchMs': 0,
+  },
+  'proxy.watch': {'credit': 0},
+  'connection.watch': {'credit': 0},
+  'dns.watch': {'credit': 0},
+};
+
+const _dns = {
+  'domain': 'example.test',
+  'type': 'A',
+  'initiator': 'client',
+  'delay': 4,
+  'time': 42,
+};
+
+JsonMap _selector(String selected, {List<String> members = const ['B', 'A']}) =>
+    {
+      'name': '本地',
+      'type': 'select',
+      'now': selected,
+      'all': members,
+      'testUrl': '',
+      'hidden': false,
+      'icon': '',
+      'emptyFallback': '',
+    };
+
+JsonMap _listing([String selected = 'B']) => {
+  'order': ['GLOBAL', '本地'],
+  'groups': [
+    {
+      ..._selector('本地', members: ['本地']),
+      'name': 'GLOBAL',
+      'hidden': true,
+    },
+    _selector(selected),
+  ],
+  'nodes': [
+    for (final name in ['A', 'B']) {'name': name, 'type': 'direct'},
+  ],
+};
+
+JsonMap _sample(int index) => {
+  'up': index,
+  'down': 2 * index,
+  'totalUp': 100 + index,
+  'totalDown': 200 + 2 * index,
+};
+
+JsonMap _peer(int id, [String network = 'tcp']) => {
+  'id': id,
+  'start': 42,
+  'network': network,
+  'sourceIp': '192.0.2.1',
+  'sourcePort': 12345,
+  'destinationPort': 443,
+  'host': 'example.test',
+  'inboundType': 'tun',
+  'chains': ['REJECT'],
+  'rule': 'MATCH',
+  'upload': 12,
+  'download': 34,
+};
+
+String _event(int sub, List<JsonMap> data) =>
+    _notification(r'$/event', {'sub': sub, 'data': data});
+
+String _response(int id, JsonMap result) =>
+    jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result});
+
+String _notification(String method, JsonMap params) =>
+    jsonEncode({'jsonrpc': '2.0', 'method': method, 'params': params});
+
+String _credit(int sub, int n) =>
+    _notification(r'$/credit', {'sub': sub, 'n': n});
+String _cancel(int id) => _notification(r'$/cancel', {'id': id});
+
+Matcher _failsWith(String code) =>
+    throwsA(isA<CoreMethodException>().having((e) => e.code, 'code', code));
+
+final class _OwnerHost {
+  final _reads = <int, Completer<String?>>{};
+  final held = <Completer<void>>[];
+  final writes = <String>[];
+  final disconnects = <int>[];
+  Completer<void>? disconnectAck;
+  Completer<void>? nextWrite;
+  bool attached = true;
+  bool holdWrites = false;
+  int observes = 0;
+  int lastId = 0;
+
+  Completer<String?> get read => _reads[observes]!;
+
+  Future<Object?> handle(MethodCall call) async {
+    switch (call.method) {
+      case 'disconnect' when call.arguments == null:
+        disconnects.add(observes);
+        attached = false;
+        await disconnectAck?.future;
+        return null;
+      case 'observe' when call.arguments == null:
+        if (!attached) throw PlatformException(code: 'not_attached');
+        observes++;
+        return 'attached';
+      case 'readFrame' when call.arguments == null:
+        if (_reads[observes]?.isCompleted == false) {
+          throw PlatformException(code: 'concurrent_read');
+        }
+        _reads[observes] = Completer<String?>();
+        return read.future;
+      case 'writeFrame':
+        final args = call.arguments as Map;
+        if (args.length != 1) throw PlatformException(code: 'write');
+        writes.add(args['frame'] as String);
+        nextWrite?.complete();
+        nextWrite = null;
+        if (holdWrites) {
+          final write = Completer<void>();
+          held.add(write);
+          await write.future;
+        }
+        return null;
+      default:
+        throw MissingPluginException(call.method);
+    }
+  }
+
+  // CoreObservation checks the serialized envelope, including key order.
+  Future<Map<String, int>> requests(Map<String, JsonMap?> expected) async {
+    await pumpEventQueue(times: 1);
+    expect(writes, hasLength(expected.length));
+    final ids = <String, int>{};
+    for (final raw in writes) {
+      final request = jsonDecode(raw) as JsonMap;
+      final method = request['method'] as String;
+      final id = request['id'] as int;
+      expect(id, greaterThan(lastId));
+      lastId = id;
+      ids[method] = id;
+      expect(
+        raw,
+        jsonEncode({
+          'jsonrpc': '2.0',
+          'id': id,
+          'method': method,
+          'params': ?expected[method],
+        }),
+      );
+    }
+    expect(ids.keys, unorderedEquals(expected.keys));
+    writes.clear();
+    return ids;
+  }
+
+  Future<void> deliver(String frame) async {
+    read.complete(frame);
+    await pumpEventQueue(times: 1);
+  }
+
+  Future<void> reply(int id, JsonMap result) => deliver(_response(id, result));
+
+  Future<void> event(int sub, List<JsonMap> data) => deliver(_event(sub, data));
+
+  Future<void> open(int id, int sub, JsonMap snapshot) =>
+      reply(id, {'sub': sub, 'snapshot': snapshot});
+
+  void finish() {
+    final ack = disconnectAck;
+    if (ack != null && !ack.isCompleted) ack.complete();
+    for (final read in _reads.values) {
+      if (!read.isCompleted) read.complete(null);
+    }
+    for (final write in held) {
+      if (!write.isCompleted) write.complete();
+    }
+  }
+}
+
+final class _ObservationFixture {
+  late _OwnerHost host;
+  late HarmonyObservationChannel channel;
+  late CoreClient client;
+  late RpcCoreApi api;
+  late List<ChannelEvent> events;
+
+  void prepare() {
+    final messenger = TestDefaultBinaryMessenger(_NoPlatform());
+    final platform = MethodChannel(
+      'org.flclash.harmony/ownerLab',
+      const StandardMethodCodec(),
+      messenger,
+    );
+    host = _OwnerHost();
+    messenger.setMockMethodCallHandler(platform, host.handle);
+    addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+    channel = HarmonyObservationChannel(platform);
+    client = CoreClient(channel);
+    api = RpcCoreApi(client);
+    events = [];
+    final listener = channel.events.listen(events.add);
+    addTearDown(listener.cancel);
+    addTearDown(() async {
+      await client.close();
+      await channel.close();
+      host.finish();
+      await messenger.platformMessagesFinished;
+      expect(messenger.pendingMessageCount, 0);
+    });
+  }
+
+  Future<String> answerHello() async {
+    final ids = await host.requests({
+      'core.hello': {
+        'protocol': {'min': 1, 'max': 1},
+        'client': {'name': 'flclash', 'version': ''},
+      },
+    });
+    expect(client.readyGeneration, isNull);
+    expect(client.pendingCount, 1);
+    final build = 'fixture-${host.observes}';
+    await host.reply(ids['core.hello']!, {
+      'protocol': 1,
+      'server': {'implementation': 'concord', 'version': '1', 'build': build},
+      'platform': {
+        'os': 'ohos',
+        'privileged': false,
+        'capabilities': ['tun.inherited', 'host.protect'],
+      },
+      'limits': {'maxMessage': 65536, 'maxBatchBytes': 50000},
+      'methods': _requests.keys.toList(),
+      'features': {'mitm': false, 'ech': false},
+      'engine': _engine,
+    });
+    return build;
+  }
+
+  Future<int> attach() async {
+    await channel.attach();
+    final generation = channel.generation!;
+    final ready = (client.ready(), client.ready()).wait;
+    final build = await answerHello();
+    final (hello, shared) = await ready;
+    expect(shared, same(hello));
+    expect(client.session, same(hello));
+    expect((hello.os, hello.protocol, hello.privileged), ('ohos', 1, false));
+    expect(hello.platformCapabilities, ['tun.inherited', 'host.protect']);
+    expect(hello.engine.state, EngineState.running);
+    expect(hello.engine.faults, isEmpty);
+    expect(hello.build, build);
+    expect(hello.methods, _requests.keys);
+    expect(client.readyGeneration, generation);
+    expect((events.last as ChannelConnected).generation, generation);
+    return generation;
+  }
+
+  Future<(HarmonyDashboard, Map<String, int>)> dashboard({
+    int firstSample = 5,
+  }) async {
+    await attach();
+    final board = HarmonyDashboard(api);
+    addTearDown(board.dispose);
+    final ids = await host.requests({
+      'engine.state': {'credit': 0},
+      'connection.watch': {'credit': 0},
+      'dns.watch': {'credit': 0},
+      'proxy.watch': {'credit': 0},
+      'traffic.watch': {'onlyProxy': false, 'credit': 0, 'maxBatchMs': 0},
+    });
+    expect((client.pendingCount, client.watchCount), (5, 5));
+    expect(board.engine, isNull);
+    expect(board.hasSnapshot, isFalse);
+    await host.open(ids['traffic.watch']!, 35, _sample(firstSample));
+    await host.open(ids['connection.watch']!, 37, {
+      'connections': [_peer(91)],
+    });
+    expect(board.hasSnapshot, isTrue);
+    await host.open(ids['engine.state']!, 32, _engine);
+    await host.reply(ids['dns.watch']!, {'sub': 34});
+    await host.open(ids['proxy.watch']!, 36, _listing());
+    expect(await board.snapshots.timeout(const Duration(seconds: 3)), isTrue);
+    expect(board.engine, client.session!.engine);
+    expect(board.container.read(coreStatusProvider), CoreStatus.connected);
+    expect((client.pendingCount, client.watchCount), (0, 5));
+    expect(host.writes, [
+      _credit(35, 4),
+      _credit(37, 4),
+      _credit(32, 4),
+      _credit(34, 4),
+      _credit(36, 4),
+    ]);
+    host.writes.clear();
+    return (board, ids);
+  }
+
+  void expectCleared(HarmonyDashboard board) {
+    final scope = board.container;
+    expect(board.engine, isNull);
+    expect(board.hasSnapshot, isFalse);
+    expect(scope.read(coreStatusProvider), CoreStatus.disconnected);
+    expect(scope.read(serviceFaultsProvider), isEmpty);
+    expect(scope.read(groupsProvider), isEmpty);
+    expect(scope.read(connectionBookProvider).count, 0);
+    expect(scope.read(requestsProvider).list, isEmpty);
+    expect(scope.read(requestCountProvider), 0);
+    expect(scope.read(dnsQueriesProvider).list, isEmpty);
+    expect(scope.read(dnsQueryCountProvider), 0);
+    expect(scope.read(trafficsProvider).list, isEmpty);
+    expect(scope.read(totalTrafficProvider), const Traffic());
+    expect((client.pendingCount, client.watchCount), (0, 0));
+  }
+
+  Future<void> waitForGroups(
+    HarmonyDashboard board,
+    bool Function(List<Group>) matches,
+  ) async {
+    final done = Completer<void>();
+    final watch = board.container.listen(groupsProvider, (_, groups) {
+      if (matches(groups) && !done.isCompleted) done.complete();
+    }, fireImmediately: true);
+    try {
+      await done.future.timeout(const Duration(seconds: 3));
+    } finally {
+      watch.close();
+    }
+  }
+}

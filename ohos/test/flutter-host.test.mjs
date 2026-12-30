@@ -5,43 +5,56 @@ import { compile } from './ets.mjs';
 const loadEntry = compile(new URL('../flutter/EntryAbility.ets', import.meta.url));
 const loadDocuments = compile(new URL('../flutter/Documents.ets', import.meta.url));
 
-function host(deviceType, { free = false, fault } = {}) {
+function host(deviceType, { free = false, fault, api = 26 } = {}) {
   const sent = [];
   const channels = new Map();
   const lifecycle = [];
   let subscriptions = 0;
   let queries = 0;
+  const timers = new Set();
   class FlutterAbility {
     onWindowStageCreate() { lifecycle.push('create'); }
     onWindowStageWillDestroy() { lifecycle.push('destroy'); }
     onForeground() { lifecycle.push('foreground'); }
+    onBackPressed() { lifecycle.push('back'); }
     configureFlutterEngine() { lifecycle.push('configure'); }
     cleanUpFlutterEngine() { lifecycle.push('cleanup'); }
   }
   class MethodChannel {
     constructor(messenger, name) { channels.set(name, this); }
     setMethodCallHandler(handler) { this.handler = handler; }
-    invokeMethod(...args) { sent.push(args); }
+    invokeMethod(...args) {
+      if (fault === 'send') throw new Error('no engine');
+      sent.push(args);
+    }
   }
-  const deviceInfo = { deviceType, DeviceTypes: { TYPE_2IN1: '2in1' }, sdkApiVersion: 26 };
+  const deviceInfo = { deviceType, DeviceTypes: { TYPE_2IN1: '2in1' }, sdkApiVersion: api };
   const out = {};
   loadEntry(out, id => ({
     '@kit.BasicServicesKit': { deviceInfo },
     '@kit.PerformanceAnalysisKit': { hilog: { info() {}, warn() {} } },
     '@ohos/flutter_ohos': { FlutterAbility, MethodChannel },
     './Documents': { Documents: class {} },
-  })[id]);
+  })[id], undefined, callback => { timers.add(callback); return callback; }, timer => timers.delete(timer));
   const app = new out.default();
+  app.context = { terminateSelf: async () => lifecycle.push('exit') };
   const engine = { getDartExecutor: () => ({ getBinaryMessenger: () => ({}) }) };
   class MainWindow {
     listener = new Set();
+    closing = new Set();
     constructor(mode) { this.free = mode; }
+    async minimize() { lifecycle.push('minimize'); }
     isInFreeWindowMode() {
       queries++;
       if (fault === 'query') throw new Error('no query');
       return this.free;
     }
     on(name, callback) {
+      if (name === 'windowWillClose') {
+        if (fault === 'close') throw new Error('no close listener');
+        this.closing.add(callback);
+        return;
+      }
       subscriptions++;
       if (fault === 'listen') throw new Error('no listener');
       assert.equal(name, 'freeWindowModeChange');
@@ -49,6 +62,7 @@ function host(deviceType, { free = false, fault } = {}) {
     }
     off(name, callback) {
       if (fault === 'off') throw new Error('closed');
+      if (name === 'windowWillClose') return assert.ok(this.closing.delete(callback));
       assert.equal(name, 'freeWindowModeChange');
       assert.ok(this.listener.delete(callback));
     }
@@ -84,7 +98,16 @@ function host(deviceType, { free = false, fault } = {}) {
         { method: 'desktopLayout' }, { success: result => { value = result; } });
       return value;
     },
-    sent, lifecycle, channels,
+    observeClose() {
+      channels.get('org.flclash.harmony/platform').handler.onMethodCall(
+        { method: 'observeWindowClose' }, { success: value => assert.equal(value, null) });
+    },
+    back: () => app.onBackPressed(),
+    background: args => new Promise(resolve => app.onMethodCall({ method: 'background', args },
+      { success: resolve, error: resolve })),
+    pop: () => app.popSystemNavigator(),
+    get closing() { return current.closing; },
+    sent, lifecycle, channels, timers,
   };
 }
 
@@ -340,6 +363,87 @@ test('window failure preserves PC identity and keeps the Flutter lifecycle intac
       app.destroy();
       assert.deepEqual(app.lifecycle, ['create', 'configure', 'destroy']);
     }
+  }
+});
+
+function windowHost(type = '2in1', options) {
+  const app = host(type, options);
+  app.create();
+  app.configure();
+  app.desktop();
+  assert.equal(app.closing.size, 0);
+  app.observeClose();
+  return app;
+}
+
+test('only an opted-in desktop window subscribes; back always belongs to Flutter', () => {
+  for (const [type, options, count] of [
+    ['phone', {}, 0], ['tablet', { free: true }, 1], ['2in1', { api: 14 }, 0], ['2in1', { api: 15 }, 1],
+  ]) {
+    const app = windowHost(type, options);
+    app.observeClose();
+    app.back();
+    assert.equal(app.lifecycle.at(-1), 'back');
+    assert.equal(app.closing.size, count);
+  }
+  const retry = windowHost('2in1', { fault: 'close' });
+  assert.equal(retry.closing.size, 0);
+  retry.resume(false);
+  assert.equal(retry.closing.size, 1);
+});
+
+test('a title-bar request coalesces clicks; SystemNavigator.pop allows exactly one termination', async () => {
+  const app = windowHost();
+  const [close] = app.closing;
+  const first = close();
+  assert.equal(close(), first);
+  assert.equal(app.sent.length, 1);
+  assert.deepEqual(app.sent[0].slice(0, 2), ['windowCloseRequested', 1]);
+  app.sent[0][2].success(true);
+  assert.equal(await first, true);
+  const exit = close();
+  assert.equal(app.pop(), true);
+  app.sent[1][2].success(true);
+  assert.equal(await exit, false);
+  assert.equal(app.timers.size, 0);
+  assert.ok(!app.lifecycle.includes('exit'));
+  assert.equal(app.pop(), true);
+  assert.equal(app.lifecycle.at(-1), 'exit');
+});
+
+test('a missing or failed close handler never wedges the system window', async () => {
+  for (const fault of ['send', 'error', 'notImplemented', 'timeout', 'success']) {
+    const app = windowHost('2in1', { fault });
+    const pending = [...app.closing][0]();
+    if (fault === 'timeout') [...app.timers][0]();
+    else if (fault !== 'send') app.sent[0][2][fault](false);
+    assert.equal(await pending, false);
+    if (fault !== 'send') assert.equal(await app.background(app.sent[0][1]), 'background');
+    assert.equal(app.timers.size, 0);
+  }
+});
+
+test('late replies cannot carry a close over to another window, mode or engine', async () => {
+  for (const change of ['window', 'mode', 'engine', 'stage']) {
+    const app = windowHost('tablet', { free: true });
+    const old = app.closing;
+    const [close] = old;
+    const pending = close();
+    if (change === 'window') { app.replaceWindow(); app.resume(true); }
+    if (change === 'mode') { app.toggle(false); app.toggle(true); }
+    if (change === 'engine') { app.configure(app.replacement()); app.cleanup(); app.desktop(); app.observeClose(); }
+    if (change === 'stage') { app.destroy(); app.create(); }
+    assert.equal(old.has(close), false);
+    assert.equal(await pending, change === 'mode');
+    assert.equal(await close(), false);
+    const fresh = [...app.closing][0]();
+    app.sent[0][2].success(false);
+    assert.equal(await app.background(app.sent[0][1]), 'background');
+    assert.equal(await app.background(app.sent.at(-1)[1]), null);
+    assert.equal(app.lifecycle.filter(step => step === 'minimize').length, 1);
+    app.sent.at(-1)[2].success(true);
+    assert.equal(await fresh, true);
+    assert.equal(app.timers.size, 0);
   }
 });
 

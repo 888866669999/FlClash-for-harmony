@@ -66,9 +66,13 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 - [代理页实挂回归](../test/desktop_test.dart.in)：同一主页在 368 × 834、800 × 780、1100 × 500、1707 × 1043 与 320 × 697 间切换，核对标准布局实际首行、侧栏、底栏、定位与测速入口、选中徽标和页面实例。从展开侧栏直接恢复到最窄窗时，系统视口可能比导航状态先缩小一帧。[窗口适配层](ohos_window.dart)按当前视口限制侧栏占宽，给内容保留 320 逻辑像素，窗口更窄时则保留全部宽度。侧栏及动画、导航断点和代理列数仍由上游控制。
 - API 26 电脑模拟器：同一进程实测物理尺寸 700 × 1586、1530 × 1480、2091 × 1020、3120 × 1955 分别显示 2、3、4、6 列。最窄窗口 608 × 1394 扣去 70 像素系统标题栏，Flutter 收到 608 × 1324，像素比 1.9。曾捕获电源按钮压窄；两轮复测停稳后四次约 176 × 175，尚不能证明动画逐帧无变形。
 
-用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试，未在 MatePad 上运行本包。
+用 48 个合成直连节点在电脑模拟器缩放、切换「配置」和「代理」、重启，选中项保持。手机模拟器验证底栏切页、文件导入、另存字节一致与取消；平板模拟器验证深色、侧栏折叠、普通浮窗与全屏往返。电脑实际报告 `free=true`；平板自由多窗事件往返目前只有模拟测试。
 
-**窗口恢复未通过**：API 26 电脑模拟器在同一进程最小化后回到前台，曾出现内容区全黑或图标黑块。此时仍可收到生命周期和网络事件。回归需对比恢复前后画面，包括侧栏图标、选中标记和操作区，不能只检查日志或等待窗口缩放后再截图。尚未确认真机是否受影响。
+**窗口恢复分设备验收**：API 26 电脑模拟器曾在约 2.7 秒后台后出现黑屏及着色器编译错误，短时返回则有成功记录。另一次测试中 Windows 记录模拟器进程自身崩溃，两者尚无共同归因。回归需对比恢复前后画面，包括侧栏图标、选中标记和操作区，不能只检查日志或等待窗口缩放后再截图。
+
+API 26 MatePad 的普通 ARM64 Debug 包在 1840 × 2800 竖屏全屏下通过首次声明、侧栏打开「工具」、系统返回和「常规」禁用项检查。在「常规」和「主题」分别退至后台约 4.4 秒和 21 秒，均回到同一进程、窗口和页面；两次都出现渲染表面重建，未见着色器错误或黑屏。「主题」切到浅色再恢复自动，画面与选中标记相符。该轮没有连接 VPN，未覆盖真实自由多窗、标题栏关窗或后续的关窗编号改动。
+
+普通包向窗口阶段请求 `setWindowRectAutoSave(true)`，由系统决定何时记忆与恢复。只有桌面交互模式才监听 `windowWillClose`；[标题栏回归](../test/window_close_test.dart.in)检查实时读取「退出时最小化」，交给上游 `handleClose()`。最小化前保存偏好；同次点击共享结果，异步保存后必须匹配原请求编号才能收起窗口。已知的最小化失败或退出自由多窗会保留当前窗口。显式退出仍走上游清理；通道不可用或等待超过 10 秒则放行。Ctrl+W 保留 `handleClose(false)`，系统返回仍交给 Flutter。
 
 ### 配置编辑器
 
@@ -83,14 +87,29 @@ $node = "$env:HARMONY_CLI_HOME/tool/node/node.exe"
 
 API 26 电脑模拟器：进入「工具 → 主题 → 字体」，[原版选择器](../../lib/views/font_family.dart)能预览不同字形，搜索 `CoND` 只匹配 `HarmonyOS-Sans-Condensed`。选中后退出应用，覆盖安装新包并冷启动，主题预览和勾选保留。搜索 `notdef` 无结果，清空搜索后选择「默认」，主题页和勾选均恢复。这台模拟器显示 9 个已安装字体族，不含「默认」；数量随系统变化，不能用固定数量验收真机。
 
+### 系统主题色
+
+普通包通过[宿主](ProfileLinkEntry.ets)实现仓内 [dynamic_color](../../plugins/dynamic_color/lib/dynamic_color.dart) 的原通道。启动时读取系统资源 `sys.color.brand`；无完整 Android 调色板时返回空，读取颜色失败也返回空，由上游使用默认值。用户选择的配色仍优先。这里不监听系统主题色的实时变化。
+
 ## 开发包的边界
 
 - [原生入口](EntryAbility.ets)提供目录、包信息、系统版本、后台与窗口通道。[文件桥](Documents.ets)通过 `DocumentViewPicker` 读写一个本地常规文件，最多 32 MiB，禁止覆盖非空目标。取消与失败分开返回。应用使用上游偏好文件与 SQLite，不读取另一个包的数据。
-- [本地恢复](backup-projection.mjs)在系统选择器没有文件路径时直接读取已选 ZIP 的字节，在原有后台任务内使用内存流解压，不写第二份 ZIP。路径与 WebDAV 入口共用原有暂存、版本检查、确认和应用流程。见[路径与字节对照](../test/backup_bytes_test.dart.in)。
+- [配置导出](../test/profile_export_test.dart.in)只在普通包处理上游计算的建议名。替换控制符和文件名禁用字符，对点开头或保留设备名加前缀。不改显示标签、内部文件名、扩展名大小写和字节；文档通道仍拒绝路径。
+- [本地恢复](backup-projection.mjs)在系统选择器没有文件路径时直接读取已选 ZIP 的字节，在原有后台任务内使用内存流解压，不写第二份 ZIP。取消不提示，选择器报错只提示一次，两者均不发起恢复。路径与 WebDAV 入口共用原有暂存、版本检查、确认和应用流程。见[路径与字节对照](../test/backup_bytes_test.dart.in)。
 - [后端](ohos_backend.dart)通过 `concord_start`、`FfiFrameChannel`、`CoreClient` 与 `RpcCoreApi` 接入真实核心，校验协议 1、OHOS、非特权身份与会话代次。重连只重建会话。UI 与核心同进程，内存卡只计一次进程 RSS。
 - 普通包和 `-VpnOwnerCheck` 仅声明 `INTERNET` 与 `GET_NETWORK_INFO`：前者由 UI 进程观察默认网络，后者由扩展监听。两个模拟器实验包及 `-VpnCheck` 只声明 `INTERNET`。API 26 真机使用普通调试 Profile 安装含 `READ_PASTEBOARD` 的验收包时曾返回 `9568289`。保留系统文件选择入口；键盘输入不等于应用获准读取其他应用的剪贴板，跨应用粘贴导入仍待验证。
-- 普通包沿用上游启动时的资源检查。声明流程通过并完成初始化后，应用每 20 分钟按上游设置检查到期资源，已启用自动更新的订阅可能访问网络。没有后台准时执行保证，Android 专用的崩溃降级机制也未移植。实验及验收包不挂载这两个更新入口。VPN 自启仍关闭；VPN 按钮报告启动失败，不伪造已连接。用合成配置验证，不要导入个人订阅。
+- 普通包沿用上游启动时的资源检查。声明流程通过并完成初始化后，应用每 20 分钟按上游设置检查到期资源，已启用自动更新的订阅可能访问网络。没有后台准时执行保证，Android 专用的崩溃降级机制也未移植。实验及验收包不挂载这两个更新入口。用合成配置验证，不要导入个人订阅。
 - 保留上游 `CoreBackend` 与 FFI，只在鸿蒙后端协调启动、停止和重连。系统 VPN 必须由 `VpnExtensionAbility` 管理。核心放在哪个进程仍取决于真机验证，**同一产品不能同时运行两个 Concord**。见[进程边界](../research/flutter-migration.md#单核心与跨进程边界)。
+
+### 普通包的启动与后台
+
+[常规 → 启动与后台](../../lib/views/config/general.dart)保留上游的行和顺序。普通包投影把「自动运行」固定显示为关，开关和整行都不可点击；「按需运行」不能进入。页脚复用本地化文案「自动运行 / 按需运行：不可用」。两项不改写已保存的 `autoRun` 或 `excludeSSIDs`。
+
+- 「自动运行」指打开应用时启动代理，不是开机启动或资源自动更新。[投影](project.mjs)让 OHOS 恢复时忽略 `autoRun`，VPN 偏好恢复和写入都强制 `enable: false`，请求启动会报告失败。切到桌面交互不会出现系统自启动选项。
+- 「按需运行」依赖 SSID。OHOS 启动时跳过定位权限刷新，网络事件不提供 SSID，`readSsid` 返回 `null`，不能按 Wi-Fi 名称排除网络。
+- 「退出时最小化」仍可切换。`background` 只向[宿主](EntryAbility.ets)请求最小化窗口，不保证后台保活。
+
+用 [Node 设置测试](../test/flutter-startup-settings.test.mjs)核对启动条件和投影范围，用[投影测试](../test/flutter-projection.test.mjs)核对缺失、重复锚点会被拒绝。[CPF 组件测试](../test/startup_settings_test.dart.in)位于普通包副本的 `test/ohos_native/startup_settings_test.dart`，检查已存开、关两种状态、禁用语义和文案排版，点击禁用项和切换最小化后复查偏好。
 
 ## 网络与二维码导入
 
@@ -153,12 +172,25 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 
 - [客户端桥](../test/owner/client.cpp)仅注册控制交换、请求观察端点、读取清理回执三个方法。每次调用前检查本进程已加载 Flutter 和客户端库，且没有加载所有者桥或 Concord。入口只在子进程启动后动态加载[回环服务](../test/owner/LoopbackOwner.ets)。启动前必须明确得到端点不存在的答复；空响应、非空锁、其他实例均不可当作空闲。
 - [观察端点](../native/observation_port.cpp)通过应用私有控制连接传递匿名套接字，不开放额外的网络监听。只在运行中的同一实例、同一代且已完成首检时交接。每次重新监听都主动唤醒鸿蒙事件循环；读写失败只关闭当前观察会话。
-- [仪表盘观察](ohos_dashboard.dart)在独立的 Riverpod 容器中接收引擎故障、连接和流量。复用上游连接簿、请求历史与统计卡；请求数仅代表本次观察，不推算离线期间的开闭。重新订阅从新快照开始，不设置运行时钟，不加载普通包的 CoreManager。实验采样使用 250 ms，省略间隔时为核心默认的一秒。
-- [客户端](../test/owner/main.dart.in)以原版 CoreClient 和 RpcCoreApi 在首包后建立观察，断开并释放客户端连接，暂停 5.8 秒后重新发现同一实例。两次都要完成握手、引擎状态、配置、详细统计、代理组、连接和六次流量采样，接回时还要确认收包数增长。两段都必须有新的回包。每次检查比对 ICMP 回包、`icmpEcho` 和 `rxPackets` 各增一、无丢包或发送错误。延时是本机回环检查的实测耗时，向上取整到毫秒，不是代理节点延迟。
-- [转发范围](vpn/CoreObservation.ets)只允许约定的握手、只读查询、订阅及其流控与取消，不包含配置写入或启动停止命令。请求最多 1024 字节，单个返回帧最多 64 KiB。超限或格式不符按断连处理；不要用实验帧上限判断大配置是否已支持。
+- [观察通道](vpn/CoreObservation.ets)只允许协议 1 握手、指定只读查询、订阅及其流控与取消。订阅以零额度起步，`$/credit` 按 `sub` 每次补 1–4，`$/cancel` 用原请求 `id`。请求最多 1024 字节，单个返回帧最多 64 KiB。超限或格式不符按断连处理，不支持大快照分帧、任意 RPC、切组、测速、配置写入或启停。
+
+### 五路只读观察与仪表盘卡片
+
+两种持核投影共用 [HarmonyDashboard](ohos_dashboard.dart)。每代观察新建独立的 Riverpod 容器，不选本地配置、不连接本地核心、不挂载完整 `CoreManager`。持续订阅 `engine.state`、`connection.watch`、`traffic.watch`、`proxy.watch` 和 `dns.watch`。收到引擎状态、连接快照并完成首次代理组构建后，`snapshots` 才就绪。连接簿与请求历史只统计本次观察，不推算离线期间的开闭。
+
+- **代理组**：`watchProxies()` 不再只取首帧。先收 `ProxiesReset`，再把增量按序交给上游 [ProxyWorker](../../lib/core/api/proxy_worker.dart) 构组，写入 `groupsProvider`。`selectedMap` 为空，选中状态来自远端，不写回用户偏好。`resync` 时重开订阅，用新快照替换旧状态；空 `order` 清空可见组，旧订阅的迟到事件不能覆盖新结果。流报错、结束、检测到代次失效或 worker 失败时结束观察，关闭 worker、取消订阅，清空组、连接、请求、DNS 与流量；这不等于停止持核服务。
+- **DNS** 使用 `watchDns()`，只接受 `{"credit":0}` 首请。没有初始快照，也无需查询真实域名才能显示仪表盘。查询历史只收经上游 `dnsQueryOf` 映射的实际条目，计数额外加上核心报告的 `dropped`。断开时历史和计数一起清零。
+- **流量**：`traffic.watch` 使用 `onlyProxy: false`、`maxBatchMs: 0`，实验间隔 250 ms，省略间隔时默认 1 秒。`trafficsProvider` 保留最近 30 个上下行速率样本，`totalTrafficProvider` 直接取核心的 `totalUp/totalDown`，不是速率样本之和、仅代理流量或订阅额度。
+- **展示** 仅 x64 的 [OwnerTrafficApp](../test/owner/main.dart.in) 在五路订阅均打开后接入展示容器。复用[原版流量卡片](../../lib/views/dashboard/widgets/traffic.dart)，移动密度一张 `NetworkSpeedCard`，桌面密度分上传、下载两张 `SpeedCard`。原版 [ConnectionStatsCard](../../lib/views/dashboard/widgets/connection_stats.dart) 读取当前连接簿、请求数和 DNS 查询数，禁用点击和焦点。解绑时移除统计卡、清空曲线并归零，接回时换卡片实例。实验入口没有完整首页或代理操作页。[组件测试](../test/owner/observation_widgets.dart.in)中的 `ProxyCard` 选中徽标 B → A 只验证远端变更的显示。
+
+### 持核实验复核
+
+- [客户端](../test/owner/main.dart.in)在首包后观察，释放连接、暂停 5.8 秒再接回同一实例。每段限 6 秒，握手后读 `config.general` 和 `core.stats(detail)`，核对快照、至少 6 个流量样本、累计值不倒退、组列表非空且首组为 `GLOBAL`、组名和成员名非空。展示前和取得样本后均须确认五路就绪，核对 `watchCount/pendingCount` 为 `5/0`，释放后为 `0/0`，接回时 `rxPackets` 增长。两段都必须有新的回包。每次回环检查比对 ICMP 回包、`icmpEcho` 和 `rxPackets` 各增一、无丢包或发送错误。延时是本机回环检查的实测耗时，向上取整到毫秒，不是代理节点延迟。
 - 按本轮两个不同的 PID 核对：子进程一次 `hello.verified`、至少三次 `owner.echo`，第二次在 `disconnect.ok` 和 `attach.ok` 之间。停止顺序为 `extension.tun_stopped`、`extension.stopped`、`owner.closed`。客户端只在校验本次停止回执并再次确认端点消失后报告 `cleanup.ok` 与 `PASS`。另查子进程已退出且界面进程仍在。禁止手动清除未确认的锁。
 
-API 26 电脑模拟器的三轮独立回环验证均依次报告 `start.ok → running.ok → observe.ok → disconnect.ok → attach.ok → resume.ok → checks.ok → stop.ok → cleanup.ok → PASS`。用 `-OwnerLab -KeepWork` 构建后，在对应投影目录执行 `flutter test --no-pub build/observation_test.dart`（使用 CPF）可单独复查乱序、补充额度、迟到读写和断流。
+**API 26 电脑模拟器**：五路持续订阅版本的独立回环验证依次报告 `start.ok → running.ok → observe.ok → disconnect.ok → attach.ok → resume.ok → checks.ok → stop.ok → cleanup.ok → PASS`。客户端断开约 5.92 秒，期间收到第二次回包，接回后收到第三次。子进程只握手一次，依次停止隧道、扩展和所有者；清理回执后子进程退出，界面进程仍在。较早的四路版本断开约 5.83 秒，未覆盖 DNS。此实验不是远端代理切换、系统 VPN、真实 DNS 流量或画面逐帧验收。
+
+用 `-OwnerLab -KeepWork` 构建后，在对应投影目录使用 CPF 执行 `flutter test --no-pub build/observation_test.dart`，复查乱序、补充额度、迟到读写、断流、DNS 事件及丢弃计数、代理增量与重同步、worker 失败及两种密度的卡片解绑和接回。写入已有 32 个未完成请求时，下一次有效写会结束观察并请求宿主断连，防止遗漏取消或额度。须等断连确认方可接回，失败或 6 秒内未确认时不在该通道重试。
 
 该包不注册 VPN 扩展或配置链接，不导入个人配置。只有本机数据报端点与固定拒绝规则，正常持有上限为 60 秒。这里断开的是客户端对象，不是杀死界面进程；启动方退出会终止 Ark 子进程。真机扩展持核见[单独的验收流程](#arm64-扩展持核验收)，切网和后台寿命仍需单独验证。
 
@@ -193,7 +225,7 @@ API 26 电脑模拟器的三轮独立回环验证均依次报告 `start.ok → r
 
 ## ARM64 扩展持核验收
 
-此模式只验证进程边界和原生数据通路，不是普通版的电源按钮。与上面的 `-VpnCheck` **共用调试包名** `org.flclash.harmony.vpncheck`，不能同时安装。串行构建，先核对没有在运行或尚未确认清理的测试，再切换版本。覆盖安装可能保留旧数据，不代表一个全新的环境。
+此模式验证进程边界和原生数据通路，不是普通版的电源按钮。[手动验收界面](../test/owner/vpn.dart.in)调用 `runOwnerCheck`，共用[五路只读观察](#五路只读观察与仪表盘卡片)，未接入 `onDashboard` 的卡片展示。与上面的 `-VpnCheck` **共用调试包名** `org.flclash.harmony.vpncheck`，不能同时安装。串行构建，先核对没有在运行或尚未确认清理的测试，再切换版本。覆盖安装可能保留旧数据，不代表一个全新的环境。
 
 ```powershell
 ./ohos/flutter/build.ps1 -Abi arm64-v8a -VpnOwnerCheck
@@ -249,6 +281,29 @@ Windows 下先完成根 Flutter 测试，再用 CPF 跑投影。两者并发可�
 
 [project.mjs](project.mjs) 拷贝当前工作树的源码、资源和插件，不修改根仓库和子模块。按上游源码匹配次数应用平台补丁；缺少或重复锚点时停止。CPF 临时用 SDK Material 导出替代 `material_ui 1.12.0`，去掉其不再使用的 `cupertino_ui 1.1.7`。仅扩展持核测试入口直接导入 `material_ui`，该投影还校验其依赖类型为直接依赖。普通包将既有的 `url_launcher_platform_interface 2.3.2` 改列为直接依赖，不换版本或来源；单独加入 [zxing2 0.2.4](https://pub.dev/packages/zxing2)（BSD-3-Clause），版本与归档 SHA-256 在投影脚本中固定，构建前后核对整份锁文件。其余锁文件变化一律拒绝。投影关闭桌面 `native` 与 `setup` 构建项，单独校验 SQLite 映射。
 
-界面检查对比五个 UI 目录和三份响应式源文件；普通包本基线 257 份中 250 份逐字节一致。七个例外为内存卡及两种编辑布局的同进程判断、[记录列表](../../lib/features/connection/record_feed.dart)的输入事件、添加配置菜单的二维码分流条件、无路径文档的备份恢复入口和视图状态文件内的日志导出。实验投影不改后三项。另检查 Prism 的 `lib`、着色器、依赖声明、备份动作、解压入口、应用管理栈及上游的 `app_manager.dart` 和 `theme_manager.dart`。只有已登记的适配可与源文件不同。两个包共享同一份 `harmonyDesktop`，应用侧仅重新导出 Prism 的定义。更新上游时只维护确实需要的平台差异，不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
+### 投影统计与差异清单
+
+[构建脚本](build.ps1)在 CPF 解析依赖后执行 `verify`。若用 `-KeepWork` 保留了对应副本，可从仓库根目录按实际 ABI 和模式复查。**一次只选匹配当前副本的一行**；同一 ABI 的不同模式共用目录，不能在普通包副本上验证持核包。
+
+```powershell
+node ohos/flutter/project.mjs verify x64
+node ohos/flutter/project.mjs verify x64 owner-lab
+node ohos/flutter/project.mjs verify arm64 vpn-owner
+```
+
+以成功输出的 JSON 为准。`mode: ordinary` 的命令不带模式参数。`frontend.total` 只计 `lib/{views,pages,widgets,ui,features}` 下的文件及 `lib/common/layout.dart`、`lib/providers/app.dart`、`lib/providers/state/navigation.dart`。`identical` 是与当前工作树逐字节相同的文件数，`adapted` 列出实际不同且与脚本预期一致的路径。当前普通包 x64 为 **249/257**，八个例外如下；这是源码比较，不是功能完成率、页面可达性或运行验收。
+
+| `frontend.adapted` | 差异范围 |
+| --- | --- |
+| `lib/features/connection/record_feed.dart` | 切换输入模式时解除悬停或按压 |
+| `lib/providers/app.dart` | 仅普通包：用 UTF-8 字节导出日志 |
+| `lib/views/backup_and_restore.dart` | 仅普通包：无路径时用所选 ZIP 的字节恢复 |
+| `lib/views/config/general.dart` | 仅普通包：[启动与后台](#普通包的启动与后台)的两项限制和页脚 |
+| `lib/views/dashboard/dashboard.dart` | 网格布局编辑内存卡时判断核心是否同进程 |
+| `lib/views/dashboard/flow.dart` | 流式布局编辑内存卡时使用同一判断 |
+| `lib/views/dashboard/widgets/memory_info.dart` | 同进程只计一次 RSS |
+| `lib/views/profiles/add.dart` | 仅普通包：二维码入口分流 |
+
+三处内存判断共用 `SupportPlatform.coreInProcess`。Prism、备份动作与解压入口、应用与主题管理器、编辑器和各模式注入源码另行比对，不计入这个分母。应用侧只重新导出 Prism 的 `harmonyDesktop`。持核等模式的差异须各看当次 `verify` 输出，失败时先排查副本与源码是否匹配，不能从普通包数量推算。更新上游时不复制整页、不修改生成文件、不跳过锁文件或页面比对。具体门禁见[同步手册](../research/upstream-sync.md#共享客户端的同步门禁)。
 
 普通包的日志由上游任务生成文本，经 UTF-8 编码后直接交给系统文档通道，不在应用目录写入明文临时日志。取消保存不生成文件，错误仍按原调用链上报；备份归档与恢复目录的生命周期仍由上游 BackupAction 管理。

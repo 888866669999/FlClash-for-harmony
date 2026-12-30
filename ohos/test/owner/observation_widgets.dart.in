@@ -1,0 +1,350 @@
+part of 'observation_test.dart';
+
+const _phone = Size(480, 800);
+const _desktop = Size(900, 840);
+
+Future<ValueChanged<ProviderContainer?>> _mountTrafficApp(
+  WidgetTester tester, {
+  required bool mobile,
+}) async {
+  setTestView(tester, mobile ? _phone : _desktop);
+  tester.platformDispatcher.localesTestValue = const [Locale('en')];
+  addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+  late ValueChanged<ProviderContainer?> show;
+  await tester.pumpWidget(
+    OwnerTrafficApp(onReady: (callback) => show = callback),
+  );
+  await tester.pumpAndSettle();
+  expect(find.byType(Navigator), findsNothing);
+  _expectLayout(mobile: mobile);
+  _expectIdle(tester, mobile: mobile);
+  return show;
+}
+
+void _expectLayout({required bool mobile}) {
+  expect(find.byType(NetworkSpeedCard), mobile ? findsOneWidget : findsNothing);
+  expect(find.byType(SpeedCard), mobile ? findsNothing : findsNWidgets(2));
+}
+
+void _expectCharts(WidgetTester tester, List<double> up, List<double> down) {
+  final charts = find.bySubtype<LineChart>();
+  expect(charts, findsNWidgets(2));
+  for (final (index, values) in [up, down].indexed) {
+    final chart = charts.at(index);
+    expect(tester.widget<LineChart>(chart).values, values);
+    final plot = find.descendant(of: chart, matching: find.byType(CustomPaint));
+    final heights = <double>[];
+    expect(
+      tester.renderObject(plot),
+      paints..everything((method, args) {
+        if (method == #drawPath &&
+            (args[1] as Paint).style == PaintingStyle.stroke) {
+          heights.add((args.first as Path).getBounds().height);
+        }
+        return true;
+      }),
+    );
+    expect(heights, hasLength(1));
+    expect(heights.single, values.every((v) => v == 0) ? 0 : greaterThan(0));
+  }
+}
+
+void _expectIdle(WidgetTester tester, {required bool mobile}) {
+  expect(find.byType(ConnectionStatsCard), findsNothing);
+  expect(find.text('0 B/s').hitTestable(), findsNWidgets(2));
+  expect(find.text('Total 0 B'), findsNWidgets(2));
+  if (!mobile) expect(find.text('Peak 0 B/s'), findsNWidgets(2));
+  _expectCharts(tester, const [], const []);
+}
+
+extension on _ObservationFixture {
+  Future<void> _unmountTrafficApp(
+    WidgetTester tester,
+    ValueChanged<ProviderContainer?> show,
+    HarmonyDashboard board, {
+    required bool mobile,
+  }) async {
+    show(null);
+    await tester.runAsync(board.dispose);
+    await tester.pumpAndSettle();
+    _expectIdle(tester, mobile: mobile);
+    expect((client.pendingCount, client.watchCount), (0, 0));
+    await tester.pumpWidget(const SizedBox.shrink());
+    show(null);
+    expect(tester.takeException(), isNull);
+  }
+
+  void widgetTests() {
+    testWidgets('owner stats poll the live book across a resize, read only', (
+      tester,
+    ) async {
+      final show = await _mountTrafficApp(tester, mobile: true);
+      final (board, _) = (await tester.runAsync(dashboard))!;
+      show(board.container);
+      final stats = find.byType(ConnectionStatsCard);
+      Finder count(String value) =>
+          find.descendant(of: stats, matching: find.text(value));
+      await tester.pumpAndSettle();
+      expect(stats, findsOneWidget);
+      expect(count('1'), findsNWidgets(2));
+      expect(count('0'), findsOneWidget);
+      await tester.runAsync(() async {
+        await host.event(37, [
+          {
+            'opened': [_peer(92), _peer(93)],
+          },
+        ]);
+        await host.event(34, [_dns, _dns]);
+      });
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(count('3'), findsNWidgets(2));
+      expect(count('2'), findsOneWidget);
+      tester.view.physicalSize = _desktop;
+      await tester.pumpAndSettle();
+      expect(count('3'), findsNWidgets(2));
+      expect(count('2'), findsOneWidget);
+      final before = List.of(host.writes);
+      await tester.tapAt(tester.getCenter(count('2')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Navigator), findsNothing);
+      expect(host.writes, before);
+      expect(host.observes, 1);
+      await _unmountTrafficApp(tester, show, board, mobile: false);
+    });
+
+    testWidgets('remote picks move the upstream proxy card badge', (
+      tester,
+    ) async {
+      final (board, _) = (await tester.runAsync(dashboard))!;
+      setTestView(tester, const Size(600, 700));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: board.container,
+          child: TestApp(
+            includeNavigatorKey: false,
+            locale: const Locale('en'),
+            child: Surface(
+              child: Consumer(
+                builder: (context, ref, _) {
+                  final groups = ref.watch(currentGroupsStateProvider).value;
+                  return Column(
+                    children: [
+                      for (final group in groups)
+                        for (final node in group.all)
+                          SizedBox(
+                            width: 240,
+                            height: 96,
+                            child: ProxyCard(
+                              groupName: group.name,
+                              testUrl: group.testUrl,
+                              proxy: node,
+                              groupType: group.type,
+                              type: ProxyCardType.standard,
+                            ),
+                          ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final cards = find.byType(ProxyCard);
+      final marked = find.ancestor(
+        of: find.byType(SelectionBadge),
+        matching: cards,
+      );
+      expect(cards, findsNWidgets(2));
+      expect(tester.widget<ProxyCard>(marked).proxy.name, 'B');
+      await tester.runAsync(() async {
+        await host.event(36, [
+          {
+            'groups': [_selector('A')],
+          },
+        ]);
+        await waitForGroups(board, (groups) => groups.last.now == 'A');
+      });
+      await tester.pumpAndSettle();
+      expect(tester.widget<ProxyCard>(marked).proxy.name, 'A');
+      await tester.runAsync(board.stop);
+      await tester.pumpAndSettle();
+      expect(cards, findsNothing);
+      expectCleared(board);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    for (final mobile in [true, false]) {
+      testWidgets(
+        'owner ${mobile ? 'phone' : 'desktop'} cards clear and reattach',
+        (tester) async {
+          final show = await _mountTrafficApp(tester, mobile: mobile);
+          final (board, _) = (await tester.runAsync(dashboard))!;
+          show(board.container);
+          await tester.pumpAndSettle();
+          expect(find.text('10 B/s').hitTestable(), findsOneWidget);
+          expect(find.text('Total 210 B'), findsOneWidget);
+          await tester.runAsync(
+            () => host.event(35, [
+              {'up': 1024, 'down': 3072, 'totalUp': 5120, 'totalDown': 6144},
+            ]),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text('10 B/s'), findsNothing);
+          expect(find.text('3 KB/s').hitTestable(), findsOneWidget);
+          expect(find.text('Total 6 KB'), findsOneWidget);
+          expect(find.text('1 KB/s').hitTestable(), findsOneWidget);
+          expect(find.text('Total 5 KB'), findsOneWidget);
+          if (!mobile) expect(find.text('Peak 3 KB/s'), findsOneWidget);
+          _expectCharts(tester, [5, 1024], [10, 3072]);
+
+          final lateRead = host.read;
+          await tester.runAsync(() async {
+            channel.disconnect();
+            await board.ended;
+          });
+          expectCleared(board);
+          await tester.pumpAndSettle();
+          _expectIdle(tester, mobile: mobile);
+          show(null);
+          await tester.runAsync(board.dispose);
+
+          final (current, _) = (await tester.runAsync(dashboard))!;
+          show(current.container);
+          await tester.pumpAndSettle();
+          expect(find.text('10 B/s').hitTestable(), findsOneWidget);
+          expect(find.text('Total 210 B'), findsOneWidget);
+          await tester.runAsync(() async {
+            lateRead.complete(_event(35, [_sample(999)]));
+            await pumpEventQueue(times: 1);
+          });
+          await tester.pumpAndSettle();
+          expect(find.text('10 B/s').hitTestable(), findsOneWidget);
+          expect(find.text('Total 210 B'), findsOneWidget);
+          expect(find.text('999 B/s'), findsNothing);
+          await tester.runAsync(() => host.event(35, [_sample(7)]));
+          await tester.pumpAndSettle();
+          expect(find.text('14 B/s').hitTestable(), findsOneWidget);
+          expect(find.text('7 B/s').hitTestable(), findsOneWidget);
+          expect(find.text('Total 214 B'), findsOneWidget);
+          if (!mobile) expect(find.text('Peak 14 B/s'), findsOneWidget);
+          _expectCharts(tester, [5, 7], [10, 14]);
+          await _unmountTrafficApp(tester, show, current, mobile: mobile);
+        },
+      );
+    }
+
+    testWidgets('unexpected EOF clears the bound cards before reattachment', (
+      tester,
+    ) async {
+      final show = await _mountTrafficApp(tester, mobile: false);
+      final (board, _) = (await tester.runAsync(dashboard))!;
+      show(board.container);
+      await tester.pumpAndSettle();
+      _expectCharts(tester, [5], [10]);
+      expect(find.text('Total 210 B'), findsOneWidget);
+      expect(find.text('Peak 10 B/s'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await host.deliver('');
+        await board.ended.timeout(const Duration(seconds: 3));
+      });
+      expect(client.readyGeneration, isNull);
+      expectCleared(board);
+      await tester.pumpAndSettle();
+      _expectIdle(tester, mobile: false);
+      show(null);
+      await tester.runAsync(board.dispose);
+
+      final (next, _) = (await tester.runAsync(
+        () => dashboard(firstSample: 3),
+      ))!;
+      show(next.container);
+      await tester.pumpAndSettle();
+      _expectCharts(tester, [3], [6]);
+      expect(find.text('6 B/s').hitTestable(), findsOneWidget);
+      expect(find.text('Total 206 B'), findsOneWidget);
+      expect(find.text('Peak 6 B/s'), findsOneWidget);
+      await _unmountTrafficApp(tester, show, next, mobile: false);
+    });
+
+    testWidgets(
+      'a generation change without an idle frame discards the old curves',
+      (tester) async {
+        final show = await _mountTrafficApp(tester, mobile: true);
+        final (old, _) = (await tester.runAsync(
+          () => dashboard(firstSample: 8192),
+        ))!;
+        show(old.container);
+        await tester.pumpAndSettle();
+        _expectCharts(tester, [8192], [16384]);
+
+        final lateRead = host.read;
+        show(null);
+        await tester.runAsync(() async {
+          channel.disconnect();
+          await old.ended.timeout(const Duration(seconds: 3));
+          await old.dispose();
+        });
+        final (next, _) = (await tester.runAsync(
+          () => dashboard(firstSample: 0),
+        ))!;
+        show(next.container);
+        // A higher revision would look like an append to a surviving chart.
+        await tester.runAsync(() async {
+          lateRead.complete(_event(35, [_sample(999)]));
+          await host.event(35, [_sample(0)]);
+        });
+        await tester.pump();
+        _expectCharts(tester, [0, 0], [0, 0]);
+        expect(find.text('0 B/s').hitTestable(), findsNWidgets(2));
+        expect(find.text('Total 100 B'), findsOneWidget);
+        expect(find.text('Total 200 B'), findsOneWidget);
+
+        await tester.runAsync(() => host.event(35, [_sample(9)]));
+        await tester.pumpAndSettle();
+        _expectCharts(tester, [0, 0, 9], [0, 0, 18]);
+        expect(find.text('Total 218 B'), findsOneWidget);
+        await _unmountTrafficApp(tester, show, next, mobile: true);
+      },
+    );
+
+    testWidgets(
+      'resizing keeps the live window and never rebinds detached cards',
+      (tester) async {
+        final show = await _mountTrafficApp(tester, mobile: true);
+        final (board, _) = (await tester.runAsync(dashboard))!;
+        show(board.container);
+        await tester.runAsync(() => host.event(35, [_sample(7)]));
+        await tester.pumpAndSettle();
+        _expectCharts(tester, [5, 7], [10, 14]);
+
+        tester.view.physicalSize = Size(_desktop.width, _phone.height);
+        await tester.pumpAndSettle();
+        _expectLayout(mobile: false);
+        _expectCharts(tester, [5, 7], [10, 14]);
+        expect(find.text('Total 214 B'), findsOneWidget);
+        expect(find.text('Peak 14 B/s'), findsOneWidget);
+
+        show(null);
+        await tester.runAsync(() => host.event(35, [_sample(9)]));
+        await tester.pumpAndSettle();
+        _expectIdle(tester, mobile: false);
+        tester.view.physicalSize = _phone;
+        await tester.pumpAndSettle();
+        _expectLayout(mobile: true);
+        _expectIdle(tester, mobile: true);
+
+        show(board.container);
+        await tester.pumpAndSettle();
+        _expectCharts(tester, [5, 7, 9], [10, 14, 18]);
+        expect(find.text('18 B/s').hitTestable(), findsOneWidget);
+        expect(find.text('Total 218 B'), findsOneWidget);
+        expect(host.observes, 1);
+        await _unmountTrafficApp(tester, show, board, mobile: true);
+      },
+    );
+  }
+}
