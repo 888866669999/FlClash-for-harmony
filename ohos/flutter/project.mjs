@@ -2,7 +2,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { backupEdits, backupView } from './backup-projection.mjs';
-import { checkOwnerClient, coreWatch, ownerTests, ownerWatchEdits } from './owner-projection.mjs';
+import { checkOwnerClient, controller, coreWatch, ownerControllerEdits, ownerTests, ownerWatchEdits } from './owner-projection.mjs';
 import { selectionEdits } from './selection-projection.mjs';
 import { projectHarmonyInput } from './input-projection.mjs';
 import { projectionPaths, projectionSources, vpnCheckPaths, windowSources } from './projection-sources.mjs';
@@ -436,7 +436,8 @@ Future<void> _exitAfterInitFailure() async {`),
 
 export function adapt(path, source, { ordinary = false, mode = '' } = {}) {
   const owner = mode === 'owner-lab' || mode === 'vpn-owner';
-  const replacements = owner && path === coreWatch ? ownerWatchEdits : edits[path];
+  const replacements = owner && path === coreWatch ? ownerWatchEdits :
+    owner && path === controller ? ownerControllerEdits : edits[path];
   for (const [before, after, count = 1] of replacements ?? []) {
     const matches = source.split(before);
     if (matches.length !== count + 1) {
@@ -464,6 +465,7 @@ export function checkInputs() {
   checkDynamicColor(read('plugins/dynamic_color/lib/dynamic_color.dart'));
   checkOwnerClient(read('lib/core/api/core_client.dart'));
   adapt(coreWatch, read(coreWatch), { mode: 'owner-lab' });
+  adapt(controller, read(controller), { mode: 'owner-lab' });
   checkBundleVersion(JSON.parse(read('ohos/AppScope/app.json5')).app, read('pubspec.yaml'));
   for (const file of Object.keys(edits)) {
     for (const ordinary of [false, true]) adapt(file, read(file), { ordinary });
@@ -540,8 +542,9 @@ function prepareSources(mode) {
   const additions = loadSources(projectionSources(mode));
   const overrides = {};
   if (mode === 'owner-lab' || mode === 'vpn-owner') {
+    overrides[controller] = adapt(controller, read(controller), { mode });
     for (const name of ownerTests) {
-      additions['build/observation_' + name + '.dart'] = read('ohos/test/owner/observation_' + name + '.dart.in');
+      additions[nativeTests + '/observation_' + name + '.dart'] = read('ohos/test/owner/observation_' + name + '.dart.in');
     }
   }
   if (mode === 'vpn-check') {
@@ -681,6 +684,7 @@ function project(out, mode) {
   for (const [path, content] of Object.entries(overrides)) write(join(out, path), content);
   for (const [path, content] of Object.entries(additions)) write(join(out, path), content, 'wx');
   if (mode === 'owner-lab' || mode === 'vpn-owner') {
+    write(join(out, nativeTests, 'helpers/test_app.dart'), read('test/helpers/test_app.dart'));
     write(join(out, coreWatch), adapt(coreWatch, read(coreWatch), { mode }));
     if (mode === 'vpn-owner') {
       const spec = adapt('pubspec.yaml', read('pubspec.yaml'));

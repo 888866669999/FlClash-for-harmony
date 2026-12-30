@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { backupEdits, backupView } from '../flutter/backup-projection.mjs';
-import { coreWatch, ownerTests } from '../flutter/owner-projection.mjs';
+import { controller, coreWatch, ownerTests } from '../flutter/owner-projection.mjs';
 import { projectionPaths } from '../flutter/projection-sources.mjs';
 import { prepareDevice } from './vpn/project.mjs';
 import { adapt, checkBundleVersion, checkEditor, checkFrontend, checkInputs, checkResolution, edits,
@@ -325,6 +325,7 @@ const shared = {
 };
 const owner = {
   'lib/owner_lab.dart': 'ohos/test/owner/main.dart.in',
+  'lib/owner_manager.dart': 'ohos/test/owner/manager.dart.in',
   'lib/core/ohos_observation.dart': 'ohos/flutter/ohos_observation.dart',
   'lib/core/ohos_dashboard.dart': 'ohos/flutter/ohos_dashboard.dart',
 };
@@ -370,9 +371,11 @@ for (const [mode, files] of Object.entries(modes)) {
     const required = Object.keys(adapters);
     const observing = mode === 'owner-lab' || mode === 'vpn-owner';
     if (observing) {
+      put(dir, controller, adapt(controller, source(controller), { mode }));
+      required.push(controller);
       put(dir, coreWatch, adapt(coreWatch, source(coreWatch), { mode }));
       for (const from of ownerFixtures) {
-        const file = from.replace('ohos/test/owner/', 'build/').slice(0, -3);
+        const file = from.replace('ohos/test/owner/', 'test/ohos_native/').slice(0, -3);
         put(dir, file, source(from));
         required.push(file);
       }
@@ -583,7 +586,7 @@ test('the CLI rejects mismatched ABIs, multiple modes and mixed sources before s
   rejects(['project', 'x64', 'owner-lab', 'tunnel-lab'], /only one projection mode/);
   rejects(['project', 'arm64', 'tunnel-lab'], /Expected x64/);
   rejects(['project', 'x64', 'tunnel'], /Expected x64/);
-  for (const from of [coreWatch, ...ownerFixtures, ...Object.values(shared), ...Object.values(owner), 'ohos/flutter/ohos_input.dart',
+  for (const from of [controller, coreWatch, ...ownerFixtures, ...Object.values(shared), ...Object.values(owner), 'ohos/flutter/ohos_input.dart',
     'ohos/flutter/ohos_window.dart']) put(dir, from, source(from));
   const out = join(dir, 'build/ohos-flutter/x64');
   put(out, 'lib/tunnel_lab.dart', 'lab');

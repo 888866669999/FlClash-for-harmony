@@ -3,6 +3,66 @@ part of 'observation_test.dart';
 extension on _ObservationFixture {
   void channelTests() {
     test(
+      'attached controller owns one verified observation, never the engine',
+      () async {
+        expect(CoreController.new, throwsStateError);
+        final core = CoreController.owner(AttachedOwner(platform));
+        addTearDown(core.close);
+        expect(() => core.api, throwsStateError);
+        final opening = (core.start(), core.start()).wait;
+        await answerHello(localClient: false);
+        final (first, joined) = await opening;
+        expect(first.outcome, CoreLifecycleOutcome.applied);
+        expect(joined.outcome, CoreLifecycleOutcome.coalesced);
+        expect(joined.revision, first.revision);
+        expect(host.observes, 1);
+        final oldApi = core.api;
+        await expectLater(core.restart(), throwsUnsupportedError);
+        final (closed, duplicate) = await (core.close(), core.close()).wait;
+        expect(closed.outcome, CoreLifecycleOutcome.applied);
+        expect(duplicate.outcome, CoreLifecycleOutcome.coalesced);
+        expect(closed.revision, greaterThan(first.revision));
+        expect(core.lifecycleRevision, closed.revision);
+        expect(host.releases, [1]);
+        expect(host.disconnects, isEmpty);
+        expect(() => core.api, throwsStateError);
+        await expectLater(core.start(), throwsStateError);
+        host.lastId = 0;
+        await attach();
+        await expectLater(
+          oldApi.engineStatus(),
+          _failsWith('transport_disconnected'),
+        );
+        expect(host.writes, isEmpty);
+      },
+    );
+
+    test('unverified hello cannot expose the attached API', () async {
+      final owner = AttachedOwner(platform);
+      addTearDown(owner.close);
+      final refused = expectLater(owner.start(), throwsStateError);
+      await answerHello(localClient: false, os: 'other');
+      await refused;
+      expect(() => owner.api, throwsStateError);
+      expect(host.releases, [1]);
+      expect(host.writes, isEmpty);
+    });
+
+    test('closing during observe supersedes the start before hello', () async {
+      final owner = AttachedOwner(platform);
+      host.observeAck = Completer<void>();
+      final pending = owner.start();
+      await pumpEventQueue(times: 1);
+      expect(host.observes, 1);
+      await owner.close();
+      host.observeAck!.complete();
+      expect((await pending).outcome, CoreLifecycleOutcome.superseded);
+      expect(host.releases, [1]);
+      expect(host.writes, isEmpty);
+      expect(host.disconnects, isEmpty);
+    });
+
+    test(
       'seven outstanding owner reads decode out of order and refill traffic',
       () async {
         final generation = await attach();
@@ -245,6 +305,51 @@ extension on _ObservationFixture {
         expect(host.disconnects, [2]);
         expect(client.readyGeneration, isNull);
         expect(client.pendingCount, 0);
+      },
+    );
+
+    for (final closing in [true, false]) {
+      test('withdraw a delayed observation while closing: $closing', () async {
+        final observing = host.observeAck = Completer<void>();
+        final releasing = host.releaseAck = Completer<void>();
+        final opening = expectLater(channel.attach(), throwsStateError);
+        await pumpEventQueue(times: 1);
+        expect(host.observes, 1);
+        channel.disconnect();
+        channel.disconnect();
+        final closed = closing ? channel.close() : null;
+        observing.complete();
+        await opening;
+        expect(events, isEmpty);
+        expect(host.releases, [1]);
+        expect(host.disconnects, isEmpty);
+        if (closing) {
+          releasing.complete();
+          await closed;
+          await expectLater(channel.attach(), throwsStateError);
+        } else {
+          final next = attach();
+          await pumpEventQueue(times: 1);
+          expect(host.observes, 1);
+          releasing.complete();
+          await next;
+          expect(host.observes, 2);
+        }
+      });
+    }
+
+    test(
+      'an unconfirmed release blocks renewal on the same control link',
+      () async {
+        await attach();
+        final releasing = host.releaseAck = Completer<void>();
+        channel.disconnect();
+        await pumpEventQueue(times: 1);
+        expect(host.releases, [1]);
+        releasing.completeError(PlatformException(code: 'release'));
+        await expectLater(channel.attach(), throwsStateError);
+        expect(host.observes, 1);
+        expect(host.disconnects, isEmpty);
       },
     );
 

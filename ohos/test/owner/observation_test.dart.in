@@ -7,15 +7,23 @@ import 'package:fl_clash/core/api/dto.dart';
 import 'package:fl_clash/core/api/errors.dart';
 import 'package:fl_clash/core/api/frame_channel.dart';
 import 'package:fl_clash/core/api/rpc_core_api.dart';
+import 'package:fl_clash/core/backend.dart';
+import 'package:fl_clash/core/controller.dart';
+import 'package:fl_clash/core/desktop/model.dart';
 import 'package:fl_clash/core/ohos_dashboard.dart';
 import 'package:fl_clash/core/ohos_observation.dart';
 import 'package:fl_clash/enum/enum.dart';
-import 'package:fl_clash/models/models.dart' show Group, Traffic;
-import 'package:fl_clash/owner_lab.dart' show OwnerTrafficApp, observeOwner;
+import 'package:fl_clash/manager/core_manager.dart';
+import 'package:fl_clash/models/models.dart'
+    show AppSettingProps, Group, Traffic;
+import 'package:fl_clash/owner_lab.dart'
+    show OwnerManagerCheck, OwnerTrafficApp, observeOwner;
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/views/dashboard/widgets/connection_stats.dart';
 import 'package:fl_clash/views/dashboard/widgets/traffic.dart';
 import 'package:fl_clash/views/proxies/card.dart';
+import 'package:fl_clash/views/proxies/proxies.dart';
+import 'package:fl_clash/views/proxies/tab.dart' show ProxyGroupView;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +36,7 @@ import 'helpers/test_app.dart';
 part 'observation_channel.dart';
 part 'observation_dashboard.dart';
 part 'observation_fixture.dart';
+part 'observation_manager.dart';
 part 'observation_widgets.dart';
 
 void main() {
@@ -35,5 +44,6 @@ void main() {
   setUp(fixture.prepare);
   fixture.channelTests();
   fixture.dashboardTests();
+  fixture.managerTests();
   fixture.widgetTests();
 }

@@ -193,6 +193,30 @@ test('stop fences new observations and reads through an unconfirmed reply', asyn
   assert.equal(calls, 1);
 });
 
+test('ending a pending or active observation preserves control and fences late reads', async t => {
+  const { link, pending, open } = await running(t);
+  const first = link.observe();
+  const old = endpoint();
+  const late = pending.shift();
+  link.endObservation();
+  const second = await open();
+  late.resolve(old);
+  await assert.rejects(first);
+  assert.equal(old.closes, 1);
+  const reading = link.receive();
+  link.endObservation();
+  link.endObservation();
+  assert.equal(second.closes, 1);
+  const third = await open();
+  const current = link.receive();
+  second.read.resolve(Uint8Array.of(1));
+  await assert.rejects(reading);
+  third.read.resolve(Uint8Array.of(2));
+  assert.deepEqual(await current, Uint8Array.of(2));
+  assert.equal(third.closes, 0);
+  assert.equal((await link.refresh()).phase, 'running');
+});
+
 for (const end of ['dispose', 'stop', 'terminal snapshot']) {
   test(end + ' discards a late descriptor exactly once', async t => {
     const { link, state, pending } = await running(t);

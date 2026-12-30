@@ -1,8 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:fl_clash/core/api/core_client.dart';
+import 'package:fl_clash/core/api/dto.dart';
 import 'package:fl_clash/core/api/errors.dart';
 import 'package:fl_clash/core/api/frame_channel.dart';
+import 'package:fl_clash/core/api/rpc_core_api.dart';
+import 'package:fl_clash/core/backend.dart';
+import 'package:fl_clash/core/desktop/model.dart';
 import 'package:flutter/services.dart';
 
 final class HarmonyObservationChannel implements TargetedFrameChannel {
@@ -17,7 +22,7 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
   int? _active;
   int _pending = 0;
   int _largestFrameBytes = 0;
-  Future<bool>? _hostDisconnect;
+  Future<bool>? _hostRelease;
 
   HarmonyObservationChannel(this._host);
 
@@ -39,12 +44,12 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
     final revision = ++_revision;
     _opening = true;
     try {
-      final disconnect = _hostDisconnect;
-      if (disconnect != null) {
-        if (!await disconnect || _revision != revision) {
+      final release = _hostRelease;
+      if (release != null) {
+        if (!await release || _revision != revision) {
           throw StateError('Observation cannot reopen');
         }
-        _hostDisconnect = null;
+        _hostRelease = null;
       }
       final reply = await _host.invokeMethod<String>('observe');
       if (_revision != revision || reply != 'attached') {
@@ -54,6 +59,9 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
       _active = revision;
       _events.add(ChannelConnected(revision));
       unawaited(_read(revision));
+    } catch (_) {
+      _hostRelease ??= _releaseHost('endObservation');
+      rethrow;
     } finally {
       _opening = false;
     }
@@ -101,18 +109,18 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
     final message = utf8.decode(frame);
     if (_pending >= 32) {
       // A dropped cancel or credit would leave the peer's watches alive.
+      _hostRelease = _releaseHost('disconnect');
       _lost(revision, 'Observation write queue full');
-      _hostDisconnect = _disconnectHost();
       throw StateError('Unable to queue observation');
     }
     ++_pending;
     unawaited(_write(message, revision));
   }
 
-  Future<bool> _disconnectHost() async {
+  Future<bool> _releaseHost(String method) async {
     try {
       await _host
-          .invokeMethod<void>('disconnect')
+          .invokeMethod<void>(method)
           .timeout(const Duration(seconds: 6));
       return true;
     } catch (_) {
@@ -139,11 +147,21 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
 
   void disconnect() => _disconnect(null);
 
+  Future<void> detach() async {
+    disconnect();
+    if (await _hostRelease != true) {
+      throw StateError('Owner observation release unconfirmed');
+    }
+  }
+
   void _disconnect(CoreMethodException? error) {
     ++_revision;
     final revision = _active;
     _active = null;
     _pending = 0;
+    if (revision != null || _opening) {
+      _hostRelease ??= _releaseHost('endObservation');
+    }
     if (revision != null) {
       _events.add(ChannelDisconnected(revision, error: error));
     }
@@ -154,7 +172,106 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
     if (_closed) return;
     _closed = true;
     disconnect();
+    await _hostRelease;
     await _events.close();
     await _frames.close();
+  }
+}
+
+Future<HelloResult> verifyOwner(CoreClient client) async {
+  final hello = await client.ready();
+  if (client.readyGeneration == null ||
+      hello.os != 'ohos' ||
+      hello.protocol != 1 ||
+      hello.privileged ||
+      hello.engine.state != EngineState.running ||
+      hello.engine.faults.isNotEmpty ||
+      !hello.platformCapabilities.contains('tun.inherited') ||
+      !hello.platformCapabilities.contains('host.protect')) {
+    throw StateError('Unexpected remote owner');
+  }
+  return hello;
+}
+
+// One controller owns one observation. Only the host owns the engine.
+final class AttachedOwner extends CoreBackend {
+  AttachedOwner(MethodChannel host)
+    : _channel = HarmonyObservationChannel(host);
+
+  final HarmonyObservationChannel _channel;
+  late final _client = CoreClient(_channel);
+  late final _api = RpcCoreApi(_client);
+  Future<void>? _opening;
+  bool _verified = false;
+  Future<void>? _closing;
+  int _revision = 0;
+
+  @override
+  int get lifecycleRevision => _revision;
+
+  @override
+  RpcCoreApi get api {
+    if (!_verified || _closing != null || _client.readyGeneration == null) {
+      throw StateError('Owner observation not active');
+    }
+    return _api;
+  }
+
+  int get largestFrameBytes => _channel.largestFrameBytes;
+
+  Future<void> _open() async {
+    await _channel.attach();
+    try {
+      await verifyOwner(_client);
+      _verified = true;
+    } catch (_) {
+      _channel.disconnect();
+      rethrow;
+    }
+  }
+
+  @override
+  Future<CoreLifecycleResult> start() async {
+    if (_closing != null) throw StateError('Owner observation closed');
+    final first = _opening == null;
+    final revision = first ? ++_revision : _revision;
+    try {
+      await (_opening ??= _open());
+      if (_closing == null && _client.readyGeneration == null) {
+        throw StateError('Owner observation lost');
+      }
+    } catch (_) {
+      if (_closing == null) rethrow;
+    }
+    return CoreLifecycleResult(
+      revision: revision,
+      outcome: _closing != null
+          ? CoreLifecycleOutcome.superseded
+          : first
+          ? CoreLifecycleOutcome.applied
+          : CoreLifecycleOutcome.coalesced,
+    );
+  }
+
+  @override
+  Future<CoreLifecycleResult> restart() async =>
+      throw UnsupportedError('The owner is read-only');
+
+  Future<void> _release() async {
+    ++_revision;
+    await _client.close();
+    await _channel.close();
+  }
+
+  @override
+  Future<CoreLifecycleResult> close() async {
+    final first = _closing == null;
+    await (_closing ??= _release());
+    return CoreLifecycleResult(
+      revision: _revision,
+      outcome: first
+          ? CoreLifecycleOutcome.applied
+          : CoreLifecycleOutcome.coalesced,
+    );
   }
 }

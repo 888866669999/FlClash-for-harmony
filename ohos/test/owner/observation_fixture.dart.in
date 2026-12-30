@@ -108,6 +108,9 @@ final class _OwnerHost {
   final held = <Completer<void>>[];
   final writes = <String>[];
   final disconnects = <int>[];
+  final releases = <int>[];
+  Completer<void>? observeAck;
+  Completer<void>? releaseAck;
   Completer<void>? disconnectAck;
   Completer<void>? nextWrite;
   bool attached = true;
@@ -119,6 +122,10 @@ final class _OwnerHost {
 
   Future<Object?> handle(MethodCall call) async {
     switch (call.method) {
+      case 'endObservation' when call.arguments == null:
+        releases.add(observes);
+        await releaseAck?.future;
+        return null;
       case 'disconnect' when call.arguments == null:
         disconnects.add(observes);
         attached = false;
@@ -127,6 +134,7 @@ final class _OwnerHost {
       case 'observe' when call.arguments == null:
         if (!attached) throw PlatformException(code: 'not_attached');
         observes++;
+        await observeAck?.future;
         return 'attached';
       case 'readFrame' when call.arguments == null:
         if (_reads[observes]?.isCompleted == false) {
@@ -192,8 +200,9 @@ final class _OwnerHost {
       reply(id, {'sub': sub, 'snapshot': snapshot});
 
   void finish() {
-    final ack = disconnectAck;
-    if (ack != null && !ack.isCompleted) ack.complete();
+    for (final ack in [disconnectAck, observeAck, releaseAck]) {
+      if (ack != null && !ack.isCompleted) ack.complete();
+    }
     for (final read in _reads.values) {
       if (!read.isCompleted) read.complete(null);
     }
@@ -204,6 +213,7 @@ final class _OwnerHost {
 }
 
 final class _ObservationFixture {
+  late MethodChannel platform;
   late _OwnerHost host;
   late HarmonyObservationChannel channel;
   late CoreClient client;
@@ -212,7 +222,7 @@ final class _ObservationFixture {
 
   void prepare() {
     final messenger = TestDefaultBinaryMessenger(_NoPlatform());
-    final platform = MethodChannel(
+    platform = MethodChannel(
       'org.flclash.harmony/ownerLab',
       const StandardMethodCodec(),
       messenger,
@@ -235,7 +245,10 @@ final class _ObservationFixture {
     });
   }
 
-  Future<String> answerHello() async {
+  Future<String> answerHello({
+    bool localClient = true,
+    String os = 'ohos',
+  }) async {
     final ids = await host.requests({
       'core.hello': {
         'protocol': {'min': 1, 'max': 1},
@@ -243,13 +256,13 @@ final class _ObservationFixture {
       },
     });
     expect(client.readyGeneration, isNull);
-    expect(client.pendingCount, 1);
+    expect(client.pendingCount, localClient ? 1 : 0);
     final build = 'fixture-${host.observes}';
     await host.reply(ids['core.hello']!, {
       'protocol': 1,
       'server': {'implementation': 'concord', 'version': '1', 'build': build},
       'platform': {
-        'os': 'ohos',
+        'os': os,
         'privileged': false,
         'capabilities': ['tun.inherited', 'host.protect'],
       },

@@ -204,6 +204,7 @@ function host(options = {}) {
   let active;
   let serverState = options.runningServer;
   const control = {
+    requestObservation: options.requestObservation,
     exchangeControl(directory, raw) {
       if (!serverState) {
         assert.equal(JSON.parse(raw).op, 'Attach');
@@ -349,6 +350,7 @@ test('the Flutter lab orders start, disconnect, reattach, check growth, stop and
     "invokeMethod<void>('disconnect')",
     "await _status('attach')",
     'while (state.checks <= baselineChecks)',
+    "await _report('manager.ok')",
     "await _status('stop')",
     "await _status('cleanup')",
     "await _report('PASS')",
@@ -361,6 +363,31 @@ test('the Flutter lab orders start, disconnect, reattach, check growth, stop and
   assert.match(dart, /org\.flclash\.harmony\/ownerLab/);
   assert.doesNotMatch(dart, /print\(|debugPrint\(/);
   assert.match(dart, /final failure = 'FAIL\.\$stage\.\$kind\.\$\{line\.isEmpty \? '0' : line\}'/);
+});
+
+test('the UI releases a delayed observation without disposing its owner link', async () => {
+  const pending = Promise.withResolvers();
+  let closes = 0;
+  const h = host({ requestObservation: () => pending.promise });
+  await h.invoke('start');
+  await h.invoke('snapshot');
+  const running = parseView(await h.invoke('snapshot'));
+  const opening = h.invoke('observe');
+  const released = await h.invoke('endObservation');
+  pending.resolve({ close() { closes++; } });
+  assert.deepEqual(released, { ok: true, value: null });
+  assert.equal((await opening).code, 'observe');
+  assert.equal(closes, 1);
+  assert.equal((await h.invoke('endObservation')).ok, true);
+  assert.equal((await h.invoke('observe')).value, 'attached');
+  assert.equal((await h.invoke('endObservation')).ok, true);
+  assert.equal(closes, 2);
+  const next = parseView(await h.invoke('snapshot'));
+  assert.equal(next.sameInstance, true);
+  assert.equal(next.generation, running.generation);
+  assert.equal(next.phase, 'running');
+  assert.equal(h.starts.length, 1);
+  h.cleanup();
 });
 
 test('one child session survives client state disposal, reattaches freshly and cleans up only after absence', async () => {
@@ -513,6 +540,7 @@ test('reports are restricted to complete stage names and known failure kinds', a
   const h = host();
   const allowed = [
     'start.ok', 'running.ok', 'disconnect.ok', 'attach.ok', 'checks.ok', 'stop.ok', 'cleanup.ok',
+    'manager.ok', 'FAIL.manager.StateError.123',
     'PASS', 'FAIL.close', 'FAIL.start.StateError.1', 'FAIL.checks.TimeoutException.12.34',
     'FAIL.cleanup.PlatformException.0', 'FAIL.attach.Error.2.40', 'snapshot.bytes.65537',
   ];

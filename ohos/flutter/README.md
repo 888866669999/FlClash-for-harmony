@@ -177,7 +177,7 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 
 ### 五路只读观察与仪表盘卡片
 
-两种持核投影共用 [HarmonyDashboard](ohos_dashboard.dart)。每代观察新建独立的 Riverpod 容器，不选本地配置、不连接本地核心、不挂载完整 `CoreManager`。持续订阅 `engine.state`、`connection.watch`、`traffic.watch`、`proxy.watch` 和 `dns.watch`。收到引擎状态、连接快照并完成首次代理组构建后，`snapshots` 才就绪。连接簿与请求历史只统计本次观察，不推算离线期间的开闭。
+两种持核投影共用 [HarmonyDashboard](ohos_dashboard.dart)。仪表盘每代观察新建独立的 Riverpod 容器，不选本地配置、不连接本地核心、不挂载完整 `CoreManager`。持续订阅 `engine.state`、`connection.watch`、`traffic.watch`、`proxy.watch` 和 `dns.watch`。收到引擎状态、连接快照并完成首次代理组构建后，`snapshots` 才就绪。连接簿与请求历史只统计本次观察，不推算离线期间的开闭。
 
 - **代理组**：`watchProxies()` 不再只取首帧。先收 `ProxiesReset`，再把增量按序交给上游 [ProxyWorker](../../lib/core/api/proxy_worker.dart) 构组，写入 `groupsProvider`。`selectedMap` 为空，选中状态来自远端，不写回用户偏好。`resync` 时重开订阅，用新快照替换旧状态；空 `order` 清空可见组，旧订阅的迟到事件不能覆盖新结果。流报错、结束、检测到代次失效或 worker 失败时结束观察，关闭 worker、取消订阅，清空组、连接、请求、DNS 与流量；这不等于停止持核服务。
 - **DNS** 使用 `watchDns()`，只接受 `{"credit":0}` 首请。没有初始快照，也无需查询真实域名才能显示仪表盘。查询历史只收经上游 `dnsQueryOf` 映射的实际条目，计数额外加上核心报告的 `dropped`。断开时历史和计数一起清零。
@@ -187,11 +187,12 @@ API 26 电脑模拟器已跑 5 批（首次 4 批、更新平台判断并重新�
 ### 持核实验复核
 
 - [客户端](../test/owner/main.dart.in)在首包后观察，释放连接、暂停 5.8 秒再接回同一实例。每段限 6 秒，握手后读 `config.general` 和 `core.stats(detail)`，核对快照、至少 6 个流量样本、累计值不倒退、组列表非空且首组为 `GLOBAL`、组名和成员名非空。展示前和取得样本后均须确认五路就绪，核对 `watchCount/pendingCount` 为 `5/0`，释放后为 `0/0`，接回时 `rxPackets` 增长。两段都必须有新的回包。每次回环检查比对 ICMP 回包、`icmpEcho` 和 `rxPackets` 各增一、无丢包或发送错误。延时是本机回环检查的实测耗时，向上取整到毫秒，不是代理节点延迟。
+- x64 回环在 `checks.ok` 后单独释放数据连接，保留控制连接。由[独立容器](../test/owner/manager.dart.in)中的原版 `CoreAction.startCore()` 和 `CoreManager` 接入同一持核进程，核对能力、提供者、常规设置和全部合成节点。基础五路为 DNS、事件、引擎、连接和代理，开启连接计数和日志后为七路，关闭后回五路。再由上游 `CommonAction` 每秒订阅流量，卡片接收至少两份样本；关闭后回五路，断开归零。只读容器不回写实验端口 0，不发送 `usage.stop`，不初始化本地内核。通过后报告 `manager.ok`，失败也先尝试停止并复核清理。ARM64 验证入口不执行这一步。
 - 按本轮两个不同的 PID 核对：子进程一次 `hello.verified`、至少三次 `owner.echo`，第二次在 `disconnect.ok` 和 `attach.ok` 之间。停止顺序为 `extension.tun_stopped`、`extension.stopped`、`owner.closed`。客户端只在校验本次停止回执并再次确认端点消失后报告 `cleanup.ok` 与 `PASS`。另查子进程已退出且界面进程仍在。禁止手动清除未确认的锁。
 
-**API 26 电脑模拟器**：回环实验的 [EngineCheck](../entry/src/main/ets/extension/EngineCheck.ets) 生成 1,400 个指向 `127.0.0.1:1` 的合成节点，不配置测速，唯一规则为 `MATCH,REJECT`。Flutter 在首次观察和重接时均核实 `GLOBAL` 含 `snapshot-0` 至 `snapshot-1399`，且本代最大返回帧超过 64 KiB。两次 `snapshot.bytes` 分别是 75,241 和 75,242；断开 5.876 秒期间仍收到第二次回包，接回后收到第三次，全部停止与清理检查通过。4 MiB 上限另由主机测试覆盖，不是模拟器实测帧长。这不验证真实订阅、系统 VPN、DNS 流量或渲染帧率。
+**API 26 电脑模拟器**：回环实验的 [EngineCheck](../entry/src/main/ets/extension/EngineCheck.ets) 生成 1,400 个指向 `127.0.0.1:1` 的合成节点，不配置测速，唯一规则为 `MATCH,REJECT`。Flutter 在首次观察和重接时均核实 `GLOBAL` 含 `snapshot-0` 至 `snapshot-1399`，且本代最大返回帧超过 64 KiB。两次 `snapshot.bytes` 分别是 75,241 和 75,242；断开 5.901 秒期间仍收到第二次回包，接回后收到第三次。`checks.ok` 后 1.563 秒收到含每秒流量订阅检查的 `manager.ok`，子进程只完成一次 `hello.verified`，停止、进程退出与清理均通过。4 MiB 上限另由主机测试覆盖，不是模拟器实测帧长。这不验证真实订阅、系统 VPN、DNS 流量或渲染帧率。
 
-用 `-OwnerLab -KeepWork` 构建后，在对应投影目录使用 CPF 执行 `flutter test --no-pub build/observation_test.dart`，复查 64 KiB、64 KiB + 1、4 MiB、4 MiB + 1、多字节节点名、错类型、乱序、补充额度、迟到读写、断流、DNS 事件及丢弃计数、代理增量与重同步、worker 失败及两种密度的卡片解绑和接回。写入已有 32 个未完成请求时，下一次有效写会结束观察并请求宿主断连，防止遗漏取消或额度。须等断连确认方可接回，失败或 6 秒内未确认时不在该通道重试。
+用 `-OwnerLab -KeepWork` 构建后，在对应投影目录使用 CPF 执行 `flutter test --no-pub test/ohos_native/observation_test.dart`，复查 64 KiB、64 KiB + 1、4 MiB、4 MiB + 1、多字节节点名、错类型、乱序、补充额度、迟到读写、断流、DNS 事件及丢弃计数、代理增量与重同步、worker 失败及两种密度的卡片解绑和接回。`endObservation` 只释放观察端，打开中取消也须确认释放后才能重接；控制连接仍可查询和停止。写入已有 32 个未完成请求时，下一次有效写会结束观察并请求宿主断连，防止遗漏取消或额度。须等断连确认方可接回，失败或 6 秒内未确认时不在该通道重试。
 
 该包不注册 VPN 扩展或配置链接，不导入个人配置。仅用本机回环和固定拒绝规则，正常持有上限为 60 秒。这里断开的是客户端对象，不是杀死界面进程；启动方退出会终止 Ark 子进程。真机扩展持核见[单独的验收流程](#arm64-扩展持核验收)，切网和后台寿命仍需单独验证。
 

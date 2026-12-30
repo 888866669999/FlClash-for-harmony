@@ -1,0 +1,132 @@
+part of 'owner_lab.dart';
+
+void _verifyLargeSnapshot(Group group, int bytes) {
+  final names = group.all
+      .map((proxy) => proxy.name)
+      .where((name) => name.startsWith('snapshot-'))
+      .toSet();
+  if (bytes <= 64 * 1024 || names.length != 1400) {
+    throw StateError('Missing large snapshot');
+  }
+  for (var i = 0; i < 1400; i++) {
+    if (!names.contains('snapshot-$i')) {
+      throw StateError('Incomplete large snapshot');
+    }
+  }
+}
+
+// The loopback owner deliberately has no listener. Adopting port zero would
+// trigger the desktop mixed-port repair and send a patch back to the owner.
+final class _ObserveGeneral extends CoreGeneralAction {
+  late final first = Completer<GeneralSettings>();
+
+  @override
+  void adopt(GeneralSettings general) {
+    if (!first.isCompleted) first.complete(general);
+  }
+}
+
+final class _ObserveUsage extends UsageAction {
+  @override
+  Future<void> stop() async {}
+}
+
+final class OwnerManagerCheck {
+  OwnerManagerCheck(MethodChannel host) : _owner = AttachedOwner(host);
+
+  final AttachedOwner _owner;
+  final _general = _ObserveGeneral();
+
+  late final scope = ProviderContainer(
+    overrides: [
+      coreHandlerProvider.overrideWithValue(CoreController.owner(_owner)),
+      currentProfileProvider.overrideWithValue(null),
+      globalRulesProvider.overrideWithBuild((_, _) => Stream.value(const [])),
+      mitmModulesProvider.overrideWithBuild((_, _) => Stream.value(const [])),
+      separateCoreProvider.overrideWithValue(true),
+      appSettingProvider.overrideWithBuild(
+        (_, _) =>
+            const AppSettingProps(trafficStatistics: false, openLogs: false),
+      ),
+      coreGeneralActionProvider.overrideWith(() => _general),
+      usageActionProvider.overrideWith(_ObserveUsage.new),
+    ],
+  );
+
+  Widget wrap(Widget child) => UncontrolledProviderScope(
+    container: scope,
+    child: CoreManager(child: child),
+  );
+
+  Future<void> check({ValueChanged<ProviderContainer?>? onDashboard}) async {
+    try {
+      await _check(onDashboard).timeout(_checkTimeout);
+    } finally {
+      scope.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+      await _owner.close();
+    }
+  }
+
+  Future<void> _check(ValueChanged<ProviderContainer?>? onDashboard) async {
+    await scope.read(coreActionProvider.notifier).startCore();
+    if (scope.read(coreStatusProvider) != CoreStatus.connected ||
+        !scope.read(coreCapabilitiesStateProvider).restricted ||
+        scope.read(providersProvider).isNotEmpty) {
+      throw StateError('Manager did not attach');
+    }
+    await scope.read(proxiesActionProvider.notifier).groupsListed();
+    final general = await _general.first.future;
+    final client = _owner.api.client;
+    await _waitForFeeds(client, _feedCount);
+    final groups = scope.read(groupsProvider);
+    final book = scope.read(connectionBookProvider);
+    if (general.mode != 'rule' ||
+        general.allowLan ||
+        general.mixedPort != 0 ||
+        groups.isEmpty ||
+        groups.first.name != 'GLOBAL' ||
+        scope.read(serviceFaultsProvider).isNotEmpty ||
+        book.count != scope.read(requestsProvider).activeCount) {
+      throw StateError('Invalid manager snapshot');
+    }
+    _verifyLargeSnapshot(groups.first, _owner.largestFrameBytes);
+    final settings = scope.read(appSettingProvider.notifier);
+    book.demand.acquire();
+    try {
+      settings.update((value) => value.copyWith(openLogs: true));
+      await _waitForFeeds(client, _feedCount + 2);
+    } finally {
+      settings.update((value) => value.copyWith(openLogs: false));
+      book.demand.release();
+    }
+    await _waitForFeeds(client, _feedCount);
+    await _traffic(client, onDashboard);
+    await _waitForFeeds(client, _feedCount);
+    scope.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    await _waitForFeeds(client, 0);
+    if (book.count != 0 || scope.read(requestsProvider).activeCount != 0) {
+      throw StateError('Manager retained active connections');
+    }
+  }
+
+  Future<void> _traffic(
+    CoreClient client,
+    ValueChanged<ProviderContainer?>? onDashboard,
+  ) async {
+    final common = scope.read(commonActionProvider.notifier);
+    final sampled = Completer<void>();
+    final listener = scope.listen(trafficsProvider, (_, series) {
+      if (series.length >= 2 && !sampled.isCompleted) sampled.complete();
+    });
+    try {
+      onDashboard?.call(scope);
+      common.setTrafficFeed(TrafficFeed.everySecond);
+      await _waitForFeeds(client, _feedCount + 1);
+      await sampled.future.timeout(_observationLimit);
+    } finally {
+      common.setTrafficFeed(TrafficFeed.off);
+      listener.close();
+      onDashboard?.call(null);
+    }
+  }
+}

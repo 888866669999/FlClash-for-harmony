@@ -282,6 +282,85 @@ test('dns.watch opens with only a zero-credit request', async t => {
   assert.deepEqual(await x.state(), before);
 });
 
+test('accepts exact read-only watch parameters and legacy connection credit', async t => {
+  const x = owner(t);
+  const before = await x.start();
+  const pair = await connected(x);
+  const frames = [
+    rpc(2, 'connection.watch', { counters: false, credit: 0, maxBatchMs: 250 }),
+    rpc(3, 'connection.watch', { credit: 0, maxBatchMs: 250 }),
+    rpc(4, 'events.watch', { delays: true, state: true, credit: 0 }),
+    rpc(5, 'log.watch', { level: 'debug', credit: 0 }),
+    rpc(6, 'connection.watch', { credit: 0 }),
+    rpc(7, 'provider.list'),
+    rpc(8, 'traffic.watch', { intervalMs: 1000, onlyProxy: false, credit: 0, maxBatchMs: 0 }),
+  ];
+  pair.port.write(...frames);
+  await x.advance(0);
+  assert.deepEqual(pair.stream.sent, [hello(), ...frames]);
+  closed(pair, 0);
+  assert.deepEqual(await x.state(), before);
+});
+
+for (const [name, method, cases] of [
+  ['connection.watch counters:false', 'connection.watch', [
+    { counters: true, credit: 0, maxBatchMs: 250 },
+    { counters: false, credit: 1, maxBatchMs: 250 },
+    { counters: false, credit: '0', maxBatchMs: 250 },
+    { counters: false, credit: 0, maxBatchMs: 0 },
+    { counters: false, maxBatchMs: 250 },
+    { counters: false, credit: 0 },
+    { credit: 0, counters: false, maxBatchMs: 250 },
+    { counters: false, maxBatchMs: 250, credit: 0 },
+  ]],
+  ['connection.watch counters omitted', 'connection.watch', [
+    { credit: 1, maxBatchMs: 250 },
+    { credit: 0, maxBatchMs: 0 },
+    { credit: 0, maxBatchMs: 250, counters: true },
+    { credit: 0, maxBatchMs: 250, extra: true },
+    { maxBatchMs: 250 },
+    { maxBatchMs: 250, credit: 0 },
+    undefined,
+  ]],
+  ['events.watch', 'events.watch', [
+    { delays: false, state: true, credit: 0 },
+    { delays: true, state: false, credit: 0 },
+    { delays: true, state: true, credit: 1 },
+    { delays: 'true', state: true, credit: 0 },
+    { delays: true, state: true },
+    { delays: true, credit: 0 },
+    { state: true, credit: 0 },
+    { delays: true, state: true, credit: 0, extra: true },
+    { state: true, delays: true, credit: 0 },
+    { delays: true, credit: 0, state: true },
+  ]],
+  ['log.watch', 'log.watch', [
+    { level: 'info', credit: 0 },
+    { level: 'Debug', credit: 0 },
+    { level: 'debug', credit: 1 },
+    { level: 0, credit: 0 },
+    { level: 'debug' },
+    { credit: 0 },
+    { level: 'debug', credit: 0, extra: true },
+    { credit: 0, level: 'debug' },
+    undefined,
+  ]],
+]) {
+  test('rejects wrong, omitted or reordered ' + name + ' parameters', async t => {
+    const x = owner(t);
+    const before = await x.start();
+    for (const params of cases) {
+      const pair = await connected(x);
+      pair.port.write(rpc(2, method, params), rpc(3, 'core.stats'));
+      await x.advance(0);
+      assert.deepEqual(pair.stream.sent, [hello()]);
+      closed(pair);
+    }
+    assert.deepEqual(await x.state(), before);
+    await connected(x);
+  });
+}
+
 test('observation frames preserve exact Uint8Array bytes, including multibyte UTF-8', async t => {
   const x = owner(t);
   const before = await x.start();
@@ -435,6 +514,10 @@ for (const [name, frames, handshake = true] of [
     rpc(2, 'engine.state', { credit: 4 }), rpc(2, 'proxy.watch'), rpc(2, 'connection.watch', { credit: 1 }),
     rpc(2, 'traffic.watch', { intervalMs: 1, onlyProxy: false, credit: 0, maxBatchMs: 0 }),
     rpc(2, 'traffic.watch', { intervalMs: 250, onlyProxy: true, credit: 0, maxBatchMs: 0 }),
+    rpc(2, 'traffic.watch', { intervalMs: 1000, onlyProxy: false, changesOnly: true, credit: 0, maxBatchMs: 0 }),
+    rpc(2, 'traffic.watch', { intervalMs: 1000, onlyProxy: true, credit: 0, maxBatchMs: 0 }),
+    rpc(2, 'traffic.watch', { intervalMs: 1000, onlyProxy: false, credit: 1, maxBatchMs: 0 }),
+    rpc(2, 'traffic.watch', { intervalMs: 1000, onlyProxy: false, credit: 0, maxBatchMs: 250 }),
     rpc(2, 'dns.watch'), rpc(2, 'dns.watch', {}), rpc(2, 'dns.watch', { credit: 1 }),
     rpc(2, 'dns.watch', { credit: 0, maxBatchMs: 0 }), rpc(2, 'dns.watch', { credit: 0, maxBatchBytes: 0 }),
     rpc(2, 'dns.watch', { credit: 0, extra: true })]],
@@ -442,7 +525,9 @@ for (const [name, frames, handshake = true] of [
     rpc(2, 'config.patch', { mode: 'direct' }), rpc(2, 'engine.start'), rpc(2, 'engine.stop'), rpc(2, 'tun.start'),
     rpc(2, 'tun.stop'), rpc(2, 'proxy.select', { group: 'fixture', proxy: 'sample' }), rpc(2, 'traffic.reset'),
     rpc(2, 'connection.close', { all: true }), rpc(2, 'network.reset'), rpc(2, 'delay.test', { proxy: 'sample' }),
-    rpc(2, 'log.watch', { credit: 0 }), rpc(2, 'route.watch', { credit: 0 }),
+    rpc(2, 'usage.take'), rpc(2, 'usage.ack', { id: 1 }), rpc(2, 'usage.stop'), rpc(2, 'route.watch', { credit: 0 }),
+    rpc(2, 'provider.list', {}), rpc(2, 'provider.list', { name: 'fixture' }), rpc(2, 'provider.update'),
+    rpc(2, 'provider.sideLoad'),
     rpc(2, 'dns.query', { name: 'example.com' }), rpc(2, 'dns.clearCache', {}), rpc(2, 'dns.flushFakeIp', {}),
     rpc(undefined, 'dns.watch', { credit: 0 }), rpc(undefined, 'engine.stop', {}), rpc(2, 'Stop')]],
 ]) {

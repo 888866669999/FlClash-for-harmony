@@ -21,6 +21,7 @@ const ordinarySources = {
 
 const ownerSources = {
   'lib/owner_lab.dart': 'ohos/test/owner/main.dart.in',
+  'lib/owner_manager.dart': 'ohos/test/owner/manager.dart.in',
   'lib/core/ohos_observation.dart': 'ohos/flutter/ohos_observation.dart',
   'lib/core/ohos_dashboard.dart': 'ohos/flutter/ohos_dashboard.dart',
 };

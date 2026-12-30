@@ -114,7 +114,7 @@ export class OwnerLink {
     }
   }
 
-  private endObservation(): void {
+  endObservation(): void {
     this.opening = undefined;
     this.reading = false;
     const port = this.port;

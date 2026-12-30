@@ -1,10 +1,27 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { checkOwnerClient, coreWatch, ownerWatchEdits } from '../flutter/owner-projection.mjs';
+import { checkOwnerClient, controller, coreWatch, ownerControllerEdits, ownerWatchEdits } from '../flutter/owner-projection.mjs';
 import { adapt } from '../flutter/project.mjs';
 
 const read = file => readFileSync(new URL('../../' + file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+
+test('only owner projections require a remote controller and reject local launch', () => {
+  const original = read(controller);
+  const owner = adapt(controller, original, { mode: 'owner-lab' });
+  assert.equal(adapt(controller, original, { mode: 'vpn-owner' }), owner);
+  assert.match(owner, /factory CoreController[.]owner[(]AttachedOwner owner[)]/);
+  assert.match(owner, /factory CoreController[(][)] => throw StateError/);
+  assert.doesNotMatch(owner, /HarmonyBackend|ohos_backend|installResourceHost/);
+  for (const mode of ['', 'tunnel-lab', 'vpn-check']) {
+    assert.doesNotMatch(adapt(controller, original, { mode, ordinary: !mode }), /AttachedOwner/);
+  }
+  for (const [anchor] of ownerControllerEdits) {
+    for (const changed of [original.replace(anchor, ''), original + anchor, owner]) {
+      assert.throws(() => adapt(controller, changed, { mode: 'owner-lab' }), /expected 1 occurrences/);
+    }
+  }
+});
 
 test('only the two owner projections extend the upstream watch', () => {
   const original = read(coreWatch);

@@ -38,6 +38,7 @@ function allowed(method: string, params?: Object): boolean {
     case 'core.hello':
       return body === '{"protocol":{"min":1,"max":1},"client":{"name":"flclash","version":""}}';
     case 'config.general':
+    case 'provider.list':
     case 'core.capabilities':
       return params === undefined;
     case 'core.stats':
@@ -45,11 +46,19 @@ function allowed(method: string, params?: Object): boolean {
     case 'engine.state':
       return params === undefined || body === '{"credit":0}';
     case 'connection.watch':
+      return body === '{"counters":false,"credit":0,"maxBatchMs":250}' ||
+        body === '{"credit":0,"maxBatchMs":250}' ||
+        body === '{"credit":0}';
     case 'proxy.watch':
     case 'dns.watch':
       return body === '{"credit":0}';
+    case 'events.watch':
+      return body === '{"delays":true,"state":true,"credit":0}';
+    case 'log.watch':
+      return body === '{"level":"debug","credit":0}';
     case 'traffic.watch':
       return body === '{"intervalMs":250,"onlyProxy":false,"credit":0,"maxBatchMs":0}' ||
+        body === '{"intervalMs":1000,"onlyProxy":false,"credit":0,"maxBatchMs":0}' ||
         body === '{"onlyProxy":false,"credit":0,"maxBatchMs":0}';
     default:
       return false;

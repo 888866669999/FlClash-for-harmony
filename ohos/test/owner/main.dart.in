@@ -5,17 +5,19 @@ import 'dart:math' as math;
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/api/connection_book.dart';
 import 'package:fl_clash/core/api/core_client.dart';
-import 'package:fl_clash/core/api/dto.dart';
+import 'package:fl_clash/core/api/dto.dart' show GeneralSettings, StatsView;
 import 'package:fl_clash/core/api/rpc_core_api.dart';
+import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/ohos_dashboard.dart';
 import 'package:fl_clash/core/ohos_observation.dart';
-import 'package:fl_clash/enum/enum.dart' show CoreStatus, DashboardWidget;
+import 'package:fl_clash/enum/enum.dart'
+    show CoreStatus, DashboardWidget, TrafficFeed;
 import 'package:fl_clash/l10n/l10n.dart';
+import 'package:fl_clash/manager/core_manager.dart';
 import 'package:fl_clash/manager/theme_manager.dart';
-import 'package:fl_clash/models/models.dart' show Traffic;
-import 'package:fl_clash/providers/app.dart';
-import 'package:fl_clash/providers/core.dart';
-import 'package:fl_clash/providers/state.dart' show currentProfileProvider;
+import 'package:fl_clash/models/models.dart'
+    show AppSettingProps, Group, Traffic;
+import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/views/dashboard/grid.dart';
 import 'package:fl_clash/views/dashboard/layout.dart';
 import 'package:fl_clash/views/dashboard/style.dart';
@@ -26,6 +28,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:prism_ui/prism_ui.dart' show PrismApp, Surface;
+
+part 'owner_manager.dart';
 
 const _channel = MethodChannel('org.flclash.harmony/ownerLab');
 const _runningTimeout = Duration(seconds: 20);
@@ -106,6 +110,24 @@ Future<void> _safeReport(String stage) async {
   } catch (_) {}
 }
 
+Future<void> _waitForFeeds(CoreClient client, int count) async {
+  final generation = client.readyGeneration;
+  while (generation != null &&
+      client.readyGeneration == generation &&
+      client.watchCount == count) {
+    final progress = client.ownerWatchProgress;
+    if (progress == null) {
+      if (client.pendingCount == 0) return;
+      break;
+    }
+    await progress;
+  }
+  throw StateError(
+    'Expected $count owner feeds, got ${client.watchCount} '
+    'with ${client.pendingCount} pending',
+  );
+}
+
 Future<int> observeOwner(
   HarmonyObservationChannel channel,
   CoreClient client,
@@ -114,16 +136,7 @@ Future<int> observeOwner(
 }) async {
   final elapsed = Stopwatch()..start();
   await channel.attach();
-  final hello = await client.ready();
-  if (hello.os != 'ohos' ||
-      hello.protocol != 1 ||
-      hello.privileged ||
-      hello.engine.state != EngineState.running ||
-      hello.engine.faults.isNotEmpty ||
-      !hello.platformCapabilities.contains('tun.inherited') ||
-      !hello.platformCapabilities.contains('host.protect')) {
-    throw StateError('Unexpected remote owner');
-  }
+  final hello = await verifyOwner(client);
   final api = RpcCoreApi(client);
   final dashboard = HarmonyDashboard(api, intervalMs: 250);
   final scope = dashboard.container;
@@ -138,16 +151,10 @@ Future<int> observeOwner(
     previous = current;
     if (series.length >= 6 && !sampled.isCompleted) sampled.complete();
   });
-  Future<void> waitForFeeds() async {
-    while (client.watchCount == _feedCount) {
-      final progress = client.ownerWatchProgress;
-      if (progress == null) return;
-      final remaining = _observationLimit - elapsed.elapsed;
-      if (remaining <= Duration.zero) throw TimeoutException('Owner watches');
-      await progress.timeout(remaining);
-    }
-    throw StateError('Missing owner watch');
-  }
+  Future<void> waitForFeeds() => _waitForFeeds(
+    client,
+    _feedCount,
+  ).timeout(_observationLimit - elapsed.elapsed);
 
   final int packets;
   try {
@@ -189,18 +196,7 @@ Future<int> observeOwner(
       throw StateError('Invalid owner snapshot');
     }
     if (largeSnapshot) {
-      final names = groups.first.all
-          .map((proxy) => proxy.name)
-          .where((name) => name.startsWith('snapshot-'))
-          .toSet();
-      if (channel.largestFrameBytes <= 64 * 1024 || names.length != 1400) {
-        throw StateError('Missing large snapshot');
-      }
-      for (var i = 0; i < 1400; i++) {
-        if (!names.contains('snapshot-$i')) {
-          throw StateError('Incomplete large snapshot');
-        }
-      }
+      _verifyLargeSnapshot(groups.first, channel.largestFrameBytes);
     }
     packets = received;
   } finally {
@@ -222,6 +218,7 @@ Future<bool> runOwnerCheck({
   bool exitClient = false,
   bool largeSnapshot = false,
   ValueChanged<ProviderContainer?>? onDashboard,
+  OwnerManagerCheck? manager,
 }) async {
   final channel = HarmonyObservationChannel(_channel);
   final client = CoreClient(channel);
@@ -340,6 +337,18 @@ Future<bool> runOwnerCheck({
     }
     await _report('checks.ok');
 
+    (Object, StackTrace)? managerFailure;
+    if (manager != null) {
+      stage = 'manager';
+      try {
+        await channel.detach();
+        await manager.check(onDashboard: onDashboard);
+        await _report('manager.ok');
+      } catch (error, stack) {
+        managerFailure = (error, stack);
+      }
+    }
+
     stage = 'stop';
     channel.disconnect();
     final stopping = await _status('stop');
@@ -357,6 +366,10 @@ Future<bool> runOwnerCheck({
       throw StateError('Owner cleanup unconfirmed');
     }
     await _report('cleanup.ok');
+    if (managerFailure != null) {
+      stage = 'manager';
+      Error.throwWithStackTrace(managerFailure.$1, managerFailure.$2);
+    }
     await _report('PASS');
     return true;
   } catch (error, stack) {
@@ -569,10 +582,18 @@ class _TrafficCards extends StatelessWidget {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  final manager = OwnerManagerCheck(_channel);
   runApp(
-    OwnerTrafficApp(
-      onReady: (show) =>
-          unawaited(runOwnerCheck(onDashboard: show, largeSnapshot: true)),
+    manager.wrap(
+      OwnerTrafficApp(
+        onReady: (show) => unawaited(
+          runOwnerCheck(
+            onDashboard: show,
+            largeSnapshot: true,
+            manager: manager,
+          ),
+        ),
+      ),
     ),
   );
 }

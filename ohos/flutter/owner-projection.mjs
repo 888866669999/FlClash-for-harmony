@@ -1,5 +1,24 @@
 export const coreWatch = 'lib/core/api/core_watch.dart';
-export const ownerTests = ['test', 'fixture', 'channel', 'dashboard', 'widgets'];
+export const controller = 'lib/core/controller.dart';
+export const ownerControllerEdits = [
+  ["import 'dart:io';", "import 'dart:io';\nimport 'ohos_observation.dart';"],
+  [`  static CoreController? _instance;
+
+  factory CoreController() {
+    return _instance ??= CoreController._(
+      system.isAndroid ? coreLib! : coreService!,
+    );
+  }`, `  factory CoreController() => throw StateError('Expected an attached owner');
+
+  factory CoreController.owner(AttachedOwner owner) => CoreController._(owner);`],
+  [`  Future<void> init(int version) async {
+    await ensureHomeDir();
+    await initGeo();
+    await api.init(home: await appPath.homeDirPath, sdkInt: version);
+  }`, `  Future<void> init(int version) async =>
+      throw UnsupportedError('The owner is read-only');`],
+];
+export const ownerTests = ['test', 'fixture', 'channel', 'dashboard', 'manager', 'widgets'];
 
 export function checkOwnerClient(source) {
   const abandon = source.match(/  void _abandon\(int id, Object error\) \{([^]*?)\n  \}/)?.[1];

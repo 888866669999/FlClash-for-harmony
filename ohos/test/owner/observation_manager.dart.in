@@ -1,0 +1,479 @@
+part of 'observation_test.dart';
+
+final class _ObservedBackend extends Fake implements CoreBackend {
+  _ObservedBackend(this.api);
+
+  @override
+  final CoreApi api;
+
+  @override
+  Stream<String> get crashes => const Stream.empty();
+}
+
+final class _NoWrites extends SetupAction {
+  var patches = 0;
+
+  @override
+  Future<void> updateConfigDebounce() async {
+    patches++;
+  }
+}
+
+final class _NoRecording extends UsageAction {
+  var stops = 0;
+
+  @override
+  Future<void> stop() async {
+    stops++;
+  }
+}
+
+const _managerRequests = <String, JsonMap?>{
+  'dns.watch': {'credit': 0},
+  'events.watch': {'delays': true, 'state': true, 'credit': 0},
+  'config.general': null,
+  'engine.state': {'credit': 0},
+  'connection.watch': {'counters': false, 'credit': 0, 'maxBatchMs': 250},
+  'proxy.watch': {'credit': 0},
+};
+
+JsonMap _largeListing() {
+  final names = [for (var i = 0; i < 1400; i++) 'snapshot-$i'];
+  return {
+    'order': ['GLOBAL'],
+    'groups': [
+      {..._selector(names.first, members: names), 'name': 'GLOBAL'},
+    ],
+    'nodes': [
+      for (final name in names) {'name': name, 'type': 'http'},
+    ],
+  };
+}
+
+extension on _ObservationFixture {
+  Future<void> _answerEngine([String state = 'running']) async {
+    final ids = await host.requests({'engine.state': null});
+    final id = ids['engine.state']!;
+    await host.open(id, 40, {..._engine, 'state': state});
+    expect(host.writes.removeAt(0), _cancel(id));
+    final next = await host.requests({'core.capabilities': null});
+    await host.reply(next['core.capabilities']!, {
+      'implementation': 'concord',
+      'version': '1',
+      'features': <String, Object?>{},
+    });
+  }
+
+  Future<ProviderContainer> _mountManager(WidgetTester tester) async {
+    final recording = _NoRecording();
+    final scope = ProviderContainer(
+      overrides: [
+        coreHandlerProvider.overrideWithValue(
+          CoreController.scoped(_ObservedBackend(api)),
+        ),
+        setupActionProvider.overrideWith(_NoWrites.new),
+        currentProfileProvider.overrideWithValue(null),
+        globalRulesProvider.overrideWithBuild((_, _) => Stream.value(const [])),
+        mitmModulesProvider.overrideWithBuild((_, _) => Stream.value(const [])),
+        separateCoreProvider.overrideWithValue(true),
+        appSettingProvider.overrideWithBuild(
+          (_, _) =>
+              const AppSettingProps(trafficStatistics: false, openLogs: false),
+        ),
+        usageActionProvider.overrideWith(() => recording),
+      ],
+    );
+    addTearDown(scope.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: scope,
+        child: const CoreManager(child: SizedBox()),
+      ),
+    );
+    expect(recording.stops, 0);
+    expect(host.writes, isEmpty);
+    await tester.runAsync(attach);
+    return scope;
+  }
+
+  Future<Map<String, int>> _openManager(
+    ProviderContainer scope, {
+    int port = 7891,
+    bool large = false,
+  }) async {
+    scope.read(coreStatusProvider.notifier).value = CoreStatus.connected;
+    final ids = await host.requests(_managerRequests);
+    expect(
+      (scope.read(usageActionProvider.notifier) as _NoRecording).stops,
+      host.observes,
+    );
+    await host.reply(ids['dns.watch']!, {'sub': 41});
+    await host.reply(ids['events.watch']!, {'sub': 42});
+    await host.open(ids['engine.state']!, 43, _engine);
+    await host.open(ids['connection.watch']!, 44, {
+      'connections': [_peer(91)],
+    });
+    await host.open(
+      ids['proxy.watch']!,
+      45,
+      large ? _largeListing() : _listing(),
+    );
+    final writes = scope.read(setupActionProvider.notifier) as _NoWrites;
+    final previous = scope.read(patchClashConfigProvider).mixedPort;
+    final patches = writes.patches;
+    await host.reply(ids['config.general']!, {..._config, 'mixedPort': port});
+    await scope
+        .read(proxiesActionProvider.notifier)
+        .groupsListed()
+        .timeout(const Duration(seconds: 3));
+    expect(scope.read(groupsProvider).last.now, large ? 'snapshot-0' : 'B');
+    expect(
+      scope.read(patchClashConfigProvider).mixedPort,
+      port == 0 ? previous : port,
+    );
+    expect(writes.patches - patches, port == 0 ? 1 : 0);
+    expect(scope.read(requestsProvider).activeCount, 1);
+    expect(scope.read(requestsProvider)[91]!.download, 34);
+    expect((client.pendingCount, client.watchCount), (0, 5));
+    expect(host.writes, [for (var i = 41; i <= 45; i++) _credit(i, 4)]);
+    host.writes.clear();
+    return ids;
+  }
+
+  Future<void> _disconnectManager(
+    ProviderContainer scope,
+    Map<String, int> ids,
+  ) async {
+    scope.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
+    await pumpEventQueue(times: 1);
+    expect(
+      host.writes,
+      unorderedEquals([
+        for (final name in ids.keys)
+          if (name != 'config.general') _cancel(ids[name]!),
+      ]),
+    );
+    host.writes.clear();
+    expect(scope.read(connectionBookProvider).count, 0);
+    expect(scope.read(requestsProvider).activeCount, 0);
+    expect((client.pendingCount, client.watchCount), (0, 0));
+  }
+
+  void managerTests() {
+    testWidgets(
+      'the upstream startup attaches and drains seven feeds without writing',
+      (tester) async {
+        final manager = OwnerManagerCheck(platform);
+        final scope = manager.scope;
+        addTearDown(scope.dispose);
+        await tester.pumpWidget(manager.wrap(const SizedBox.shrink()));
+        await tester.runAsync(() async {
+          final previous = scope.read(patchClashConfigProvider);
+          final displays = <ProviderContainer?>[];
+          final finished = manager.check(onDashboard: displays.add);
+          await answerHello(localClient: false);
+          await _answerEngine();
+          final list = await host.requests({'provider.list': null});
+          await host.reply(list['provider.list']!, {'providers': <Object>[]});
+          final ids = await host.requests(_managerRequests);
+          expect(scope.read(coreStatusProvider), CoreStatus.connected);
+          await host.reply(ids['dns.watch']!, {'sub': 41});
+          await host.reply(ids['events.watch']!, {'sub': 42});
+          await host.open(ids['engine.state']!, 43, _engine);
+          await host.open(ids['connection.watch']!, 44, {
+            'connections': [_peer(91)],
+          });
+          await host.open(ids['proxy.watch']!, 45, _largeListing());
+          await scope.read(proxiesActionProvider.notifier).groupsListed();
+          expect(host.writes, [for (var i = 41; i <= 45; i++) _credit(i, 4)]);
+          host.writes.clear();
+          final firstExtra = host.nextWrite = Completer<void>();
+          await host.reply(ids['config.general']!, _config);
+          await Future.any([
+            firstExtra.future,
+            finished,
+          ]).timeout(const Duration(seconds: 3));
+          final extra = await host.requests({
+            'connection.watch': {'credit': 0, 'maxBatchMs': 250},
+            'log.watch': {'level': 'debug', 'credit': 0},
+          });
+          await host.reply(extra['log.watch']!, {'sub': 47});
+          await host.open(extra['connection.watch']!, 46, {
+            'connections': [_peer(91)],
+          });
+          expect(host.writes.take(2), [_credit(47, 4), _credit(46, 4)]);
+          expect(
+            host.writes.skip(2).take(2),
+            unorderedEquals(extra.values.map(_cancel)),
+          );
+          host.writes.removeRange(0, 4);
+          final traffic = await host.requests({
+            'traffic.watch': {
+              'intervalMs': 1000,
+              'onlyProxy': false,
+              'credit': 0,
+              'maxBatchMs': 0,
+            },
+          });
+          final id = traffic['traffic.watch']!;
+          await host.open(id, 48, _sample(0));
+          expect(displays, [scope]);
+          expect(scope.read(trafficsProvider).length, 1);
+          expect(host.writes, [_credit(48, 4)]);
+          host.writes.clear();
+          await host.event(48, [for (var i = 1; i <= 33; i++) _sample(i)]);
+          await finished;
+          expect(displays, [scope, null]);
+          expect(scope.read(trafficsProvider).list, [
+            for (var i = 4; i <= 33; i++) Traffic(up: i, down: i * 2),
+          ]);
+          expect(
+            scope.read(totalTrafficProvider),
+            const Traffic(up: 133, down: 266),
+          );
+          expect(
+            host.writes,
+            unorderedEquals([
+              _cancel(id),
+              for (final entry in ids.entries)
+                if (entry.key != 'config.general') _cancel(entry.value),
+            ]),
+          );
+          expect(host.releases, [1]);
+          expect(host.disconnects, isEmpty);
+          expect(scope.read(coreStatusProvider), CoreStatus.disconnected);
+          expect(scope.read(patchClashConfigProvider), previous);
+          expect(scope.read(coreCapabilitiesStateProvider).restricted, isTrue);
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'the upstream proxy page filters a large owner snapshot locally',
+      (tester) async {
+        setTestView(tester, _desktop);
+        final scope = await _mountManager(tester);
+        final ids = (await tester.runAsync(
+          () => _openManager(scope, large: true),
+        ))!;
+        scope.read(initProvider.notifier).value = true;
+        final style = scope.listen(proxiesStyleSettingProvider, (_, _) {});
+        addTearDown(style.close);
+        scope
+            .read(proxiesStyleSettingProvider.notifier)
+            .update((state) => state.copyWith(type: ProxiesType.tab));
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: scope,
+            child: const CoreManager(
+              child: TestApp(
+                includeNavigatorKey: false,
+                child: ExcludeFocus(child: IgnorePointer(child: ProxiesView())),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(scope.read(groupsProvider).single.all, hasLength(1400));
+        expect(scope.read(currentGroupsStateProvider).value, hasLength(1));
+        expect(scope.read(proxiesStyleSettingProvider).type, ProxiesType.tab);
+        expect(scope.read(proxiesTabStateProvider).groups, hasLength(1));
+        expect(find.byType(ProxyGroupView), findsOneWidget);
+        ProxyGroupView group() => tester.widget(find.byType(ProxyGroupView));
+        List<String> cards() => tester
+            .widgetList<ProxyCard>(find.byType(ProxyCard))
+            .map((card) => card.proxy.name)
+            .toList();
+        expect(group().group.all, hasLength(1400));
+        expect(cards().first, 'snapshot-0');
+        expect(cards().length, lessThan(100));
+        final columns = group().columns;
+        tester.view.physicalSize = _phone;
+        await tester.pumpAndSettle();
+        expect(group().columns, lessThan(columns));
+        final query = scope.read(queryProvider(QueryTag.proxies).notifier);
+        query.value = 'snapshot-1399';
+        await tester.pumpAndSettle();
+        expect(cards(), ['snapshot-1399']);
+        query.value = '';
+        tester.view.physicalSize = _desktop;
+        await tester.pumpAndSettle();
+        expect(group().columns, columns);
+        expect(cards().first, 'snapshot-0');
+        expect(group().group.all, hasLength(1400));
+        expect(host.writes, isEmpty);
+        await tester.runAsync(() => _disconnectManager(scope, ids));
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets('a created engine cannot initialize a local home', (
+      tester,
+    ) async {
+      final manager = OwnerManagerCheck(platform);
+      final scope = manager.scope;
+      addTearDown(scope.dispose);
+      await tester.pumpWidget(manager.wrap(const SizedBox.shrink()));
+      await tester.runAsync(() async {
+        final core = scope.read(coreHandlerProvider);
+        final started = core.start();
+        await answerHello(localClient: false);
+        await started;
+        final refused = expectLater(
+          scope.read(coreActionProvider.notifier).initCore(),
+          throwsUnsupportedError,
+        );
+        await _answerEngine('created');
+        await refused;
+        expect(host.writes, isEmpty);
+        await core.close();
+        expect(host.releases, [1]);
+      });
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets(
+      'CoreManager reopens on a new generation and ignores the previous port and events',
+      (tester) async {
+        final scope = await _mountManager(tester);
+        await tester.runAsync(() async {
+          final ids = await _openManager(scope, port: 0);
+          final stale = host.read;
+          final generation = channel.generation!;
+          await _disconnectManager(scope, ids);
+          channel.disconnect();
+          expect(await attach(), greaterThan(generation));
+          final next = await _openManager(scope);
+          stale.complete(_event(41, [_dns]));
+          await host.event(42, [
+            for (final (seq, port) in [(11, 7892), (10, 7893)])
+              {
+                'type': 'stateChanged',
+                'seq': seq,
+                'origin': 'controller',
+                'change': {
+                  ..._config,
+                  'type': 'general',
+                  'seq': seq,
+                  'mixedPort': port,
+                },
+              },
+          ]);
+          expect(scope.read(patchClashConfigProvider).mixedPort, 7892);
+          expect(
+            (scope.read(setupActionProvider.notifier) as _NoWrites).patches,
+            1,
+          );
+          expect(scope.read(dnsQueryCountProvider), 0);
+          await host.event(41, [_dns]);
+          expect(scope.read(dnsQueryCountProvider), 1);
+          await _disconnectManager(scope, next);
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'CoreManager requests counters only while a consumer needs them',
+      (tester) async {
+        final scope = await _mountManager(tester);
+        await tester.runAsync(() async {
+          final ids = await _openManager(scope);
+          final demand = scope.read(connectionBookProvider).demand;
+          demand.acquire();
+          demand.acquire();
+          final extra = await host.requests({
+            'connection.watch': {'credit': 0, 'maxBatchMs': 250},
+          });
+          final id = extra['connection.watch']!;
+          await host.open(id, 46, {
+            'connections': [_peer(91)],
+          });
+          demand.release();
+          await host.event(46, [
+            {
+              'counters': [
+                {'id': 91, 'upload': 77, 'download': 99},
+              ],
+            },
+          ]);
+          expect(scope.read(requestsProvider)[91]!.download, 99);
+          expect(client.watchCount, 6);
+          demand.release();
+          await host.event(44, [
+            {
+              'opened': [_peer(92)],
+            },
+          ]);
+          expect(scope.read(requestsProvider).activeCount, 2);
+          expect(host.writes, [_credit(46, 4), _cancel(id)]);
+          host.writes.clear();
+          await _disconnectManager(scope, ids);
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'CoreManager pauses visible feeds but keeps owner events live',
+      (tester) async {
+        final scope = await _mountManager(tester);
+        await tester.runAsync(() async {
+          final ids = await _openManager(scope);
+          final settings = scope.read(appSettingProvider.notifier);
+          settings.update((value) => value.copyWith(openLogs: true));
+          final logs = await host.requests({
+            'log.watch': {'level': 'debug', 'credit': 0},
+          });
+          await host.reply(logs['log.watch']!, {'sub': 47});
+          final visibility = scope.read(appVisibleProvider.notifier);
+          visibility.shown = false;
+          await host.event(41, [_dns]);
+          await host.event(44, [
+            {
+              'opened': [_peer(92)],
+            },
+          ]);
+          await host.event(47, [
+            {'level': 'info', 'time': 42, 'text': 'fixture'},
+          ]);
+          await host.event(42, [
+            {
+              'type': 'delay',
+              'url': 'https://example.test/',
+              'name': 'A',
+              'value': 7,
+            },
+          ]);
+          expect(
+            scope.read(delayDataSourceProvider)['https://example.test/']?['A'],
+            7,
+          );
+          expect(scope.read(dnsQueryCountProvider), 0);
+          expect(scope.read(requestsProvider).activeCount, 1);
+          expect(scope.read(logsProvider).list, isEmpty);
+          expect(host.writes, [_credit(47, 4)]);
+          host.writes.clear();
+          visibility.shown = true;
+          await pumpEventQueue(times: 2);
+          expect(scope.read(dnsQueryCountProvider), 1);
+          expect(scope.read(requestsProvider).activeCount, 2);
+          expect(scope.read(logsProvider).list.single.payload, 'fixture');
+          settings.update((value) => value.copyWith(openLogs: false));
+          await pumpEventQueue(times: 1);
+          expect(
+            host.writes,
+            unorderedEquals([
+              for (final sub in [41, 44, 47]) _credit(sub, 1),
+              _cancel(logs['log.watch']!),
+            ]),
+          );
+          host.writes.clear();
+          await _disconnectManager(scope, ids);
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+}

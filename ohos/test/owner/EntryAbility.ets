@@ -7,8 +7,8 @@ import { OwnerLauncher } from './OwnerLauncher';
 import { Fault, Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
 import { OwnerLink } from './OwnerLink';
 
-const resultStage = /^(PASS|(start|recover|running|observe|disconnect|attach|resume|checks|stop|cleanup)\.ok|FAIL\.close)$/;
-const failedStage = /^FAIL\.(start|recover|running|observe|disconnect|attach|resume|checks|stop|cleanup|close)\.(StateError|TimeoutException|PlatformException|Error)\.[0-9]{1,5}(\.[0-9]{1,5})?$/;
+const resultStage = /^(PASS|(start|recover|running|observe|disconnect|attach|resume|checks|manager|stop|cleanup)\.ok|FAIL\.close)$/;
+const failedStage = /^FAIL\.(start|recover|running|observe|disconnect|attach|resume|checks|manager|stop|cleanup|close)\.(StateError|TimeoutException|PlatformException|Error)\.[0-9]{1,5}(\.[0-9]{1,5})?$/;
 const START_TIMEOUT_MS = 10000;
 const RETRY_MS = 100;
 
@@ -144,6 +144,15 @@ class OwnerSession implements MethodCallHandler {
         await this.requireLink().observe();
         return 'attached';
       });
+      return;
+    }
+    if (call.method === 'endObservation') {
+      try {
+        this.link?.endObservation();
+        result.success(null);
+      } catch {
+        result.error('release', 'Owner observation release failed', null);
+      }
       return;
     }
     if (call.method === 'readFrame') {
