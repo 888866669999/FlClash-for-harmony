@@ -514,7 +514,7 @@ test('reports are restricted to complete stage names and known failure kinds', a
   const allowed = [
     'start.ok', 'running.ok', 'disconnect.ok', 'attach.ok', 'checks.ok', 'stop.ok', 'cleanup.ok',
     'PASS', 'FAIL.close', 'FAIL.start.StateError.1', 'FAIL.checks.TimeoutException.12.34',
-    'FAIL.cleanup.PlatformException.0', 'FAIL.attach.Error.2.40',
+    'FAIL.cleanup.PlatformException.0', 'FAIL.attach.Error.2.40', 'snapshot.bytes.65537',
   ];
   for (const stage of allowed) {
     const result = await h.invoke('report', { stage });
@@ -530,6 +530,7 @@ test('reports are restricted to complete stage names and known failure kinds', a
     '', ' PASS', 'PASS ', 'PASS.extra', 'start.ok.extra', 'FAIL.unknown.Error.1',
     'FAIL.start.Error.', 'FAIL.start.Error.123456', 'FAIL.start.Private.1',
     'FAIL.start.Error.1.2.3', 'FAIL.start.Error.1\nprivate', 'FAIL.start.Error./private/files',
+    'snapshot.bytes.private', 'snapshot.bytes.12345678', 'snapshot.bytes.65537.extra',
   ]) {
     const result = await h.invoke('report', { stage });
     assert.equal(result.ok, true);

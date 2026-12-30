@@ -5,6 +5,7 @@ import { Phase, TunnelSnapshot } from '../service/TunnelSnapshot';
 
 const OWNER_CLEANUP_TIMEOUT_MS = 15000;
 const POLL_MS = 250;
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 function pause(ms: number): Promise<void> {
   return new Promise<void>((resolve) => {
@@ -91,15 +92,16 @@ export class OwnerLink {
     }
   }
 
-  async receive(): Promise<string> {
+  async receive(): Promise<Uint8Array> {
     const port = this.port;
     if (this.reading || !port) {
       throw new Error('Owner read unavailable');
     }
     this.reading = true;
     try {
-      const frame = await port.receive();
-      if (this.port !== port || !frame) {
+      const frame: Object | null = await port.receive();
+      if (this.port !== port || !(frame instanceof Uint8Array) || frame.byteOffset !== 0 ||
+        frame.byteLength !== frame.buffer.byteLength || frame.byteLength < 1 || frame.byteLength > MAX_FRAME_BYTES) {
         throw new Error('Observation closed');
       }
       this.reading = false;

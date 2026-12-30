@@ -109,8 +109,9 @@ Future<void> _safeReport(String stage) async {
 Future<int> observeOwner(
   HarmonyObservationChannel channel,
   CoreClient client,
-  ValueChanged<ProviderContainer?> showDashboard,
-) async {
+  ValueChanged<ProviderContainer?> showDashboard, {
+  bool largeSnapshot = false,
+}) async {
   final elapsed = Stopwatch()..start();
   await channel.attach();
   final hello = await client.ready();
@@ -187,6 +188,20 @@ Future<int> observeOwner(
         client.pendingCount != 0) {
       throw StateError('Invalid owner snapshot');
     }
+    if (largeSnapshot) {
+      final names = groups.first.all
+          .map((proxy) => proxy.name)
+          .where((name) => name.startsWith('snapshot-'))
+          .toSet();
+      if (channel.largestFrameBytes <= 64 * 1024 || names.length != 1400) {
+        throw StateError('Missing large snapshot');
+      }
+      for (var i = 0; i < 1400; i++) {
+        if (!names.contains('snapshot-$i')) {
+          throw StateError('Incomplete large snapshot');
+        }
+      }
+    }
     packets = received;
   } finally {
     try {
@@ -205,6 +220,7 @@ Future<int> observeOwner(
 Future<bool> runOwnerCheck({
   bool recover = false,
   bool exitClient = false,
+  bool largeSnapshot = false,
   ValueChanged<ProviderContainer?>? onDashboard,
 }) async {
   final channel = HarmonyObservationChannel(_channel);
@@ -219,11 +235,16 @@ Future<bool> runOwnerCheck({
     }
 
     try {
-      return await observeOwner(
+      final packets = await observeOwner(
         channel,
         client,
         show,
+        largeSnapshot: largeSnapshot,
       ).timeout(_observationLimit);
+      if (largeSnapshot) {
+        await _report('snapshot.bytes.${channel.largestFrameBytes}');
+      }
+      return packets;
     } finally {
       show(null);
     }
@@ -474,7 +495,9 @@ class _OwnerTrafficAppState extends State<OwnerTrafficApp> {
             size: MediaQuery.sizeOf(context),
             child: Surface(
               color: DashboardColors.of(context).page,
-              child: SafeArea(child: _TrafficCards(key: _session, book: _book)),
+              child: SafeArea(
+                child: _TrafficCards(key: _session, book: _book),
+              ),
             ),
           ),
         ),
@@ -548,7 +571,8 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(
     OwnerTrafficApp(
-      onReady: (show) => unawaited(runOwnerCheck(onDashboard: show)),
+      onReady: (show) =>
+          unawaited(runOwnerCheck(onDashboard: show, largeSnapshot: true)),
     ),
   );
 }

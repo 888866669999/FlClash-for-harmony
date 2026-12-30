@@ -6,7 +6,7 @@ import 'package:fl_clash/core/api/frame_channel.dart';
 import 'package:flutter/services.dart';
 
 final class HarmonyObservationChannel implements TargetedFrameChannel {
-  static const _maxFrameBytes = 64 * 1024;
+  static const _maxFrameBytes = 4 * 1024 * 1024;
 
   final MethodChannel _host;
   final _frames = StreamController<Uint8List>.broadcast();
@@ -16,9 +16,12 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
   bool _closed = false;
   int? _active;
   int _pending = 0;
+  int _largestFrameBytes = 0;
   Future<bool>? _hostDisconnect;
 
   HarmonyObservationChannel(this._host);
+
+  int get largestFrameBytes => _largestFrameBytes;
 
   @override
   int? get generation => _active;
@@ -47,6 +50,7 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
       if (_revision != revision || reply != 'attached') {
         throw StateError('Observation not attached');
       }
+      _largestFrameBytes = 0;
       _active = revision;
       _events.add(ChannelConnected(revision));
       unawaited(_read(revision));
@@ -58,18 +62,16 @@ final class HarmonyObservationChannel implements TargetedFrameChannel {
   Future<void> _read(int revision) async {
     try {
       while (_active == revision) {
-        final frame = await _host.invokeMethod<String>('readFrame');
+        final frame = await _host.invokeMethod<Uint8List>('readFrame');
         if (_active != revision) return;
         if (frame == null || frame.isEmpty || frame.length > _maxFrameBytes) {
           _lost(revision, 'Invalid observation frame');
           return;
         }
-        final bytes = utf8.encode(frame);
-        if (bytes.length > _maxFrameBytes) {
-          _lost(revision, 'Observation frame too large');
-          return;
+        if (frame.length > _largestFrameBytes) {
+          _largestFrameBytes = frame.length;
         }
-        _frames.add(bytes);
+        _frames.add(frame);
       }
     } catch (_) {
       _lost(revision, 'Observation read failed');

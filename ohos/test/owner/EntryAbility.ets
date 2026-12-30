@@ -105,7 +105,7 @@ class OwnerSession implements MethodCallHandler {
     }
     if (call.method === 'report') {
       const stage = String(call.argument('stage'));
-      if (resultStage.test(stage) || failedStage.test(stage)) {
+      if (resultStage.test(stage) || failedStage.test(stage) || /^snapshot\.bytes\.[1-9][0-9]{4,6}$/.test(stage)) {
         hilog.info(0, 'OwnerLab', '%{public}s', stage);
       }
       result.success(null);
@@ -189,8 +189,8 @@ class OwnerSession implements MethodCallHandler {
     result.notImplemented();
   }
 
-  private run(result: MethodResult, code: string, action: () => Promise<string>): void {
-    action().then((value: string) => {
+  private run(result: MethodResult, code: string, action: () => Promise<Object>): void {
+    action().then((value: Object) => {
       result.success(value);
     }, () => {
       result.error(code, 'Owner lab request failed', null);

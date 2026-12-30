@@ -73,14 +73,14 @@ napi_value ReplyObservation(napi_env env, napi_callback_info info) try {
     std::string id;
     int pair[2];
     if (!socket || !String(env, argument, id) ||
-        socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) != 0) return Fail(env);
+        socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair) != 0) return Fail(env);
     const bool sent = socket->ReplyDescriptor(id, pair[1]);
     close(pair[1]);
     if (!sent) {
         close(pair[0]);
         return Fail(env);
     }
-    auto port = ObservationPort(env, pair[0]);
+    auto port = ObservationPort(env, pair[0], ObservationSide::Owner);
     return port ? port : Fail(env);
 } catch (...) {
     return Fail(env);
@@ -136,7 +136,8 @@ void Complete(napi_env env, napi_status status, void* data) {
     napi_value result;
     if (status != napi_ok) work->response.clear();
     if (!work->expected.empty()) {
-        result = status == napi_ok && work->fd >= 0 ? ObservationPort(env, std::exchange(work->fd, -1)) : nullptr;
+        result = status == napi_ok && work->fd >= 0 ?
+            ObservationPort(env, std::exchange(work->fd, -1), ObservationSide::Client) : nullptr;
     } else if (napi_create_string_utf8(env, work->response.data(), work->response.size(), &result) != napi_ok) {
         result = nullptr;
     }

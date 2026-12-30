@@ -27,7 +27,7 @@ export interface ServiceStream {
 }
 
 export interface ObservationPort {
-  send(frame: string): boolean;
+  send(frame: Uint8Array): boolean;
   receive(): Promise<string>;
   close(): void;
 }
@@ -49,6 +49,7 @@ interface FlClashBridge {
   profile(filesDir: string, operation: string, expected: number, input: ArrayBuffer): Promise<string>;
   exportProfile(filesDir: string, expected: number, fd: number): Promise<string>;
   openServiceStream(receive: (frame: string) => void): ServiceStream;
+  openObservationStream(receive: (frame: Uint8Array) => void): ServiceStream;
   listenControl(filesDir: string): LocalControl;
   readControlResult(filesDir: string): Promise<string>;
   exchangeControl(filesDir: string, frame: string): Promise<string>;

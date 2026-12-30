@@ -5,6 +5,7 @@ import { compile } from './ets.mjs';
 import { sandbox } from './service-fixture.mjs';
 
 const load = compile(new URL('./owner/OwnerLink.ets', import.meta.url));
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 function endpoint() {
   const read = Promise.withResolvers();
@@ -81,7 +82,7 @@ for (const failure of ['EOF', 'read rejection', 'write rejection', 'write except
     const old = await open();
     const first = link.receive();
     await assert.rejects(link.receive());
-    if (failure === 'EOF') old.read.resolve('');
+    if (failure === 'EOF') old.read.resolve();
     if (failure === 'read rejection') old.read.reject(new Error('read failed'));
     const write = failure.startsWith('write');
     if (write) {
@@ -97,12 +98,73 @@ for (const failure of ['EOF', 'read rejection', 'write rejection', 'write except
     const port = await open();
     const current = link.receive();
     if (write) {
-      old.read.resolve('stale');
+      old.read.resolve(Uint8Array.of(1));
       await assert.rejects(first);
       await assert.rejects(link.receive());
     }
-    port.read.resolve('new');
-    assert.equal(await current, 'new');
+    const fresh = Uint8Array.of(2);
+    port.read.resolve(fresh);
+    assert.equal(await current, fresh);
+    assert.equal(port.closes, 0);
+    assert.equal(link.state().phase, 'running');
+  });
+}
+
+test('a late frame from a replaced observation cannot close the new one', async t => {
+  const { link, open } = await running(t);
+  const old = await open();
+  const first = link.receive();
+  old.send = () => false;
+  assert.throws(() => link.send('frame'));
+  const port = await open();
+  const current = link.receive();
+  old.read.resolve(Uint8Array.of(1, 2));
+  await assert.rejects(first, /Owner read failed/);
+  assert.equal(old.closes, 1);
+  assert.equal(port.closes, 0);
+  const fresh = Uint8Array.of(3, 4);
+  port.read.resolve(fresh);
+  assert.equal(await current, fresh);
+  assert.equal(port.closes, 0);
+});
+
+for (const [name, make] of [
+  ['zero length', () => new Uint8Array(0)],
+  ['offset subview', () => new Uint8Array(new ArrayBuffer(4), 1, 2)],
+  ['short subview', () => new Uint8Array(new ArrayBuffer(4), 0, 2)],
+  ['other view', () => new Uint16Array(1)],
+  ['over limit', () => new Uint8Array(MAX_FRAME_BYTES + 1)],
+]) {
+  test(name + ' closes the observation like EOF', async t => {
+    const { link, open } = await running(t);
+    const old = await open();
+    const reading = link.receive();
+    old.read.resolve(make());
+    await assert.rejects(reading, /Owner read failed/);
+    assert.equal(old.closes, 1);
+    assert.equal(link.state().phase, 'running');
+    const port = await open();
+    const current = link.receive();
+    const fresh = Uint8Array.of(5, 6);
+    port.read.resolve(fresh);
+    assert.equal(await current, fresh);
+    assert.equal(port.closes, 0);
+  });
+}
+
+for (const size of [1, 64 * 1024 + 1, MAX_FRAME_BYTES]) {
+  test(size + '-byte full Uint8Array is delivered', async t => {
+    const { link, open } = await running(t);
+    const port = await open();
+    const reading = link.receive();
+    const frame = new Uint8Array(size);
+    frame[0] = 0x5a;
+    frame[frame.length - 1] = 0xa5;
+    port.read.resolve(frame);
+    const received = await reading;
+    assert.equal(received, frame);
+    assert.equal(received.byteOffset, 0);
+    assert.equal(received.byteLength, received.buffer.byteLength);
     assert.equal(port.closes, 0);
     assert.equal(link.state().phase, 'running');
   });

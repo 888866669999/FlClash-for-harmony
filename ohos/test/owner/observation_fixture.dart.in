@@ -104,7 +104,7 @@ Matcher _failsWith(String code) =>
     throwsA(isA<CoreMethodException>().having((e) => e.code, 'code', code));
 
 final class _OwnerHost {
-  final _reads = <int, Completer<String?>>{};
+  final _reads = <int, Completer<Object?>>{};
   final held = <Completer<void>>[];
   final writes = <String>[];
   final disconnects = <int>[];
@@ -115,7 +115,7 @@ final class _OwnerHost {
   int observes = 0;
   int lastId = 0;
 
-  Completer<String?> get read => _reads[observes]!;
+  Completer<Object?> get read => _reads[observes]!;
 
   Future<Object?> handle(MethodCall call) async {
     switch (call.method) {
@@ -132,8 +132,9 @@ final class _OwnerHost {
         if (_reads[observes]?.isCompleted == false) {
           throw PlatformException(code: 'concurrent_read');
         }
-        _reads[observes] = Completer<String?>();
-        return read.future;
+        _reads[observes] = Completer<Object?>();
+        final raw = await read.future;
+        return raw is String ? utf8.encode(raw) : raw;
       case 'writeFrame':
         final args = call.arguments as Map;
         if (args.length != 1) throw PlatformException(code: 'write');

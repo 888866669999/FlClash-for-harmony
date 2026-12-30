@@ -36,7 +36,8 @@ function checkElf(readelf, file, soname, dependencies, { exports = [], imports =
   const bytes = readFileSync(file);
   if (soname === bridge) {
     if (!bytes.includes('exportProfile\0')) throw new Error('Missing profile export for ' + abi);
-    for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream', 'profileTrial',
+    for (const method of ['listenControl', 'exchangeControl', 'readControlResult', 'openServiceStream',
+      'openObservationStream', 'profileTrial',
       'openSocketGuard', 'closeSocketGuard', 'socketGuardDrained', 'checkSocketBatch', 'prepareAlternateProxy',
       'checkServiceProxy', 'checkServiceDelay', 'dnsAddress', 'replyObservation']) {
       if (bytes.includes(method + '\0') !== lab) {

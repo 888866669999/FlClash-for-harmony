@@ -1,4 +1,6 @@
 #include "observation_port.h"
+#include "observation_bytes.h"
+#include "observation_frames.h"
 #include "utf8.h"
 
 #include <fcntl.h>
@@ -12,7 +14,7 @@
 #include <utility>
 
 namespace {
-constexpr size_t kLimit = 64 * 1024;
+using namespace observation;
 constexpr napi_type_tag kTag{0x39bc073421b04219, 0xbb07eb2c59c31f20};
 
 napi_value Fail(napi_env env) {
@@ -42,8 +44,9 @@ struct Poll {
     }
 
     // HarmonyOS drives uv_run by fd: each arm and the close queue need a wakeup.
-    bool Start(uv_poll_cb ready) {
-        return uv_poll_start(&handle, UV_READABLE, ready) == 0 && uv_async_send(&wake) == 0;
+    bool Start(int events, uv_poll_cb ready) {
+        if (!events) return uv_poll_stop(&handle) == 0;
+        return uv_poll_start(&handle, events, ready) == 0 && uv_async_send(&wake) == 0;
     }
 
     void Close() {
@@ -64,8 +67,13 @@ struct Port {
     Poll* poll = nullptr;
     napi_deferred pending = nullptr;
     napi_ref receiver = nullptr;
+    const bool client;
+    Reader reader;
+    Outbox outbox;
 
-    Port(napi_env env, int fd) : env(env), fd(fd) {}
+    Port(napi_env env, int fd, ObservationSide side)
+        : env(env), fd(fd), client(side == ObservationSide::Client),
+          reader(client ? kResponseBytes : kRequestBytes), outbox(client ? kRequestBytes : kResponseBytes) {}
 
     ~Port() { Detach(); }
 
@@ -77,6 +85,8 @@ struct Port {
     void Detach() {
         if (poll) std::exchange(poll, nullptr)->Close();
         if (fd >= 0) close(std::exchange(fd, -1));
+        reader.Take();
+        outbox.Clear();
     }
 
     void Abandon() {
@@ -85,11 +95,13 @@ struct Port {
         if (receiver) napi_delete_reference(env, std::exchange(receiver, nullptr));
     }
 
-    void Resolve(const char* data, size_t size) {
+    void Resolve(const uint8_t* data, size_t size) {
         const auto target = std::exchange(pending, nullptr);
         const auto hold = std::exchange(receiver, nullptr);
         napi_value value;
-        if (napi_create_string_utf8(env, data, size, &value) == napi_ok) {
+        const bool created = client ? ObservationBytes(env, data, size, &value) :
+            napi_create_string_utf8(env, data ? reinterpret_cast<const char*>(data) : "", size, &value) == napi_ok;
+        if (created) {
             if (napi_resolve_deferred(env, target, value) != napi_ok) Detach();
         } else {
             Detach();
@@ -100,40 +112,84 @@ struct Port {
 
     void Close() {
         Detach();
-        if (pending) Resolve("", 0);
+        if (pending) Resolve(nullptr, 0);
     }
 
-    void Read(bool ready) {
-        if (!pending || !poll) return;
-        if (ready) {
-            std::unique_ptr<char[]> data(new (std::nothrow) char[kLimit]);
-            if (data) {
-                iovec body{data.get(), kLimit};
-                msghdr message{};
-                message.msg_iov = &body;
-                message.msg_iovlen = 1;
-                const ssize_t size = recvmsg(fd, &message, MSG_DONTWAIT);
-                if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return;
-                if (size > 0 && static_cast<size_t>(size) <= kLimit && !(message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) &&
-                    ValidUtf8(reinterpret_cast<const uint8_t*>(data.get()), size) && uv_poll_stop(&poll->handle) == 0) {
-                    Resolve(data.get(), size);
-                    return;
-                }
-            }
+    bool Arm() {
+        return poll && poll->Start((pending ? UV_READABLE : 0) | (outbox.Empty() ? 0 : UV_WRITABLE), Ready);
+    }
+
+    bool Flush() {
+        for (unsigned i = 0; i < 4 && !outbox.Empty(); ++i) {
+            const ssize_t n = send(fd, outbox.Next(), outbox.Remaining(), MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+            if (!outbox.Advance(static_cast<size_t>(n))) return false;
         }
-        Close();
+        return true;
+    }
+
+    bool Read() {
+        for (unsigned i = 0; i < 4 && !reader.Complete(); ++i) {
+            iovec body{reader.Next(), reader.Capacity()};
+            msghdr message{};
+            message.msg_iov = &body;
+            message.msg_iovlen = 1;
+            const ssize_t n = recvmsg(fd, &message, MSG_DONTWAIT);
+            if (n < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+            if ((message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) || !reader.Advance(static_cast<size_t>(n))) return false;
+        }
+        return true;
+    }
+
+    void Pump(int status, int events) {
+        if (status < 0 || ((events & UV_WRITABLE) && !Flush()) ||
+            ((events & UV_READABLE) && pending && !Read())) {
+            Close();
+            return;
+        }
+        if (pending && reader.Complete()) {
+            const size_t size = reader.Size();
+            auto data = reader.Take();
+            if (!ValidUtf8(data.get(), size) || !poll->Start(outbox.Empty() ? 0 : UV_WRITABLE, Ready)) {
+                Close();
+                return;
+            }
+            Resolve(data.get(), size);
+            return;
+        }
+        if (poll && !Arm()) Close();
+    }
+
+    bool Queue(napi_value value) {
+        if (!poll) return false;
+        size_t size = 0;
+        if (client) {
+            size_t copied = 0;
+            char data[kRequestBytes + 1];
+            if (napi_get_value_string_utf8(env, value, nullptr, 0, &size) != napi_ok || !size || size > kRequestBytes ||
+                napi_get_value_string_utf8(env, value, data, sizeof(data), &copied) != napi_ok || copied != size ||
+                !outbox.Push(reinterpret_cast<const uint8_t*>(data), size)) return false;
+        } else {
+            napi_typedarray_type type;
+            napi_value buffer;
+            size_t offset = 0;
+            void* data = nullptr;
+            if (napi_get_typedarray_info(env, value, &type, &size, &data, &buffer, &offset) != napi_ok ||
+                type != napi_uint8_array || !outbox.Push(static_cast<const uint8_t*>(data), size)) return false;
+        }
+        return Flush() && Arm();
     }
 
     static void Ready(uv_poll_t* poll, int status, int events) {
         auto* port = static_cast<Poll*>(poll->data)->owner;
-        if (!port || !port->pending) return;
+        if (!port) return;
         const auto env = port->env;
         napi_handle_scope scope;
         if (napi_open_handle_scope(env, &scope) != napi_ok) {
             port->Abandon();
             return;
         }
-        port->Read(status == 0 && (events & UV_READABLE));
+        port->Pump(status, events);
         napi_close_handle_scope(env, scope);
     }
 };
@@ -159,7 +215,7 @@ napi_value Receive(napi_env env, napi_callback_info info) {
         return Fail(env);
     }
     port->pending = target;
-    if (!port->poll || !port->poll->Start(Port::Ready)) port->Close();
+    if (!port->Arm()) port->Close();
     return promise;
 }
 
@@ -167,14 +223,7 @@ napi_value Send(napi_env env, napi_callback_info info) {
     napi_value self, value, result;
     auto* port = Unwrap(env, info, self, &value);
     if (!port) return Fail(env);
-    size_t size = 0, copied = 0;
-    bool sent = false;
-    if (port->fd >= 0 && napi_get_value_string_utf8(env, value, nullptr, 0, &size) == napi_ok && size && size <= kLimit) {
-        std::unique_ptr<char[]> data(new (std::nothrow) char[size + 1]);
-        sent = data && napi_get_value_string_utf8(env, value, data.get(), size + 1, &copied) == napi_ok && copied == size &&
-               ValidUtf8(reinterpret_cast<const uint8_t*>(data.get()), size) &&
-               send(port->fd, data.get(), size, MSG_NOSIGNAL | MSG_DONTWAIT) == static_cast<ssize_t>(size);
-    }
+    const bool sent = port->Queue(value);
     if (!sent) port->Close();
     return napi_get_boolean(env, sent, &result) == napi_ok ? result : Fail(env);
 }
@@ -188,9 +237,9 @@ napi_value Close(napi_env env, napi_callback_info info) {
 }
 }  // namespace
 
-napi_value ObservationPort(napi_env env, int fd) noexcept {
+napi_value ObservationPort(napi_env env, int fd, ObservationSide side) noexcept {
     if (fd < 0) return nullptr;
-    std::unique_ptr<Port> port(new (std::nothrow) Port(env, fd));
+    std::unique_ptr<Port> port(new (std::nothrow) Port(env, fd, side));
     if (!port) {
         close(fd);
         return nullptr;
@@ -209,7 +258,7 @@ napi_value ObservationPort(napi_env env, int fd) noexcept {
         getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &length) != 0 || peer.ss_family != AF_UNIX) return nullptr;
     int type = 0;
     length = sizeof(type);
-    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) != 0 || length != sizeof(type) || type != SOCK_SEQPACKET ||
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) != 0 || length != sizeof(type) || type != SOCK_STREAM ||
         napi_get_uv_event_loop(env, &loop) != napi_ok || !loop || napi_create_object(env, &object) != napi_ok ||
         napi_type_tag_object(env, object, &kTag) != napi_ok || napi_define_properties(env, object, 3, methods) != napi_ok)
         return nullptr;

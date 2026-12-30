@@ -90,8 +90,12 @@ export class CoreObservation {
 
   private async pump(port: ObservationPort): Promise<void> {
     try {
-      const stream = bridge.openServiceStream((frame: string) => {
-        if (this.port === port && (!frame || !port.send(frame))) {
+      const stream = bridge.openObservationStream((frame: Uint8Array) => {
+        if (this.port !== port) {
+          return;
+        }
+        if (!(frame instanceof Uint8Array) || frame.byteLength < 1 || frame.byteLength > 4 * 1024 * 1024 ||
+          !port.send(frame)) {
           this.close();
         }
       });

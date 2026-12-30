@@ -115,8 +115,15 @@ function setup(options = {}) {
     OpenMode: { CREATE: 1, WRITE_ONLY: 2, TRUNC: 4 }, async access() { return true; },
     async open() { return { fd: 7 }; }, async close() {},
     async write(_, yaml) {
-      assert.match(yaml, /rules:\n  - MATCH,REJECT\n$/);
-      assert.doesNotMatch(yaml, /proxies:|listen:|https?:|enable: true/);
+      assert.equal(Buffer.byteLength(yaml), yaml.length);
+      assert.doesNotMatch(yaml, /listen:|^\s*url:|https?:|enable: true|proxy-groups:/m);
+      const [header, routes] = yaml.split('proxies:\n');
+      assert.match(header, /^mixed-port: 0\nallow-lan: false\n/);
+      const entries = routes.split('\n');
+      assert.deepEqual(entries.slice(1400), ['rules:', '  - MATCH,REJECT', '']);
+      for (let i = 0; i < 1400; i++) {
+        assert.equal(entries[i], `  - {name: snapshot-${i}, type: http, server: 127.0.0.1, port: 1}`);
+      }
       return yaml.length;
     },
   };

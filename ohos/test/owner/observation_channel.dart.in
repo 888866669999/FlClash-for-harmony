@@ -117,9 +117,8 @@ extension on _ObservationFixture {
       },
     );
 
-    test(
-      'the exact 64 KiB UTF-8 boundary survives off-isolate decoding',
-      () async {
+    for (final size in [65536, 65537, 4 * 1024 * 1024]) {
+      test('a $size byte UTF-8 frame survives off-isolate decoding', () async {
         final generation = await attach();
         final stats = api.stats();
         final ids = await host.requests({'core.stats': null});
@@ -128,13 +127,37 @@ extension on _ObservationFixture {
           'tun': {'rxPackets': 27},
           'extra': '界$padding',
         });
-        final padding = 65536 - utf8.encode(frame('')).length;
+        final padding = size - utf8.encode(frame('')).length;
         await host.deliver(frame('x' * padding));
         expect((await stats).tun?.rxPackets, 27);
+        expect(channel.largestFrameBytes, size);
         expect(client.readyGeneration, generation);
         expect(client.pendingCount, 0);
-      },
-    );
+        channel.disconnect();
+        await attach();
+        expect(channel.largestFrameBytes, lessThan(size));
+      });
+    }
+
+    test('a large proxy snapshot earns credit and cancels once', () async {
+      await attach();
+      const method = 'proxy.watch';
+      final next = api.watchProxies().first;
+      final id = (await host.requests({method: _requests[method]}))[method]!;
+      final names = [for (var i = 0; i < 1400; i++) '节点-$i'];
+      await host.open(id, 36, {
+        'order': ['本地'],
+        'groups': [_selector(names.first, members: names)],
+        'nodes': [
+          for (final name in names) {'name': name, 'type': 'http'},
+        ],
+      });
+      final snapshot = (await next as ProxiesReset).groups;
+      expect(snapshot.nodes.map((node) => node.name), names);
+      expect(channel.largestFrameBytes, greaterThan(65536));
+      expect(host.writes, [_credit(36, 4), _cancel(id)]);
+      expect((client.pendingCount, client.watchCount), (0, 0));
+    });
 
     for (final rejectRead in [false, true]) {
       test(
@@ -244,7 +267,7 @@ extension on _ObservationFixture {
       expect(events.whereType<ChannelDisconnected>(), hasLength(1));
     });
 
-    for (final failure in ['EOF', 'read', 'write', 'oversize']) {
+    for (final failure in ['EOF', 'read', 'write', 'oversize', 'type']) {
       test(
         'unexpected $failure retires both a live watch and a pending RPC',
         () async {
@@ -276,7 +299,14 @@ extension on _ObservationFixture {
             case 'EOF':
               read.complete('');
             case 'oversize':
-              read.complete(_response(id, {'rss': 1, 'extra': '界' * 22000}));
+              String response(String padding) =>
+                  _response(id, {'rss': 1, 'extra': '界$padding'});
+              const size = 4 * 1024 * 1024 + 1;
+              read.complete(
+                response('x' * (size - utf8.encode(response('')).length)),
+              );
+            case 'type':
+              read.complete(<int>[1, 2, 3]);
           }
           await pumpEventQueue(times: 1);
           expect(channel.generation, isNull);

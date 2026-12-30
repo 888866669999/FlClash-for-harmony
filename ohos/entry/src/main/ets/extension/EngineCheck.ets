@@ -23,6 +23,8 @@ geox-url:
   geosite: ""
 `;
 
+const SNAPSHOT_PROXY_COUNT = 1400;
+
 function diagnosticProfile(port?: number): string {
   const routes = port === undefined ? 'rules:\n' : `proxies:
   - {name: LOCAL-CHECK, type: http, server: 127.0.0.1, port: ${port}}
@@ -30,6 +32,14 @@ rules:
   - IP-CIDR,192.0.2.2/32,LOCAL-CHECK,no-resolve
 `;
   return PROFILE + routes + '  - MATCH,REJECT\n';
+}
+
+function snapshotProfile(): string {
+  const proxies: string[] = [];
+  for (let index = 0; index < SNAPSHOT_PROXY_COUNT; index++) {
+    proxies.push(`  - {name: snapshot-${index}, type: http, server: 127.0.0.1, port: 1}`);
+  }
+  return PROFILE + 'proxies:\n' + proxies.join('\n') + '\nrules:\n  - MATCH,REJECT\n';
 }
 
 interface InheritedSource {
@@ -90,7 +100,7 @@ export class EngineCheck {
     this.enter('profile');
     const service = this.lease && system;
     const yaml = service ? PROFILE + labRoutes(client.prepareProxy(), client.prepareProxy(true)) :
-      diagnosticProfile(system ? client.prepareProxy() : undefined);
+      this.loopback ? snapshotProfile() : diagnosticProfile(system ? client.prepareProxy() : undefined);
     const profile = await prepare(home, yaml);
     const target = service ? 'GLOBAL' : (system ? 'LOCAL-CHECK' : '');
     this.enter('init');

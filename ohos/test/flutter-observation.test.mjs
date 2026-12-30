@@ -9,6 +9,9 @@ const rpc = (id, method, params) => JSON.stringify({ jsonrpc: '2.0', id, method,
 const result = (id, value) => JSON.stringify({ jsonrpc: '2.0', id, result: value });
 const credit = (sub, n) => rpc(undefined, '$/credit', { sub, n });
 const cancel = id => rpc(undefined, '$/cancel', { id });
+const encoder = new TextEncoder();
+const bytes = raw => encoder.encode(raw);
+const emptyFrame = new Uint8Array();
 const client = { protocol: { min: 1, max: 1 }, client: { name: 'flclash', version: '' } };
 const hello = (id = 1) => rpc(id, 'core.hello', client);
 const engine = { state: 'running', faults: [] };
@@ -18,10 +21,6 @@ const event = seq => rpc(undefined, '$/event', { sub: 35, seq, data: [traffic(se
 function endpoint() {
   return {
     sent: [], closes: 0, writable: true,
-    send(raw) {
-      this.sent.push(raw);
-      return this.writable && this.closes === 0;
-    },
     close() { this.closes++; },
   };
 }
@@ -31,6 +30,11 @@ function observationPort() {
   let pending;
   return {
     ...endpoint(),
+    send(frame) {
+      assert(frame instanceof Uint8Array, 'ObservationPort.send requires Uint8Array');
+      this.sent.push(frame);
+      return this.writable && this.closes === 0;
+    },
     receive() {
       if (this.closes || pending) throw new Error('Unavailable read');
       if (queue.length) return Promise.resolve(queue.shift());
@@ -38,6 +42,7 @@ function observationPort() {
       return pending.promise;
     },
     write(...frames) {
+      for (const frame of frames) assert.equal(typeof frame, 'string', 'ObservationPort.receive requires string');
       if (pending) {
         pending.resolve(frames.shift());
         pending = undefined;
@@ -74,8 +79,16 @@ function owner(t, { enabled = true, ready } = {}) {
   };
   const bridge = {
     listenControl: () => socket,
-    openServiceStream(deliver) {
-      const stream = { ...endpoint(), deliver };
+    openObservationStream(deliver) {
+      const stream = {
+        ...endpoint(),
+        send(raw) {
+          assert.equal(typeof raw, 'string', 'ServiceStream.send requires string');
+          this.sent.push(raw);
+          return this.writable && this.closes === 0;
+        },
+        deliver,
+      };
       streams.push(stream);
       return stream;
     },
@@ -172,7 +185,7 @@ test('only a checked, running owner grants a port; Stop closes it and rejects fu
   const pair = await connected(x);
   assert.equal((await x.state('Stop')).phase, 'stopping');
   closed(pair);
-  pair.stream.deliver(event(1));
+  pair.stream.deliver(bytes(event(1)));
   assert.deepEqual(pair.port.sent, []);
   assert.equal(await x.exchange(x.request()), 'stale');
   assert.equal((await x.state()).phase, 'idle');
@@ -219,8 +232,8 @@ test('CoreClient hello, six outstanding owner calls, out-of-order replies, credi
     limits: { maxMessage: 65536, maxBatchBytes: 50000 }, features: {}, engine,
     methods: calls.map(raw => JSON.parse(raw).method),
   });
-  stream.deliver(welcome);
-  assert.deepEqual(port.sent, [welcome]);
+  stream.deliver(bytes(welcome));
+  assert.deepEqual(port.sent, [bytes(welcome)]);
   port.write(...calls);
   await x.advance(0);
   assert.deepEqual(stream.sent, [hello(), ...calls]);
@@ -233,21 +246,21 @@ test('CoreClient hello, six outstanding owner calls, out-of-order replies, credi
     result(3, { seq: 1, mode: 'rule', allowLan: false, mixedPort: 0, selections: {}, logLevel: 'info',
       ipv6: false, tcpConcurrent: false, findProcessMode: 'off', fellBack: false }),
   ];
-  answers.forEach(raw => stream.deliver(raw));
-  assert.deepEqual(port.sent, [welcome, ...answers]);
+  answers.forEach(raw => stream.deliver(bytes(raw)));
+  assert.deepEqual(port.sent, [bytes(welcome), ...answers.map(bytes)]);
   const initial = [credit(37, 4), cancel(7), credit(36, 4), cancel(6), credit(32, 4), cancel(2), credit(35, 4)];
   port.write(...initial);
   await x.advance(0);
   assert.deepEqual(stream.sent, [hello(), ...calls, ...initial]);
   const events = [1, 2, 3, 4, 5].map(event);
   for (const [i, raw] of events.entries()) {
-    stream.deliver(raw);
+    stream.deliver(bytes(raw));
     if (i % 2 === 1) port.write(credit(35, 2));
     await x.advance(0);
   }
   port.write(cancel(5), rpc(8, 'core.capabilities'));
   await x.advance(0);
-  assert.deepEqual(port.sent, [welcome, ...answers, ...events]);
+  assert.deepEqual(port.sent, [bytes(welcome), ...answers.map(bytes), ...events.map(bytes)]);
   assert.deepEqual(stream.sent, [hello(), ...calls, ...initial, credit(35, 2), credit(35, 2),
     cancel(5), rpc(8, 'core.capabilities')]);
   closed(pair, 0);
@@ -263,11 +276,67 @@ test('dns.watch opens with only a zero-credit request', async t => {
   await x.advance(0);
   assert.deepEqual(pair.stream.sent, [hello(), open]);
   const opened = result(2, { sub: 38, snapshot: {} });
-  pair.stream.deliver(opened);
-  assert.deepEqual(pair.port.sent, [opened]);
+  pair.stream.deliver(bytes(opened));
+  assert.deepEqual(pair.port.sent, [bytes(opened)]);
   closed(pair, 0);
   assert.deepEqual(await x.state(), before);
 });
+
+test('observation frames preserve exact Uint8Array bytes, including multibyte UTF-8', async t => {
+  const x = owner(t);
+  const before = await x.start();
+  const pair = await connected(x);
+  const raw = '{"jsonrpc":"2.0","method":"$/event","params":{"text":"多字节🙂"}}';
+  const frame = bytes(raw);
+  assert(frame.byteLength > raw.length);
+  pair.stream.deliver(frame);
+  assert.equal(pair.port.sent.length, 1);
+  assert.equal(pair.port.sent[0], frame);
+  assert.deepEqual(pair.port.sent[0], bytes(raw));
+  closed(pair, 0);
+  assert.deepEqual(await x.state(), before);
+});
+
+test('observation frames accept 1 byte, 64 KiB + 1 and 4 MiB boundaries', async t => {
+  const x = owner(t);
+  const before = await x.start();
+  for (const size of [1, 64 * 1024 + 1, 4 * 1024 * 1024]) {
+    const pair = await connected(x);
+    const frame = new Uint8Array(size);
+    frame[0] = 0x11;
+    frame[size - 1] = 0x22;
+    pair.stream.deliver(frame);
+    assert.equal(pair.port.sent.length, 1);
+    assert.equal(pair.port.sent[0], frame);
+    closed(pair, 0);
+  }
+  assert.deepEqual(await x.state(), before);
+});
+
+for (const [name, make] of [
+  ['empty frame', () => emptyFrame],
+  ['oversized frame', () => new Uint8Array(4 * 1024 * 1024 + 1)],
+  ['string frame', () => hello()],
+  ['ArrayBuffer frame', () => new ArrayBuffer(1)],
+  ['Uint16Array frame', () => new Uint16Array([1])],
+  ['Uint8ClampedArray frame', () => new Uint8ClampedArray([1])],
+  ['ordinary array frame', () => [1]],
+  ['null frame', () => null],
+]) {
+  test('invalid observation ' + name + ' closes both ends without forwarding', async t => {
+    const x = owner(t);
+    const before = await x.start();
+    const pair = await connected(x);
+    pair.stream.deliver(make());
+    await x.advance(0);
+    assert.deepEqual(pair.port.sent, []);
+    closed(pair);
+    assert.deepEqual(await x.state(), before);
+    const next = await connected(x);
+    closed(pair);
+    closed(next, 0);
+  });
+}
 
 test('peer EOF releases only the observation; reattach sees advancing checks without another Start', async t => {
   const x = owner(t);
@@ -286,8 +355,8 @@ test('peer EOF releases only the observation; reattach sees advancing checks wit
   await x.advance(0);
   assert.deepEqual(next.stream.sent, [hello(3), rpc(4, 'core.stats')]);
   const reply = result(4, { rss: 4096, tun: { rxPackets: after.checks } });
-  next.stream.deliver(reply);
-  assert.deepEqual(next.port.sent, [reply]);
+  next.stream.deliver(bytes(reply));
+  assert.deepEqual(next.port.sent, [bytes(reply)]);
   assert.deepEqual(first.port.sent, []);
   closed(first);
   closed(next, 0);
@@ -301,8 +370,10 @@ for (const completion of ['frame', 'rejection']) {
     old.port.delayRead = true;
     const current = await connected(x);
     closed(old);
-    old.stream.deliver(event(1));
-    old.stream.deliver('');
+    old.stream.deliver(bytes(event(1)));
+    old.stream.deliver(emptyFrame);
+    old.stream.deliver('late string');
+    old.stream.deliver(new Uint8Array(4 * 1024 * 1024 + 1));
     if (completion === 'frame') old.port.write(rpc(99, 'core.stats'));
     else old.port.fail();
     await x.advance(0);
@@ -313,8 +384,8 @@ for (const completion of ['frame', 'rejection']) {
     await x.advance(0);
     assert.deepEqual(current.stream.sent, [hello(), rpc(2, 'config.general')]);
     const reply = result(2, { seq: 2 });
-    current.stream.deliver(reply);
-    assert.deepEqual(current.port.sent, [reply]);
+    current.stream.deliver(bytes(reply));
+    assert.deepEqual(current.port.sent, [bytes(reply)]);
     closed(old);
     closed(current, 0);
     assert.deepEqual(await x.state(), before);
@@ -323,8 +394,8 @@ for (const completion of ['frame', 'rejection']) {
 
 for (const [name, interrupt] of [
   ['read failure', port => port.fail()],
-  ['stream EOF', (_, stream) => stream.deliver('')],
-  ['port send refusal', (port, stream) => { port.writable = false; stream.deliver(event(1)); }],
+  ['stream EOF', (_, stream) => stream.deliver(emptyFrame)],
+  ['port send refusal', (port, stream) => { port.writable = false; stream.deliver(bytes(event(1))); }],
   ['stream send refusal', (port, stream) => { stream.writable = false; port.write(rpc(2, 'core.stats')); }],
 ]) {
   test(name + ' closes both ends once and leaves the owner available', async t => {
@@ -335,9 +406,9 @@ for (const [name, interrupt] of [
     interrupt(port, stream);
     await x.advance(0);
     closed(pair);
-    stream.deliver(event(2));
-    stream.deliver('');
-    assert.deepEqual(port.sent, port.writable ? [] : [event(1)]);
+    stream.deliver(bytes(event(2)));
+    stream.deliver(emptyFrame);
+    assert.deepEqual(port.sent, port.writable ? [] : [bytes(event(1))]);
     assert.deepEqual(stream.sent, stream.writable ? [hello()] : [hello(), rpc(2, 'core.stats')]);
     assert.deepEqual(await x.state(), before);
     const next = await connected(x);
@@ -384,7 +455,7 @@ for (const [name, frames, handshake = true] of [
       await x.advance(0);
       assert.deepEqual(pair.stream.sent, handshake ? [hello()] : [], 'case ' + (index + 1));
       closed(pair);
-      pair.stream.deliver(event(1));
+      pair.stream.deliver(bytes(event(1)));
       assert.deepEqual(pair.port.sent, []);
     }
     assert.deepEqual(await x.state(), before);

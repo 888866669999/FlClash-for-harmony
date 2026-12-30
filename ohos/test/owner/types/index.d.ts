@@ -1,6 +1,6 @@
 export interface ObservationPort {
   send(frame: string): boolean;
-  receive(): Promise<string>;
+  receive(): Promise<Uint8Array>;
   close(): void;
 }
 

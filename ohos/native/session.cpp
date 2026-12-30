@@ -500,6 +500,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"dnsAddress", nullptr, DnsAddress, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"profileTrial", nullptr, ProfileTrial, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"openServiceStream", nullptr, OpenServiceStream, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"openObservationStream", nullptr, OpenObservationStream, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"listenControl", nullptr, ListenControl, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readControlResult", nullptr, ReadControlResult, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"exchangeControl", nullptr, ExchangeControl, nullptr, nullptr, nullptr, napi_default, nullptr},
